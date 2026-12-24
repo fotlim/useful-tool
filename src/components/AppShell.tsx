@@ -172,7 +172,7 @@ function Sidebar() {
           <p className="mt-2 font-mono text-[12px] leading-[1.5] text-on-dark-soft">mihomo · aria2</p>
         </div>
         <div className="mt-3 flex items-center justify-between px-1">
-          <span className="text-[11px] text-muted-soft">v0.1.0 · Phase 1.7</span>
+          <span className="text-[11px] text-muted-soft">v0.1.0 · Phase 1.8</span>
           <button type="button" onClick={() => navigate('design-system')} className="text-[11px] text-muted underline-offset-2 hover:text-ink hover:underline">
             设计规范
           </button>

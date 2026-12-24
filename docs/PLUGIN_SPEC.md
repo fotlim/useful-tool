@@ -1,8 +1,9 @@
-# Useful Tool 插件规范 v1.3（Phase 1.7）
+# Useful Tool 插件规范 v1.4（Phase 1.8）
 
-> 状态：Phase 1.7 已实现 `dashboardWidgets` 校验（`src-tauri/src/plugins.rs::validate_dashboard_widgets`）与工作台卡片接口契约（`src/lib/widget-sdk.ts`）。
+> 状态：Phase 1.8 在 v1.3 工作台卡片协议之上新增声明式动态托盘菜单 `trayItems[]`（`src-tauri/src/plugins.rs::validate_tray_items` + `src-tauri/src/tray.rs` 三段式菜单）与进阶插件底座白名单。`dashboardWidgets` 校验（`src-tauri/src/plugins.rs::validate_dashboard_widgets`）与工作台卡片接口契约（`src/lib/widget-sdk.ts`）继续有效。
 > 适用：`plugins-builtin/` 十一个官方内置插件 + 用户本地插件。
 > 核心原则：**扩展不割裂** —— 插件不是另一个应用，必须继承宿主同一套 DESIGN.md Token、组件与交互。
+> v1.4 变更：新增 `trayItems[]`（§2.7）与「动态托盘菜单声明规范」（§3A）：`TrayItemSpec` / `tray_item_global_key` / `TRAY_ITEM_KINDS`；新增 `system.wallpaper` 权限（§4）与 `mail:imap-smtp` / `sidecar:translucenttb` 原生绑定（§2.2）；组件管理登记 TranslucentTB 可选扩展（§10）。
 > v1.3 变更：新增 `dashboardWidgets[]`（§2.6）与「工作台卡片与接口同步设计规范（Co-Design Mandate）」（§3）：`DashboardWidgetSpec` / `widget_global_key` / `DASHBOARD_WIDGET_SURFACES` / `DASHBOARD_WIDGET_SIZES` / `DASHBOARD_REFRESH_MODES`；11 个内置插件各配 1 张工作台卡片（§3.6）。
 > v1.2 变更：新增 `sidebar.group` 分组（§2.1）、`capabilityScope` / `nativeBindings` 能力范围（§2.2）、`keywords`（§2.3）、`PluginOrigin` 与 `PluginPolicy` 信任策略（§6.2）；内置插件由 3 个扩为 11 个（§7）。
 > v1.1 变更：新增六项权限（§4）、`sidebar.defaultPinned` 与 `allowedHosts` 字段（§2）、六项新权限的 Host IPC SDK 契约与安全红线（§5）。
@@ -43,11 +44,13 @@ plugins-builtin/<目录名>/
 | `allowedHosts` | string[] | 否 | `http.proxy` 的域名 / 本地主机:端口白名单；只能与 `http.proxy` 一同声明（校验规则见 §2.5） |
 | `executable` | string | 否 | 可选本地可执行入口：插件目录内相对路径；只允许通过 Host SDK 受控调用 |
 | `dashboardWidgets` | DashboardWidgetSpec[] | 是（v1.3） | 工作台卡片声明：任何 `entry` 非空的 manifest 必须 1–2 项（0 项或 >2 项 → `dashboardWidgets must contain 1..=2 item(s)`）；每项字段约束见 §3.2 |
+| `trayItems` | TrayItemSpec[] | 否（v1.4） | 声明式动态托盘菜单项：可选，单插件最多 **2** 项（超过直接判为无效 manifest）；字段与校验见 §2.7 |
 
 > Rust 侧结构见 `src-tauri/src/plugins.rs::PluginManifest`（`serde(rename_all = "camelCase")`）。
 > 校验失败时 `PluginView.valid=false`，`errors` 列出全部原因；未知权限 / hostApi 一律拒绝。
 > 所有 v1.2 新字段都 `#[serde(default)]`：旧 manifest 不写也合法（`group` 缺省 `extra`、`capabilityScope` 缺省 `sandbox`、`nativeBindings` 缺省空、`keywords` 缺省空）。
 > v1.3 的 `dashboardWidgets` 同样 `#[serde(default)]`（缺省 `[]`），但 `entry` 非空的 manifest 必须声明 1–2 项，否则校验失败（§3）。
+> v1.4 的 `trayItems` 同样 `#[serde(default)]`（缺省 `[]`，最多 2 项）；不声明不占托盘菜单，不强制。`PluginView.tray_items` 同步返回（解析失败行 `[]`）。
 
 ### 2.1 `sidebar.group`（v1.2）
 
@@ -82,7 +85,7 @@ plugins-builtin/<目录名>/
 | `sandbox`（缺省） | 纯 WebView 沙箱：只用 `permissions` / `hostApi` 白名单内的宿主能力，不得声明任何 `nativeBindings` |
 | `native` | 允许通过 `nativeBindings` 中声明的宿主持有原生能力（DPAPI、helper、注册表、sidecar 等） |
 
-`nativeBindings` 只能取 `NATIVE_BINDINGS` 白名单中的值（共 10 个）：
+`nativeBindings` 只能取 `NATIVE_BINDINGS` 白名单中的值（共 12 个）：
 
 | `nativeBinding` | 含义 |
 |---|---|
@@ -96,6 +99,8 @@ plugins-builtin/<目录名>/
 | `sidecar:openlist` | 调用 OpenList sidecar |
 | `sidecar:ffmpeg` | 调用 ffmpeg sidecar |
 | `sidecar:pandoc` | 调用 pandoc sidecar |
+| `mail:imap-smtp` | v1.4：受控 IMAP/SMTP 与本地 SQLite 同步绑定（纯 Rust 多邮箱聚合插件；配合既有 `vault.fs`、`tray.notify`、`clipboard.guard`） |
+| `sidecar:translucenttb` | v1.4：TranslucentTB 透明任务栏独立进程托管（GPL-3.0 隔离、普通权限、`settings.json` 热更新、默认关闭其自带托盘图标由 Useful Tool 统一接管） |
 
 校验矩阵（fail-closed，全部错误累计进 `errors`）：
 
@@ -143,6 +148,21 @@ plugins-builtin/<目录名>/
 ### 2.6 `dashboardWidgets`（v1.3）
 
 `dashboardWidgets` 是 v1.3 新增的 manifest 顶层字段，类型 `DashboardWidgetSpec[]`（serde `camelCase`，`#[serde(default)]`）。任何 `entry` 非空的 manifest 必须声明 **1–2 项**；0 项或 >2 项 → `dashboardWidgets must contain 1..=2 item(s)`。字段约束、运行时 `PluginWidgetContract<TState>`、`window.usefulTool.widget` SDK、低占用 suspend 契约与 11 个内置插件卡片表见 §3。Rust 侧对应 `DashboardWidgetSpec` 与 `PluginView.dashboard_widgets`（`#[serde(default)]`）。
+
+### 2.7 `trayItems`（v1.4，声明式动态托盘菜单）
+
+`trayItems` 是 v1.4 新增的 manifest 顶层可选字段，类型 `TrayItemSpec[]`（serde `camelCase`，`#[serde(default)]`）。**单插件最多声明 2 项**：0 项合法（不占托盘菜单），超过 2 项直接判为无效 manifest（`trayItems must contain at most 2 item(s)`）。同插件内 `id` 不得重名；全局键 `<pluginId>:<trayItemId>` = `tray_item_global_key(plugin_id, item_id)` / `TrayItemSpec::global_key(plugin_id)`，与 `AppConfig.trayMenu.hidden/order` 同值。
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `id` | string | 是 | 非空，只能 `a-z` / `0-9` / `-`；同插件唯一（重复 → `duplicate trayItems id: <id>`） |
+| `label` | string | 是 | 托盘菜单显示文本；`trim()` 非空，Unicode 字符数 ≤ 32（超出 → `trayItems[i].label is longer than 32 characters`） |
+| `kind` | string | 是 | 严格枚举 `TRAY_ITEM_KINDS = ["status", "toggle", "action"]`：`status` 状态展示（只读或点击跳页）；`toggle` 带勾选开关；`action` 一键触发动作。非法值 → `invalid trayItems kind: <value>` |
+| `actionId` | string? | 条件必填 | `kind == "toggle"` 或 `"action"` 时必填（缺省 → `trayItems actionId is required for kind toggle/action`），且只能 `a-z0-9-`；`status` 可省略。任何已提供的 `actionId` 都校验格式。点击后由宿主统一审计与 `useful-tool://tray-plugin-action` 事件派发。 |
+| `defaultVisible` | boolean? | 否 | 安装启用后是否默认进入托盘菜单，**缺省 `true`**；用户可在 `AppConfig.trayMenu.hidden` 中另行隐藏 |
+| `order` | number? | 否 | 排序权重（小在前，缺省按 1000 参与排序）；用户 `AppConfig.trayMenu.order` 可覆盖 |
+
+全部约束 fail-closed 累计进 `PluginView.errors`，Rust 侧对应 `TrayItemSpec` / `PluginView.tray_items`（解析失败行 `[]`）。`serde(default)` 使旧 manifest 无需修改；`default_visible: Option<bool>` 缺省由 `unwrap_or(true)` 归一。
 
 ## 3. 工作台卡片与接口同步设计规范（Co-Design Mandate）
 
@@ -240,6 +260,30 @@ export interface PluginWidgetContract<TState = unknown> {
 
 上表与 `src/lib/routes.ts::PLUGIN_WIDGET_SPECS` 逐字段一致。11 张卡片视图位于 `plugins-builtin/<目录>/widgets/<widgetId>.html`；`defaultVisible: true` 只有 `campus-auth` 与 `bookmarks` 两张（与 `DEFAULT_DASHBOARD_LAYOUT` 的初始可见插件卡一致）。
 
+## 3A. 动态托盘菜单声明规范（v1.4）
+
+托盘菜单由插件 `trayItems` 声明 + `AppConfig.trayMenu` 用户配置实时构建，**不再硬编码任何非核心功能**（旧「校园网状态」硬编码已移除）。
+
+1. **顶部核心区（0 插件也稳定完整）**：`显示/隐藏主窗口`、`系统代理开关`、`一键释放内存`、`打开剪贴板` —— 始终存在，不来自插件，不可被 `trayMenu` 隐藏。
+2. **中部插件动态区**：聚合当前「`valid && enabled && !policyBlocked`」插件声明的 `trayItems`，应用 `AppConfig.trayMenu.hidden`（显隐）与 `AppConfig.trayMenu.order`（排序）；`defaultVisible` 缺省 true。**可见插件项 > 4 条时自动折叠**：前 4 条置顶展示，超出部分收进二级子菜单 **`更多插件操作 ▸`**（`TRAY_PLUGIN_ITEM_LIMIT = 4` / `TRAY_MORE_LABEL = "更多插件操作"`）。禁用插件或策略拦截该插件时其全部 tray 项立即消失。
+3. **底部系统区**：`全局设置`、`安全退出`（回收全部 Sidecar 进程并清理代理）—— 始终存在。
+
+每个动态菜单项 id 为 `tray-plugin:<pluginId>:<trayItemId>`；点击后统一以 `useful-tool://tray-plugin-action` 派发 `{ key, pluginId, itemId, kind, actionId }` 并写入 `tray` 模块审计日志（toggle 类使用 Tauri `CheckMenuItem` 勾选菜单项并切换状态、action 类一次性触发、status 类只读或跳页）。任何 `AppConfig` 变化（pluginStates / pluginTrustMode / trayMenu）都经 `tray_refresh` 调用 `tray.set_menu(...)` 实时重建。
+
+`AppConfig.trayMenu: TrayMenuConfig`（Rust + TS 同构，默认 `{ hidden: [], order: [] }`，旧 config 缺省自动兼容）：`hidden` 为被取消勾选的全局 tray key 列表；`order` 为全部已启用插件 tray 项的完整全局 key 排序数组（未列出的按 manifest `order` 缺省排序）。`#/settings` 的「托盘菜单配置器」展示核心常驻项与已启用插件托盘项：逐项勾选显隐、上移/下移排序、预览（>4 显示「更多插件操作」二级折叠）、恢复默认；每次改动写 AppConfig.trayMenu 并立即触发后端重建。
+
+内置插件 `trayItems`（共 5 条 → 默认前 4 条置顶，`useful.network-tools:flush-dns` 收进「更多插件操作」）：
+
+| 全局 key | label | kind | actionId | defaultVisible | order |
+|---|---|---|---|---|---:|
+| `useful.campus-auth:campus-status` | 校园网在线状态 | `status` | — | true | 10 |
+| `useful.campus-auth:campus-reconnect` | 立即重连 | `action` | `reconnect` | true | 20 |
+| `useful.cloud-drive:webdav-toggle` | WebDAV 服务开关 | `toggle` | `toggle-webdav` | true | 30 |
+| `useful.lan-share:lan-receive` | 局域网接收开关 | `toggle` | `toggle-receive` | true | 40 |
+| `useful.network-tools:flush-dns` | 快速刷新 DNS | `action` | `flush-dns` | true | 50 |
+
+其余 7 个内置插件未声明 `trayItems`（缺省空）。上表与 `src/lib/routes.ts::PLUGIN_TRAY_SPECS` 及 4 个 manifest 的 `trayItems` 逐字段一致。
+
 ## 4. 权限白名单（`permissions`）
 
 | 权限 | 含义 | 约束 |
@@ -260,11 +304,14 @@ export interface PluginWidgetContract<TState = unknown> {
 | `clipboard.guard` | 剪贴板守卫：写入敏感文本，到期自动清除并跳过剪贴板历史 | 必须 `sensitive: true`；到期自动清除 |
 | `vault.fs` | 插件私有加密保险库：读 / 写 / 导入 / 导出 | 仅本插件 vault 目录；导入导出需用户确认 |
 | `http.proxy` | 经宿主代理发起受限 HTTP 请求 | 仅 `allowedHosts` 白名单 host:port；逐跳校验 |
+| `system.wallpaper` | v1.4：修改当前用户桌面与锁屏背景 | 普通用户权限即可生效，不涉 UAC 提权；必须 opt-in，每次修改写审计日志 |
 
 **默认拒绝（deny by default）**：未在 `permissions` 声明或不在上表的能力一律不授权。
 安装时逐项展示给用户，确认后写入许可记录；未知权限直接使 manifest 校验失败。
 
 v1.1 的六项新权限全部是 **opt-in**：安装时逐项向用户确认，只有插件启用（enabled）时才激活；插件停用 / 卸载时宿主立即回收全部能力（见 §5）。任何权限都不提供 raw shell / 驱动接口。
+
+v1.4 新增 `system.wallpaper`（`PERMISSIONS` 现为 17 项）：仅允许修改**当前用户**的桌面与锁屏背景（普通用户权限即可生效，不涉 UAC 提权），遵循 opt-in 与全量审计日志；只用于「拾光风每日壁纸」类进阶插件，未声明该权限的插件调用一律拒绝。
 
 ## 5. 宿主 IPC SDK（Host IPC SDK）
 
@@ -314,7 +361,7 @@ v1.1 的六项新权限全部是 **opt-in**：安装时逐项向用户确认，�
 ### 6.1 扫描、校验与 `PluginView`
 
 1. `plugins::scan_plugins(root)` → `scan_plugins_with_origin(root, PluginOrigin::Builtin)`（向后兼容，等同内置扫描）。
-2. `plugins::scan_plugins_with_origin(root, origin)`：读 `root` 下每个子目录的 `manifest.json` → `serde_json` → `validate_manifest`（id / semver / entry 存在 / 权限白名单 / hostApi 白名单 / `allowedHosts` 配套与格式 / `sidebar.group` / `capabilityScope` / `nativeBindings` / `keywords` / `dashboardWidgets`（1..=2 项，§3.2）/ 路径逃逸）。成功行与解析失败行的 `origin` **都**取调用方传入的 `origin`。
+2. `plugins::scan_plugins_with_origin(root, origin)`：读 `root` 下每个子目录的 `manifest.json` → `serde_json` → `validate_manifest`（id / semver / entry 存在 / 权限白名单 / hostApi 白名单 / `allowedHosts` 配套与格式 / `sidebar.group` / `capabilityScope` / `nativeBindings` / `keywords` / `dashboardWidgets`（1..=2 项，§3.2）/ `trayItems`（≤2 项，§2.7）/ 路径逃逸）。成功行与解析失败行的 `origin` **都**取调用方传入的 `origin`。
 3. `plugins::scan_plugins_with_policy(root, origin, policy)`：对 `scan_plugins_with_origin` 的每一行执行 `apply_policy(policy, plugin)`。
 4. `plugins::plugins_list(root)` 保持原行为：`default_plugins_root()` 的 builtin 扫描（`scan_plugins`）；`plugins::plugin_validate_json(raw)` 解析 manifest JSON。
 5. `valid=false` 的插件禁用且不可打开；`errors` 显示原因。`policy_blocked=true` 的插件同样被策略拦截（`policy_errors` 给出原因），两类状态相互独立：`valid` 只看 manifest 校验，`policyBlocked` 只看策略判定。
@@ -342,6 +389,7 @@ pub fn local_plugins_root() -> PathBuf;
 | `nativeBindings` | string[] | 来自 manifest，缺省 `[]` |
 | `keywords` | string[] | 来自 manifest，`None` 归一为 `[]` |
 | `dashboardWidgets` | DashboardWidgetSpec[] | 来自 manifest，缺省 `[]`；解析失败行也是 `[]` |
+| `trayItems` | TrayItemSpec[] | v1.4 来自 manifest `tray_items`，缺省 `[]`；解析失败行也是 `[]` |
 | `policyBlocked` | boolean | `apply_policy` 后 = `!decision.allowed`（扫描默认 false） |
 | `policyErrors` | string[] | `apply_policy` 后 = `decision.errors`（扫描默认 `[]`） |
 
@@ -429,6 +477,10 @@ Phase 1.6 的导航是「**5 个业务核心 + 4 个平台底座**」常驻 + 11
 
 11 个内置插件全部配齐 `dashboardWidgets`（每插件 1 张、合计 11 张）：完整对照表见 §3.6，卡片视图在 `plugins-builtin/<目录>/widgets/<widgetId>.html`。
 
+### 7.4 内置插件 trayItems（v1.4）
+
+4 个有托盘刚需的代表插件声明 `trayItems`（合计 5 项，完整约束与表见 §3A）：`useful.campus-auth` 2 项（`campus-status` 校园网在线状态 `status` + `campus-reconnect` 立即重连 `action`/`reconnect`）、`useful.cloud-drive` 1 项（`webdav-toggle` WebDAV 服务开关 `toggle`/`toggle-webdav`）、`useful.lan-share` 1 项（`lan-receive` 局域网接收开关 `toggle`/`toggle-receive`）、`useful.network-tools` 1 项（`flush-dns` 快速刷新 DNS `action`/`flush-dns`）。其余 7 个预装插件的 `trayItems` 省略/空。默认 5 条可见 → 前 4 条置顶、`more` 子菜单 1 条。
+
 ## 8. 安全与合规
 
 - 插件是**本地用户明确安装**的代码：不自动下载、不静默更新；安装包必须带 `manifest.json` 的 `sha256` 校验记录（Phase 2 实现）。
@@ -439,11 +491,25 @@ Phase 1.6 的导航是「**5 个业务核心 + 4 个平台底座**」常驻 + 11
 - v1.2 `origin` 是扫描器物理目录元数据，不接受 manifest 自报；`StrictSandboxPolicy` 只允许内置插件用 native，本地插件申请 native 即 `policyBlocked`。默认信任模式 `permissive` 面向个人自用，允许本地插件声明 native；公开分享场景请切 `strict`。
 - v1.3 `dashboardWidgets` / `actions` 只是声明，不授予任何能力；宿主对每个 action 先按 `actions` 白名单校验并写审计日志，再派发 `onAction`（§3.3）。
 - v1.3 工作台卡片必须遵守低占用 suspend 契约（§3.5）：卡片移出画布、插件被禁用或主窗口最小化到托盘时立即停止轮询与高频动画。
+- v1.4 `trayItems` 只是声明，不授予能力；`kind: toggle|action` 的 `actionId` 必须通过校验，点击统一写审计并派发 `useful-tool://tray-plugin-action`（§3A）。`system.wallpaper` 仅当前用户、opt-in、普通权限、不涉 UAC，每次调用审计。
+- v1.4 原生绑定 `mail:imap-smtp` 供纯 Rust 多邮箱聚合插件声明受控 IMAP/SMTP + 本地 SQLite 同步（配合 `vault.fs`、`tray.notify`、`clipboard.guard`）；`sidecar:translucenttb` 采用 GPL-3.0 独立进程隔离、普通权限、读写 settings.json 热更新并默认关闭其自带托盘图标。两者仅登记白名单，尚无业务插件实现。
+- v1.4 `components.rs` 的组件清单预留 `translucenttb` 可选扩展（GPL-3.0 独立进程隔离、按需下载/本机路径、仅对应插件启用时生效、不计入 7 个核心默认引擎健康告警）。
 - 文档与样例遵循 `DESIGN.md` 的 DESIGN Tokens（见 `docs/DESIGN_COMPLIANCE.md`）。
 
 ## 9. 变更记录
 
+- **v1.4（Phase 1.8）**：新增 `trayItems[]`（`TrayItemSpec`、`TRAY_ITEM_KINDS`、`tray_item_global_key`/`TrayItemSpec::global_key`，单插件 ≤2 项 fail-closed 校验）与「动态托盘菜单声明规范」（§3A：顶部核心区 / 中部插件动态区 >4 折叠至「更多插件操作」/ 底部系统区、`AppConfig.trayMenu` 显隐排序配置器、实时 `tray.set_menu`）；权限白名单新增 `system.wallpaper`，原生绑定新增 `mail:imap-smtp` / `sidecar:translucenttb`，`components.rs`/`#/components` 登记 TranslucentTB 可选扩展；4 个内置插件 5 条 trayItems。
 - **v1.3（Phase 1.7）**：新增 `dashboardWidgets[]`（`DashboardWidgetSpec`、`DASHBOARD_WIDGET_SURFACES` / `DASHBOARD_WIDGET_SIZES` / `DASHBOARD_REFRESH_MODES`、`widget_global_key` / `DashboardWidgetSpec::global_key`）与 1..=2 项强制校验；新增「工作台卡片与接口同步设计规范（Co-Design Mandate）」（§3）与 `src/lib/widget-sdk.ts` 的 `PluginWidgetContract<TState>` / `window.usefulTool.widget`；11 个内置插件各配 1 张工作台卡片与 `widgets/<widgetId>.html` 视图。
 - **v1.2（Phase 1.6）**：新增 `sidebar.group`（`SIDEBAR_GROUPS` 五组 + `PROTECTED_SIDEBAR_GROUPS` 两组）、`capabilityScope` / `nativeBindings`（`CAPABILITY_SCOPES`、`NATIVE_BINDINGS` 十项）、`keywords` 校验、`PluginOrigin` / `PluginPolicy` / `policy_for_mode` / `apply_policy`、`scan_plugins_with_origin` / `scan_plugins_with_policy` / `local_plugins_root`；内置插件 3 → 11。
 - **v1.1（Phase 1.5）**：新增六项权限、`sidebar.defaultPinned`、`allowedHosts`、六项新权限的 SDK 契约与安全红线。
 - **v1.0（Phase 1）**：初版 manifest 校验与 3 个示范插件。
+
+## 10. 第二梯队 7 个进阶插件底座预留（v1.4，只落规范与登记，不写业务）
+
+为后续按需开发的 7 个进阶插件（本地 `.kdbx` 密码库、离线+划词翻译、多源天气、2D/3D 桌宠、拾光风每日壁纸、TranslucentTB 透明任务栏、纯 Rust 多邮箱聚合）预留最后 3 项底座声明；本阶段**不实现任何业务**：
+
+1. **权限白名单新增 `system.wallpaper`**（`PERMISSIONS`，见 §4）：允许修改当前用户桌面与锁屏背景。普通用户权限即可生效，不涉 UAC 提权；同样遵循 opt-in 与审计日志。
+2. **原生绑定白名单新增 `mail:imap-smtp` 与 `sidecar:translucenttb`**（`NATIVE_BINDINGS`，见 §2.2）：
+   - `mail:imap-smtp`：供纯 Rust 多邮箱聚合插件声明受控 IMAP/SMTP 与本地 SQLite 同步绑定（配合已有 `vault.fs`、`tray.notify`、`clipboard.guard`）。
+   - `sidecar:translucenttb`：供透明任务栏插件采用独立进程托管方案（GPL-3.0 隔离、普通权限运行、读写 `settings.json` 热更新并默认关闭其自带托盘图标由 Useful Tool 统一接管）。
+3. **组件管理器扩展位**：`src-tauri/src/components.rs` 的 `component_specs()` 在 7 个核心组件之后登记 `translucenttb` 可选扩展组件（`kind: "extension"`、`optional: true`、`license: "GPL-3.0"`、`requiresPlugin: "useful.translucenttb"`、`isolatedProcess: true`）；`#/components` 以独立「可选扩展组件」区显示。支持按需下载/本机路径指定，明确标注「仅在对应插件启用时生效」「不计入 7 个核心默认引擎健康告警」；同步见 `THIRD_PARTY_NOTICES.md`。`core_component_specs()` 仍只返回 7 个核心组件，健康告警只看这 7 个。

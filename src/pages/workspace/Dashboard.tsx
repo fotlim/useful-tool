@@ -247,7 +247,7 @@ export function Dashboard() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button variant="secondary" size="sm" data-testid="bento-add-button" onClick={() => setLibraryOpen(true)}>
-                <Plus className="h-3.5 w-3.5" /> + 添加卡片
+                <Plus className="h-3.5 w-3.5" /> 添加卡片
               </Button>
               <Button variant="secondary" size="sm" data-testid="bento-beauty-button" onClick={() => setBeautyOpen(true)}>
                 <Palette className="h-3.5 w-3.5" /> 画布美化
@@ -296,6 +296,7 @@ export function Dashboard() {
           getWidgetInfo={getWidgetInfo}
           onLayoutChange={handleLayoutChange}
           onEditStyle={setStyleKey}
+          onRemove={(key) => setWidgetVisible(key, false)}
           renderCard={(card, ctx) => {
             const def = getWidgetDefinition(card.key)
             const Comp = WIDGET_COMPONENTS[card.key]

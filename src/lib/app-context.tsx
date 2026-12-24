@@ -235,11 +235,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [config, hydrated])
 
-  /* ---- Phase 1.6：校园网插件启停时同步重建系统托盘菜单 ---- */
+  /* ---- Phase 1.8：插件启停 / 信任策略 / trayMenu 配置变化时同步重建系统托盘 ----
+   * 用序列化签名做依赖：config 其它字段（如问候语逐字输入）变化时不重复 refreshTray。 */
+  const trayRefreshSignature = useMemo(
+    () => JSON.stringify([config.pluginStates, config.pluginTrustMode, config.trayMenu]),
+    [config.pluginStates, config.pluginTrustMode, config.trayMenu],
+  )
   useEffect(() => {
     if (!isTauri() || !hydrated) return
     void bridge.app.refreshTray().catch(() => undefined)
-  }, [hydrated, config.pluginStates['useful.campus-auth']?.enabled])
+  }, [hydrated, trayRefreshSignature])
 
   /* ---- Apply zoom: native WebView2 zoom in Tauri, root CSS zoom in browser ---- */
   useEffect(() => {

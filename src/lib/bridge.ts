@@ -8,7 +8,7 @@
  * 页面组件不得直接 import @tauri-apps/api —— 只有本模块可以做这件事。
  */
 
-import { DEFAULT_APP_CONFIG, normalizeAppConfig, type AppConfig, type DashboardWidgetSpec } from './app-config'
+import { DEFAULT_APP_CONFIG, normalizeAppConfig, type AppConfig, type DashboardWidgetSpec, type TrayItemSpec } from './app-config'
 import { PLUGIN_META, PLUGIN_ROUTE_KEYS } from './routes'
 
 export type { AppConfig } from './app-config'
@@ -41,6 +41,10 @@ export interface ComponentStatus {
   path?: string | null
   sizeBytes?: number | null
   sha256?: string | null
+  optional?: boolean
+  license?: string | null
+  requiresPlugin?: string | null
+  isolatedProcess?: boolean
 }
 
 export interface PluginView {
@@ -70,6 +74,7 @@ export interface PluginView {
   policyBlocked: boolean
   policyErrors: string[]
   dashboardWidgets: DashboardWidgetSpec[]
+  trayItems: TrayItemSpec[]
 }
 
 export interface SidecarStatus {
@@ -155,6 +160,7 @@ const memoryPlugins: PluginView[] = PLUGIN_ROUTE_KEYS.map((key) => {
     policyBlocked: false,
     policyErrors: [],
     dashboardWidgets: meta.dashboardWidgets ?? [],
+    trayItems: meta.trayItems ?? [],
   }
 })
 

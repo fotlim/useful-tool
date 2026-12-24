@@ -399,6 +399,25 @@ impl Default for DashboardLayoutConfig {
     }
 }
 
+/// Phase 1.8: user overrides for the dynamic plugin tray menu.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrayMenuConfig {
+    /// Global tray keys (`<pluginId>:<trayItemId>`) the user has hidden.
+    pub hidden: Vec<String>,
+    /// Explicit global tray key order; unlisted items fall back to manifest order.
+    pub order: Vec<String>,
+}
+
+impl Default for TrayMenuConfig {
+    fn default() -> Self {
+        Self {
+            hidden: Vec::new(),
+            order: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
@@ -419,6 +438,7 @@ pub struct AppConfig {
     pub plugin_trust_mode: String,
     pub sidebar_collapsed: HashMap<String, bool>,
     pub dashboard_layout: DashboardLayoutConfig,
+    pub tray_menu: TrayMenuConfig,
     pub engine_settings: EngineSettings,
     pub engine_advanced: HashMap<String, EngineAdvanced>,
     pub memory_clean: MemoryCleanConfig,
@@ -523,6 +543,7 @@ impl Default for AppConfig {
             plugin_trust_mode: "permissive".into(),
             sidebar_collapsed: default_sidebar_collapsed(),
             dashboard_layout: DashboardLayoutConfig::default(),
+            tray_menu: TrayMenuConfig::default(),
             engine_settings: EngineSettings::default(),
             engine_advanced: default_engine_advanced(),
             memory_clean: MemoryCleanConfig::default(),
@@ -553,6 +574,10 @@ impl AppConfig {
         for group in ["network", "media", "files", "system", "extra"] {
             self.sidebar_collapsed.entry(group.into()).or_insert(false);
         }
+        let hidden = std::mem::take(&mut self.tray_menu.hidden);
+        self.tray_menu.hidden = sanitize_tray_menu_keys(hidden);
+        let order = std::mem::take(&mut self.tray_menu.order);
+        self.tray_menu.order = sanitize_tray_menu_keys(order);
         let layout_defaults = DashboardLayoutConfig::default();
         if !["plain", "dot-grid", "fine-grid"].contains(&self.dashboard_layout.backdrop.as_str()) {
             self.dashboard_layout.backdrop = layout_defaults.backdrop.clone();
@@ -615,6 +640,14 @@ impl AppConfig {
         }
         self
     }
+}
+
+fn sanitize_tray_menu_keys(keys: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    keys.into_iter()
+        .filter(|key| !key.trim().is_empty())
+        .filter(|key| seen.insert(key.clone()))
+        .collect()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -988,5 +1021,70 @@ mod tests {
         let old: AppConfig = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert_eq!(old.dashboard_layout.cards.len(), 18);
         assert_eq!(old.dashboard_layout.gap, "normal");
+    }
+
+    #[test]
+    fn phase18_tray_menu_roundtrip_and_backward_compatible() {
+        let dir = std::env::temp_dir().join(format!(
+            "useful-tool-appstate-tray-menu-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = AppState::from_data_dir(dir.clone(), true);
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.tray_menu, TrayMenuConfig::default());
+        assert!(cfg.tray_menu.hidden.is_empty() && cfg.tray_menu.order.is_empty());
+        cfg.tray_menu.hidden = vec!["useful.campus-auth:campus-reconnect".into()];
+        cfg.tray_menu.order = vec![
+            "useful.network-tools:flush-dns".into(),
+            "useful.campus-auth:campus-status".into(),
+        ];
+        let json = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(
+            json["trayMenu"]["hidden"][0],
+            "useful.campus-auth:campus-reconnect"
+        );
+        assert_eq!(json["trayMenu"]["order"].as_array().unwrap().len(), 2);
+        state.save(&cfg).unwrap();
+        let loaded = AppState::from_data_dir(dir.clone(), true).snapshot().config;
+        assert_eq!(loaded.tray_menu, cfg.tray_menu);
+        assert_eq!(
+            loaded.tray_menu.hidden,
+            vec!["useful.campus-auth:campus-reconnect"]
+        );
+        assert_eq!(
+            loaded.tray_menu.order,
+            vec![
+                "useful.network-tools:flush-dns",
+                "useful.campus-auth:campus-status"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+
+        let old: AppConfig = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(old.tray_menu, TrayMenuConfig::default());
+        assert!(old.tray_menu.hidden.is_empty());
+        assert!(old.tray_menu.order.is_empty());
+
+        let mut dirty = AppConfig::default();
+        dirty.tray_menu.hidden = vec![
+            "useful.campus-auth:campus-reconnect".into(),
+            "useful.campus-auth:campus-reconnect".into(),
+            "".into(),
+            "   ".into(),
+        ];
+        dirty.tray_menu.order = vec![
+            "useful.network-tools:flush-dns".into(),
+            "useful.network-tools:flush-dns".into(),
+            " ".into(),
+        ];
+        let normalized = dirty.normalize();
+        assert_eq!(
+            normalized.tray_menu.hidden,
+            vec!["useful.campus-auth:campus-reconnect"]
+        );
+        assert_eq!(
+            normalized.tray_menu.order,
+            vec!["useful.network-tools:flush-dns"]
+        );
     }
 }

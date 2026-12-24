@@ -26,5 +26,8 @@
       "refreshMode": "manual",
       "actions": ["flush-dns", "switch-hosts"]
     }
+  ],
+  "trayItems": [
+    { "id": "flush-dns", "label": "快速刷新 DNS", "kind": "action", "actionId": "flush-dns", "defaultVisible": true, "order": 50 }
   ]
 }

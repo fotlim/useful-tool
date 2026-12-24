@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { chromium } from 'playwright-core'
 
 const BASE = process.env.SMOKE_BASE || 'http://127.0.0.1:4173'
@@ -1204,7 +1205,178 @@ await test('插件中心 v1.3 联动：11 行卡片数与支持尺寸徽章；Ma
   await page.getByRole('tab', { name: '已安装' }).click()
 })
 
-console.log('\n[12] 控制台错误汇总')
+console.log('\n[12] Phase 1.8 编辑态精修、动态托盘与进阶底座专项')
+
+await test('Phase 1.8 编辑态修复：添加卡片无双加号，流式编辑条与页脚 BBox 0 交叠，编辑态隐藏副标题', async () => {
+  await resetDashboardLayout()
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.waitForTimeout(300)
+  const addText = (await page.locator('[data-testid="bento-add-button"]').innerText()).replace(/\s+/g, '')
+  assert.equal(addText, '添加卡片')
+  assert.equal((await page.locator('[data-testid="bento-add-button"]').innerText()).includes('+ +'), false)
+  const result = await page.evaluate(() => {
+    const out = { cards: 0, bad: [], absolute: 0, missing: 0, subtitleVisible: false }
+    for (const card of [...document.querySelectorAll('[data-widget-key]')]) {
+      out.cards++
+      const slug = card.getAttribute('data-widget-key').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '')
+      const bar = card.querySelector(`[data-testid="bento-edit-bar-${slug}"]`)
+      const footer = card.querySelector(`[data-testid="bento-edit-footer-${slug}"]`)
+      const shell = card.querySelector('[data-widget-shell]')
+      const title = card.querySelector(`[data-testid="bento-edit-title-${slug}"]`)
+      if (!bar || !footer || !shell || !title) { out.missing++; continue }
+      const r = (e) => e.getBoundingClientRect()
+      const hit = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
+      const controls = [...card.querySelectorAll('[data-testid^="size-pill-"]'), card.querySelector(`[data-testid="card-style-button-${slug}"]`), card.querySelector(`[data-testid="bento-remove-${slug}"]`)]
+      for (const c of controls) if (c && hit(r(title), r(c))) out.bad.push(`${slug}:title-vs-control`)
+      if (r(bar).bottom > r(shell).top + 1) out.bad.push(`${slug}:bar-over-content`)
+      if (r(footer).top < r(shell).bottom - 1) out.bad.push(`${slug}:footer-over-content`)
+      for (const leaf of [...shell.querySelectorAll('*')].filter((e) => e.children.length === 0 && (e.textContent || '').trim())) {
+        if (hit(r(leaf), r(footer))) out.bad.push(`${slug}:footer-over-text`)
+      }
+      out.absolute += [...bar.querySelectorAll('*'), ...footer.querySelectorAll('*')].filter((e) => getComputedStyle(e).position === 'absolute').length
+      if (card.getAttribute('data-widget-key') === 'core.proxy' && card.innerText.includes('mihomo 规则分流 · 延迟实时可见')) out.subtitleVisible = true
+    }
+    return out
+  })
+  assert.equal(result.cards, 8)
+  assert.equal(result.missing, 0)
+  assert.deepEqual(result.bad, [])
+  assert.equal(result.absolute, 0)
+  assert.equal(result.subtitleVisible, false)
+  assert.equal(await page.locator('[data-testid^="bento-remove-"]').count(), 8)
+  await page.locator('[data-testid="bento-remove-core-proxy"]').click()
+  await page.waitForTimeout(200)
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').count(), 0)
+  await page.locator('[data-testid="bento-reset-layout"]').click()
+  await page.waitForTimeout(200)
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').count(), 1)
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+})
+
+await test('托盘菜单配置器默认：三段式核心区4 + 插件动态区5（top4 + 更多插件操作1）+ 系统区2；more 可展开', async () => {
+  await go('settings')
+  assert.equal(await page.locator('[data-testid="tray-menu-configurator"]').count(), 1)
+  assert.equal(await page.locator('[data-testid="tray-menu-preview"]').count(), 1)
+  assert.equal(await page.locator('[data-testid="tray-preview-campus"]').count(), 1)
+  assert.equal(await page.locator('[data-testid="tray-preview-count"]').getAttribute('data-visible-count'), '5')
+  const preview = await page.locator('[data-testid="tray-menu-preview"]').innerText()
+  assert.ok(preview.indexOf('核心区') < preview.indexOf('插件动态区') && preview.indexOf('插件动态区') < preview.indexOf('系统区'))
+  assert.equal(await page.locator('[data-testid^="tray-preview-core-"]').count(), 4)
+  assert.equal(await page.locator('[data-testid^="tray-preview-system-"]').count(), 2)
+  assert.equal(await page.locator('[data-testid^="tray-preview-item-"]').count(), 4)
+  assert.equal(await page.locator('[data-testid="tray-preview-more-list"]').count(), 0)
+  assert.ok((await page.locator('[data-testid="tray-preview-more"]').innerText()).includes('更多插件操作'))
+  await page.locator('[data-testid="tray-preview-more"]').click()
+  await page.waitForTimeout(150)
+  assert.ok((await page.locator('[data-testid="tray-preview-more-list"]').innerText()).includes('快速刷新 DNS'))
+  assert.equal(await page.locator('[data-testid="tray-preview-more-list"] [data-testid^="tray-preview-item-"]').count(), 1)
+  await page.locator('[data-testid="tray-preview-more"]').click()
+  await page.waitForTimeout(100)
+  assert.equal(await page.locator('[data-testid="tray-preview-more-list"]').count(), 0)
+  assert.equal(await page.locator('[data-testid^="tray-config-item-"]').count(), 5)
+  assert.equal(await page.locator('[data-testid^="tray-config-core-"]').count(), 4)
+  const keys = await page.locator('[data-testid^="tray-config-item-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-tray-key')))
+  assert.deepEqual(keys, ['useful.campus-auth:campus-status', 'useful.campus-auth:campus-reconnect', 'useful.cloud-drive:webdav-toggle', 'useful.lan-share:lan-receive', 'useful.network-tools:flush-dns'])
+})
+
+await test('托盘配置器显隐：取消勾选 WebDAV → trayMenu.hidden 持久化、可见 5→4 且 more 消失 → 恢复默认回 5', async () => {
+  await go('settings')
+  const toggle = page.locator('[data-testid="tray-config-toggle-useful-cloud-drive-webdav-toggle"] [role="switch"]')
+  assert.equal(await toggle.getAttribute('aria-checked'), 'true')
+  await toggle.click()
+  await page.waitForTimeout(180)
+  let stored = await page.evaluate(() => JSON.parse(localStorage.getItem('ut-config-v1')).trayMenu)
+  assert.deepEqual(stored.hidden, ['useful.cloud-drive:webdav-toggle'])
+  assert.equal(await page.locator('[data-testid="tray-preview-count"]').getAttribute('data-visible-count'), '4')
+  assert.equal(await page.locator('[data-testid="tray-preview-more"]').count(), 0)
+  assert.equal(await page.locator('[data-testid="tray-preview-item-useful-cloud-drive-webdav-toggle"]').count(), 0)
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(250)
+  assert.equal(await page.locator('[data-testid="tray-preview-count"]').getAttribute('data-visible-count'), '4')
+  assert.equal(await page.locator('[data-testid="tray-config-toggle-useful-cloud-drive-webdav-toggle"] [role="switch"]').getAttribute('aria-checked'), 'false')
+  await page.locator('[data-testid="tray-config-reset"]').click()
+  await page.waitForTimeout(180)
+  stored = await page.evaluate(() => JSON.parse(localStorage.getItem('ut-config-v1')).trayMenu)
+  assert.deepEqual(stored, { hidden: [], order: [] })
+  assert.equal(await page.locator('[data-testid="tray-preview-count"]').getAttribute('data-visible-count'), '5')
+})
+
+await test('托盘配置器排序：下移首项 → order 持久化、刷新沿用、上移/恢复默认归位；trayMenu 旧配置兼容', async () => {
+  await go('settings')
+  await page.locator('[data-testid="tray-config-down-useful-campus-auth-campus-status"]').click()
+  await page.waitForTimeout(180)
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('ut-config-v1')).trayMenu.order)
+  assert.equal(stored[0], 'useful.campus-auth:campus-reconnect')
+  assert.equal(stored[1], 'useful.campus-auth:campus-status')
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(250)
+  assert.equal(await page.locator('[data-testid^="tray-config-item-"]').first().getAttribute('data-tray-key'), 'useful.campus-auth:campus-reconnect')
+  assert.equal(await page.locator('[data-testid^="tray-preview-item-"]').first().getAttribute('data-tray-key'), 'useful.campus-auth:campus-reconnect')
+  await page.locator('[data-testid="tray-config-up-useful-campus-auth-campus-status"]').click()
+  await page.waitForTimeout(150)
+  assert.equal(await page.locator('[data-testid^="tray-config-item-"]').first().getAttribute('data-tray-key'), 'useful.campus-auth:campus-status')
+  await page.locator('[data-testid="tray-config-reset"]').click()
+  await page.waitForTimeout(150)
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('ut-config-v1')).trayMenu), { hidden: [], order: [] })
+  // v1.8 AppConfig 向后兼容：旧 config 缺 trayMenu → normalize 补 {hidden:[],order:[]}
+  await page.evaluate(() => { const c = JSON.parse(localStorage.getItem('ut-config-v1')); delete c.trayMenu; localStorage.setItem('ut-config-v1', JSON.stringify(c)) })
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(250)
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('ut-config-v1')).trayMenu), { hidden: [], order: [] })
+})
+
+await test('禁用 useful.campus-auth → 托盘同步移除 2 项（5→3，仅剩核心区完整）；全禁用 0 插件配置器为空仍稳', async () => {
+  await go('plugins')
+  await page.locator('[data-testid="plugin-toggle-campus-auth"]').click()
+  await page.waitForTimeout(150)
+  await go('settings')
+  assert.equal(await page.locator('[data-testid="tray-preview-campus"]').count(), 0)
+  assert.equal(await page.locator('[data-testid="tray-preview-item-useful-campus-auth-campus-status"]').count(), 0)
+  assert.equal(await page.locator('[data-testid="tray-config-item-useful-campus-auth-campus-status"]').count(), 0)
+  assert.equal(await page.locator('[data-testid="tray-preview-count"]').getAttribute('data-visible-count'), '3')
+  assert.equal(await page.locator('[data-testid="tray-preview-more"]').count(), 0)
+  await go('plugins')
+  await page.locator('[data-testid="plugin-toggle-campus-auth"]').click()
+  await page.waitForTimeout(150)
+  await go('settings')
+  assert.equal(await page.locator('[data-testid="tray-preview-campus"]').count(), 1)
+  await go('plugins')
+  const ids = await page.locator('[data-testid^="plugin-toggle-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))
+  assert.equal(ids.length, 11)
+  for (const id of ids) { await page.locator(`[data-testid="${id}"]`).click(); await page.waitForTimeout(20) }
+  await page.waitForTimeout(150)
+  await go('settings')
+  assert.equal(await page.locator('[data-testid^="tray-preview-item-"]').count(), 0)
+  assert.equal(await page.locator('[data-testid="tray-config-empty"]').count(), 1)
+  for (const id of ['tray-preview-core-show-window', 'tray-preview-core-system-proxy', 'tray-preview-core-release-memory', 'tray-preview-core-open-clipboard', 'tray-preview-system-global-settings', 'tray-preview-system-safe-exit']) assert.equal(await page.locator(`[data-testid="${id}"]`).count(), 1, id)
+  await go('plugins')
+  for (const id of ids) { await page.locator(`[data-testid="${id}"]`).click(); await page.waitForTimeout(20) }
+  await page.waitForTimeout(150)
+})
+
+await test('PLUGIN_SPEC v1.4 渲染：dev Tab 新权限/绑定/trayItems；Manifest trayItems 详情；TranslucentTB 可选扩展与 NOTICES', async () => {
+  await go('plugins')
+  await page.getByRole('tab', { name: '开发与规范' }).click()
+  await page.waitForTimeout(200)
+  const dev = await bodyText()
+  for (const term of ['v1.4', 'trayItems', 'TrayItemSpec', '更多插件操作', 'system.wallpaper', 'mail:imap-smtp', 'sidecar:translucenttb', 'TranslucentTB 透明任务栏', '纯 Rust 多邮箱聚合']) assert.ok(dev.includes(term), `dev tab missing ${term}`)
+  await page.getByRole('tab', { name: '已安装' }).click()
+  await page.locator('[data-testid="plugin-manifest-campus-auth"]').click()
+  await page.waitForTimeout(200)
+  const detail = await page.locator('[data-testid="plugin-tray-items-detail"]').innerText()
+  for (const term of ['trayItems', 'useful.campus-auth:campus-status', '校园网在线状态', 'useful.campus-auth:campus-reconnect', 'reconnect', 'status', 'action']) assert.ok(detail.includes(term), `tray detail missing ${term}`)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(100)
+  await go('components')
+  assert.equal(await page.locator('[data-testid^="component-row-"]').count(), 7)
+  const ext = await page.locator('[data-testid="component-extension-translucenttb"]').innerText()
+  for (const term of ['TranslucentTB 透明任务栏', 'GPL-3.0 独立进程隔离', '按需下载', '支持本机路径指定', '仅在对应插件启用时生效', '不计入 7 个核心默认引擎健康告警']) assert.ok(ext.includes(term), `component extension missing ${term}`)
+  assert.equal(await page.locator('[data-testid="component-path-translucenttb"]').count(), 1)
+  const notices = readFileSync(new URL('../THIRD_PARTY_NOTICES.md', import.meta.url), 'utf8')
+  for (const term of ['TranslucentTB', 'GPL-3.0', '独立进程隔离', '按需下载', 'settings.json']) assert.ok(notices.includes(term), `NOTICES missing ${term}`)
+})
+
+console.log('\n[13] 控制台错误汇总')
 await test('无 pageerror / console.error（全程）', async () => {
   assert.deepEqual(consoleErrors, [])
 })

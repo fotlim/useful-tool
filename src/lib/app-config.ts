@@ -120,6 +120,33 @@ export interface DashboardLayoutConfig {
   cards: DashboardCardLayout[]
 }
 
+/* --------------------------------------------------------------------------
+   Phase 1.8：声明式动态托盘菜单 trayItems → PLUGIN_SPEC v1.4
+   -------------------------------------------------------------------------- */
+
+export const TRAY_ITEM_KINDS = ['status', 'toggle', 'action'] as const
+export type TrayItemKind = (typeof TRAY_ITEM_KINDS)[number]
+
+/** manifest.json `trayItems[]` v1.4 schema（单插件 ≤ 2 项）。 */
+export interface TrayItemSpec {
+  id: string
+  label: string
+  kind: TrayItemKind
+  actionId?: string
+  defaultVisible?: boolean
+  order?: number
+}
+
+/** AppConfig.trayMenu：用户对已启用插件托盘项的显隐与排序覆盖。 */
+export interface TrayMenuConfig {
+  /** 被用户取消勾选的全局 tray key：<pluginId>:<trayItemId>。 */
+  hidden: string[]
+  /** 插件托盘项的用户排序（全局 key 数组，未列出的按 manifest order）。 */
+  order: string[]
+}
+
+export const DEFAULT_TRAY_MENU: TrayMenuConfig = { hidden: [], order: [] }
+
 const defaultCardStyle = (): DashboardCardStyle => ({
   surfaceOverride: 'auto',
   accent: 'primary',
@@ -299,6 +326,8 @@ export interface AppConfig {
   sidebarCollapsed: SidebarCollapsed
   /** Phase 1.7：Bento 工作台坐标、显隐与同源美化。 */
   dashboardLayout: DashboardLayoutConfig
+  /** Phase 1.8：动态托盘菜单的插件项显隐与排序配置。 */
+  trayMenu: TrayMenuConfig
   /** 七个引擎的常用图形化设置。 */
   engineSettings: EngineSettings
   /** 七个引擎的高级原生配置片段与 Extra CLI Args。 */
@@ -348,6 +377,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   pluginTrustMode: 'permissive',
   sidebarCollapsed: { network: false, media: false, files: false, system: false, extra: false },
   dashboardLayout: DEFAULT_DASHBOARD_LAYOUT,
+  trayMenu: DEFAULT_TRAY_MENU,
   engineSettings: {
     mihomo: {
       mixedPort: 7890,
@@ -544,6 +574,14 @@ export function normalizeAppConfig(raw: unknown): AppConfig {
         style: { ...fallback.style, ...(incoming.style ?? {}) },
       }
     })
+  }
+  if (!isPlainObject(merged.trayMenu)) {
+    merged.trayMenu = structuredClone(DEFAULT_TRAY_MENU)
+  } else {
+    const tm = merged.trayMenu as unknown as Record<string, unknown>
+    const stringList = (value: unknown): string[] =>
+      Array.isArray(value) ? Array.from(new Set(value.filter((item): item is string => typeof item === 'string' && item.trim() !== ''))) : []
+    merged.trayMenu = { hidden: stringList(tm.hidden), order: stringList(tm.order) }
   }
   for (const id of ENGINE_IDS) {
     const settings = merged.engineSettings as unknown as Record<string, unknown>

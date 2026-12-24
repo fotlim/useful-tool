@@ -19,7 +19,13 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context'
-import { PLUGIN_GROUP_LABELS, type DashboardWidgetSpec, type PluginSidebarGroup, type PluginState } from '../../lib/app-config'
+import {
+  PLUGIN_GROUP_LABELS,
+  type DashboardWidgetSpec,
+  type PluginSidebarGroup,
+  type PluginState,
+  type TrayItemSpec,
+} from '../../lib/app-config'
 import { bridge } from '../../lib/bridge'
 import { PLUGIN_TRUST_MODE_COPY, pluginPolicyViolation, type PluginCapabilityScope, type PluginOrigin } from '../../lib/plugin-policy'
 import { PLUGIN_META, PLUGIN_ROUTE_KEYS, type RouteId } from '../../lib/routes'
@@ -63,6 +69,7 @@ interface PluginManifest {
   allowedHosts?: string[]
   executable?: string
   dashboardWidgets?: DashboardWidgetSpec[]
+  trayItems?: TrayItemSpec[]
 }
 
 interface PluginRecord {
@@ -105,6 +112,7 @@ const PERMISSION_META: Record<string, { label: string; description: string }> = 
   'clipboard.guard': { label: '剪贴板守卫', description: '写入敏感文本，到期自动清除并跳过剪贴板历史，必须 sensitive: true。' },
   'vault.fs': { label: '私有保险库', description: '插件私有加密保险库：读 / 写 / 导入 / 导出，仅本插件 vault 目录，导入导出需用户确认。' },
   'http.proxy': { label: '受限 HTTP 代理', description: '经宿主代理发起受限 HTTP 请求，仅 allowedHosts 白名单 host:port，逐跳校验。' },
+  'system.wallpaper': { label: '壁纸修改', description: '修改当前用户桌面与锁屏背景（普通用户权限，opt-in + 审计）。' },
 }
 
 function permissionLabel(id: string): string {
@@ -148,6 +156,7 @@ function builtinManifest(key: PluginRoute): PluginManifest {
     keywords: meta.keywords,
     ...(meta.allowedHosts ? { allowedHosts: meta.allowedHosts } : {}),
     dashboardWidgets: meta.dashboardWidgets ?? [],
+    trayItems: meta.trayItems ?? [],
   }
 }
 
@@ -200,6 +209,7 @@ function buildLocalPlugin(path: string, scope: PluginCapabilityScope = 'sandbox'
     hostApi: ['theme.tokens'],
     keywords,
     dashboardWidgets: [],
+    trayItems: [],
   }
   return {
     id,
@@ -244,7 +254,7 @@ const GROUP_FILTERS: Array<{ id: PluginGroupFilter; label: string }> = [
 ]
 
 /* -------------------------------------------------------------------------- */
-/* Development & spec tab data — PLUGIN_SPEC.md v1.3                          */
+/* Development & spec tab data — PLUGIN_SPEC.md v1.4                          */
 /* -------------------------------------------------------------------------- */
 
 const MANIFEST_FIELDS: Array<{ field: string; type: string; required: string; note: string }> = [
@@ -278,6 +288,12 @@ const MANIFEST_FIELDS: Array<{ field: string; type: string; required: string; no
     type: 'DashboardWidgetSpec[]',
     required: '条件必填',
     note: 'v1.3 新增：工作台卡片声明（1–2 张）。具备 entry 的插件必须同步交付；每项字段语义见下方「dashboardWidgets 工作台卡片契约」。',
+  },
+  {
+    field: 'trayItems',
+    type: 'TrayItemSpec[]',
+    required: '可选',
+    note: 'v1.4 新增：动态托盘菜单声明，可选，单插件最多 2 项；同插件 id 唯一 a-z0-9- / label ≤32 / kind status|toggle|action / toggle|action 必填 actionId / defaultVisible 缺省 true / order。',
   },
   { field: 'allowedHosts', type: 'string[]', required: '条件必填', note: 'http.proxy 的域名 / 本地主机:端口白名单；仅可随 http.proxy 声明，不能为空。' },
   { field: 'executable', type: 'string', required: '可选', note: '本地可执行入口相对路径；只允许经 Host SDK 受控调用。' },
@@ -329,6 +345,42 @@ const WIDGET_HOST_SDK_ROWS: Array<{ api: string; signature: string; note: string
   { api: 'navigateToPlugin', signature: 'window.usefulTool.widget.navigateToPlugin()', note: '跳转到该插件自己的完整页面。' },
   { api: 'getSize', signature: 'window.usefulTool.widget.getSize()', note: '读取当前卡片尺寸（DashboardWidgetSize）。' },
   { api: 'onSizeChange', signature: 'window.usefulTool.widget.onSizeChange(listener)', note: '订阅尺寸变化，返回取消订阅函数。' },
+]
+
+/* Phase 1.8 · trayItems[] v1.4 dynamic tray contract and v1.4 whitelist. */
+
+const TRAY_SPEC_FIELDS: Array<{ field: string; type: string; required: string; note: string }> = [
+  { field: 'id', type: 'string', required: '必填', note: '同插件内唯一，只允许小写 a-z0-9-；全局 key 为 pluginId:trayItemId，如 useful.campus-auth:campus-status。' },
+  { field: 'label', type: 'string', required: '必填', note: '托盘菜单项显示文字，≤32 字符。' },
+  { field: 'kind', type: 'status | toggle | action', required: '必填', note: 'status 只读状态 / toggle 开关 / action 动作。' },
+  { field: 'actionId', type: 'string', required: 'toggle|action 必填', note: 'toggle|action 必填，只允许小写 a-z0-9-；status 可省略。宿主校验后交给插件 onAction。' },
+  { field: 'defaultVisible', type: 'boolean', required: '可选', note: '默认是否显示；缺省 true。' },
+  { field: 'order', type: 'number', required: '可选', note: '同插件内排序号（升序）。' },
+]
+
+const TRAY_SPEC_RULES: string[] = [
+  'trayItems 可选：单插件最多 2 项（0–2 项）；同插件 id 唯一（a-z0-9-），label ≤32 字符，kind 只能取 status / toggle / action。',
+  'toggle 与 action 必填 actionId（小写 a-z0-9-）；defaultVisible 缺省 true；order 为同插件内排序号（升序）。',
+  '内置默认共 5 项（4 个预装插件）：useful.campus-auth 2 项 — 校园网在线状态（status）+ 立即重连（action）；useful.cloud-drive 1 项 — WebDAV 服务开关（toggle）；useful.lan-share 1 项 — 局域网接收开关（toggle）；useful.network-tools 1 项 — 快速刷新 DNS（action）。',
+  '三段式托盘：顶部核心区（固定 4 条）/ 中部插件动态区（插件 trayItems，可显隐、可排序）/ 底部系统区（固定 2 条）。',
+  '中部插件动态区直接显示前 4 条（top4）；超过 4 条时其余自动折叠进「更多插件操作」子菜单。',
+]
+
+const TRAY_BUILTIN_DEFAULTS: Array<{ pluginId: string; count: number; detail: string }> = [
+  { pluginId: 'useful.campus-auth', count: 2, detail: '校园网在线状态（status）+ 立即重连（action · reconnect）' },
+  { pluginId: 'useful.cloud-drive', count: 1, detail: 'WebDAV 服务开关（toggle · toggle-webdav）' },
+  { pluginId: 'useful.lan-share', count: 1, detail: '局域网接收开关（toggle · toggle-receive）' },
+  { pluginId: 'useful.network-tools', count: 1, detail: '快速刷新 DNS（action · flush-dns）' },
+]
+
+const V14_ADVANCED_PLUGINS: Array<{ name: string; note: string }> = [
+  { name: '本地 .kdbx 密码库', note: '本地密码库（预留）' },
+  { name: '离线+划词翻译', note: '离线词典 + 划词翻译（预留）' },
+  { name: '多源天气', note: '多数据源天气（预留）' },
+  { name: '2D/3D 桌宠', note: '桌面宠物（预留）' },
+  { name: '拾光风每日壁纸', note: '每日壁纸 · system.wallpaper（预留）' },
+  { name: 'TranslucentTB 透明任务栏', note: '透明任务栏 · sidecar:translucenttb（预留）' },
+  { name: '纯 Rust 多邮箱聚合', note: '多邮箱聚合 · mail:imap-smtp（预留）' },
 ]
 
 const V12_EXTRA_PERMISSIONS: Array<{ id: string; label: string; description: string }> = [
@@ -468,6 +520,7 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
   const sidebar = plugin.manifest.sidebar
   const allowedHosts = plugin.manifest.allowedHosts ?? []
   const dashboardWidgets = plugin.manifest.dashboardWidgets ?? []
+  const trayItems = plugin.manifest.trayItems ?? []
   const originLabel = plugin.origin === 'builtin' ? '预装' : '外部'
   const blockedReason = pluginPolicyViolation(
     { origin: plugin.origin, capabilityScope: plugin.capabilityScope, nativeBindings: plugin.nativeBindings },
@@ -507,6 +560,7 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
             <Badge tone={plugin.origin === 'builtin' ? 'outline' : 'teal'}>{originLabel}</Badge>
             {plugin.capabilityScope === 'native' && <Badge tone="amber">原生绑定</Badge>}
             <Badge tone="outline">入口 {plugin.manifest.entry}</Badge>
+            <Badge tone="outline">托盘 {trayItems.length}</Badge>
           </div>
         </div>
       </div>
@@ -662,6 +716,52 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
         )}
       </section>
 
+      <section data-testid="plugin-tray-items-detail" className="mt-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="type-title-sm text-ink">托盘菜单项（trayItems）</h3>
+          <span className="type-caption text-muted-soft">
+            {trayItems.length > 0 ? `${trayItems.length} 项 · 全局 key = pluginId:trayItemId` : 'trayItems: []'}
+          </span>
+        </div>
+        {trayItems.length === 0 ? (
+          <div className="mt-2 rounded-md border border-dashed border-hairline bg-surface-soft px-3 py-2.5 text-[12.5px] text-muted">
+            未声明托盘菜单项
+          </div>
+        ) : (
+          <div className="mt-2 space-y-2">
+            {trayItems.map((item) => (
+              <div key={item.id} className="rounded-md border border-hairline bg-surface-soft p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="break-all font-mono text-[12px] font-medium text-ink">
+                    {plugin.id}:{item.id}
+                  </span>
+                  <Badge tone="outline">{item.kind}</Badge>
+                  {item.actionId !== undefined && <Badge tone="outline">actionId: {item.actionId}</Badge>}
+                  <Badge tone={item.defaultVisible === false ? 'outline' : 'teal'}>
+                    {item.defaultVisible === undefined ? '默认 true' : item.defaultVisible ? '默认可见' : '默认隐藏'}
+                  </Badge>
+                </div>
+                <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-[12px] leading-[1.55]">
+                  {([
+                    ['id', `${plugin.id}:${item.id}`],
+                    ['label', item.label],
+                    ['kind', item.kind],
+                    ['actionId', item.actionId ?? '—'],
+                    ['defaultVisible', item.defaultVisible === undefined ? '默认 true' : String(item.defaultVisible)],
+                    ['order', item.order !== undefined ? String(item.order) : '—'],
+                  ] as Array<[string, string]>).map(([label, value]) => (
+                    <div key={label} className="flex min-w-0 gap-1.5">
+                      <dt className="shrink-0 text-muted-soft">{label}</dt>
+                      <dd className="min-w-0 break-all font-mono text-[11.5px] text-ink">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       <div className="mt-5 flex items-center justify-between">
         <h3 className="type-title-sm text-ink">manifest.json</h3>
         <Button variant="ghost" size="sm" data-testid="plugin-copy-manifest" onClick={copyManifest}>
@@ -687,11 +787,11 @@ function DevSpecTab() {
     <div className="space-y-7" data-testid="plugin-dev-panel">
       <Card tone="soft" className="flex flex-wrap items-start justify-between gap-4 p-5">
         <div className="max-w-[760px]">
-          <div className="inline-flex items-center gap-1.5 type-caption-upper text-muted">
+          <div data-testid="plugin-dev-spec-version" className="inline-flex items-center gap-1.5 type-caption-upper text-muted">
             <ShieldCheck className="h-3.5 w-3.5" />
-            PLUGIN SPEC · v1.3
+            PLUGIN SPEC · v1.4
           </div>
-          <h2 className="type-title-lg mt-1 text-ink">插件规范 v1.3</h2>
+          <h2 className="type-title-lg mt-1 text-ink">插件规范 v1.4</h2>
           <p className="mt-1.5 text-[14px] leading-[1.6] text-body">
             插件不是另一个应用：沿用宿主同一套 DESIGN.md Token、组件与交互，所有能力经 Host IPC SDK 代理。
           </p>
@@ -699,15 +799,17 @@ function DevSpecTab() {
             <span className="font-medium text-ink">Co-Design Mandate：</span>具备 entry 的插件必须同步交付 dashboardWidgets(1–2) + 全 supportedSizes 响应式卡片 + PluginWidgetContract 数据与动作接口。
           </p>
           <p className="mt-1.5 text-[13px] leading-[1.6] text-muted">
-            v1.3 在 v1.2 的 sidebar.group 五槽位挂载、capabilityScope 能力层级、nativeBindings 白名单、keywords 检索与 PluginPolicy 信任策略之上，新增 dashboardWidgets 工作台卡片与 PluginWidgetContract 数据与动作契约。
+            v1.4 在 v1.3 的 dashboardWidgets 工作台卡片与 PluginWidgetContract 数据与动作契约之上，新增 trayItems 动态托盘菜单声明与 v1.4 白名单（system.wallpaper 权限、mail:imap-smtp / sidecar:translucenttb 原生绑定）；同时保留 v1.3 延续自 v1.2 的 sidebar.group 五槽位挂载、capabilityScope 能力层级、nativeBindings 白名单、keywords 检索与 PluginPolicy 信任策略。
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
-          <Badge tone="outline">Spec v1.3</Badge>
-          <Badge tone="outline">16 项权限</Badge>
+          <Badge tone="outline">Spec v1.4</Badge>
+          <Badge tone="outline">17 项权限</Badge>
           <Badge tone="outline">Host IPC SDK</Badge>
           <Badge tone="outline">11 个预装插件</Badge>
           <Badge tone="outline">dashboardWidgets</Badge>
+          <Badge tone="outline">trayItems</Badge>
+          <Badge tone="outline">v1.4 白名单</Badge>
         </div>
       </Card>
 
@@ -811,6 +913,114 @@ function DevSpecTab() {
               <span className="text-[12.5px] leading-[1.5] text-body">{r.note}</span>
             </div>
           ))}
+        </Card>
+      </section>
+
+      <section data-testid="plugin-dev-tray-schema">
+        <SectionHeading
+          title="trayItems · 动态托盘菜单契约（v1.4）"
+          description="v1.4 新增 trayItems[] 动态托盘菜单声明：可选，单插件最多 2 项；字段与约束见下表。"
+        />
+        <Card className="overflow-hidden">
+          <div className="grid grid-cols-[146px_220px_84px_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
+            <span>字段</span>
+            <span>类型</span>
+            <span>必填</span>
+            <span>说明</span>
+          </div>
+          {TRAY_SPEC_FIELDS.map((f) => (
+            <div
+              key={f.field}
+              className="grid grid-cols-[146px_220px_84px_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-[7px] text-[12.5px]"
+            >
+              <span className="font-mono text-[12px] text-ink">{f.field}</span>
+              <span className="break-words font-mono text-[11.5px] text-muted">{f.type}</span>
+              <span className={cn('type-caption', f.required === '可选' ? 'text-muted-soft' : 'text-ink')}>{f.required}</span>
+              <span className="leading-[1.55] text-body">{f.note}</span>
+            </div>
+          ))}
+        </Card>
+        <ul className="mt-2.5 space-y-1.5 text-[12.5px] leading-[1.6] text-body">
+          {TRAY_SPEC_RULES.map((rule) => (
+            <li key={rule} className="flex items-start gap-2">
+              <span className="text-accent-teal">▸</span>
+              <span>{rule}</span>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          <Card tone="soft" className="p-4">
+            <h3 className="type-title-sm text-ink">4 个预装插件 · 5 项默认 trayItems</h3>
+            <ul className="mt-2 space-y-1.5 text-[12.5px] leading-[1.6] text-body">
+              {TRAY_BUILTIN_DEFAULTS.map((entry) => (
+                <li key={entry.pluginId} className="flex items-start gap-2">
+                  <span className="text-accent-teal">▸</span>
+                  <span>
+                    <span className="font-mono text-[11.5px] text-ink">{entry.pluginId}</span> · {entry.count} 项：{entry.detail}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </Card>
+          <Card tone="soft" className="p-4">
+            <h3 className="type-title-sm text-ink">三段式托盘菜单</h3>
+            <ul className="mt-2 space-y-1.5 text-[12.5px] leading-[1.6] text-body">
+              <li>顶部核心区：固定 4 条核心操作，不占插件名额。</li>
+              <li>中部插件动态区：按已启用插件的 trayItems 动态生成，可显隐、可排序；前 4 条直接显示（top4），超过 4 条自动折叠进「更多插件操作」。</li>
+              <li>底部系统区：固定 2 条。</li>
+            </ul>
+          </Card>
+        </div>
+      </section>
+
+      <section data-testid="plugin-dev-v14-whitelist">
+        <SectionHeading
+          title="v1.4 新增白名单 · 进阶二线预留"
+          description="v1.4 新增 1 项权限 system.wallpaper 与 2 项 nativeBindings mail:imap-smtp、sidecar:translucenttb；7 个进阶二线插件仅白名单预留，无业务实现。"
+        />
+        <div className="grid grid-cols-3 gap-3">
+          <Card tone="soft" className="p-4">
+            <div className="flex items-start gap-2.5">
+              <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
+              <div className="min-w-0">
+                <h3 className="type-title-sm text-ink">system.wallpaper · 壁纸修改</h3>
+                <p className="mt-1 text-[13px] leading-[1.6] text-body">
+                  修改当前用户桌面与锁屏背景（普通用户权限，opt-in + 审计）。
+                </p>
+                <p className="mt-1.5 text-[12.5px] leading-[1.6] text-muted">
+                  普通用户权限：无需管理员权限、无 UAC；安装时 opt-in 逐项确认，每次调用写宿主审计日志。
+                </p>
+              </div>
+            </div>
+          </Card>
+          <Card tone="soft" className="p-4">
+            <h3 className="type-title-sm text-ink">mail:imap-smtp · 原生绑定</h3>
+            <p className="mt-1 text-[13px] leading-[1.6] text-body">
+              受控 IMAP/SMTP：仅 allowedHosts 白名单内的邮件服务器；本地 SQLite 同步，配套 vault.fs / tray.notify / clipboard.guard。
+            </p>
+            <p className="mt-1.5 text-[12.5px] leading-[1.6] text-muted">仅白名单预留，无业务实现。</p>
+          </Card>
+          <Card tone="soft" className="p-4">
+            <h3 className="type-title-sm text-ink">sidecar:translucenttb · 原生绑定</h3>
+            <p className="mt-1 text-[13px] leading-[1.6] text-body">
+              GPL-3.0 独立进程隔离，普通权限；settings.json 热重载；禁用其自带托盘图标，交给 Useful Tool 托盘菜单统一托管。
+            </p>
+            <p className="mt-1.5 text-[12.5px] leading-[1.6] text-muted">仅白名单预留，无业务实现。</p>
+          </Card>
+        </div>
+        <Card className="mt-3 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="type-title-sm text-ink">进阶二线 · 7 个预留插件</h3>
+            <span className="type-caption text-muted-soft">仅白名单预留，尚无业务实现</span>
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {V14_ADVANCED_PLUGINS.map((p) => (
+              <div key={p.name} className="rounded-md border border-hairline bg-surface-soft px-3 py-2">
+                <div className="text-[13px] text-ink">{p.name}</div>
+                <div className="mt-0.5 text-[12px] text-muted">{p.note}</div>
+              </div>
+            ))}
+          </div>
         </Card>
       </section>
 
@@ -918,7 +1128,7 @@ function DevSpecTab() {
       </section>
 
       <section>
-        <SectionHeading title="安全红线" description="v1.3 · 每条调用都校验，没有例外通道。" />
+        <SectionHeading title="安全红线" description="v1.4 · 每条调用都校验，没有例外通道。" />
         <div className="grid grid-cols-2 gap-2.5">
           {SECURITY_REDLINES.map((r, i) => (
             <Card key={r.title} tone="canvas" className="flex gap-2.5 p-3.5">
@@ -968,6 +1178,7 @@ function PluginRow({
   const groupLabel = PLUGIN_GROUP_LABELS[plugin.group]
   const widgets = plugin.manifest.dashboardWidgets ?? []
   const widgetSizes = Array.from(new Set(widgets.flatMap((widget) => widget.supportedSizes))).map(widgetSizeLabel)
+  const trayItems = plugin.manifest.trayItems ?? []
 
   return (
     <Card
@@ -1040,6 +1251,13 @@ function PluginRow({
               无工作台卡片
             </span>
           )}
+          <span
+            data-testid={`plugin-tray-count-${plugin.short}`}
+            title={`托盘菜单项：${trayItems.length} 项`}
+            className="inline-flex items-center rounded-pill border border-hairline bg-surface-soft px-2 py-[2px] text-[12px] leading-[1.4] text-muted"
+          >
+            托盘 {trayItems.length}
+          </span>
           {pinned && (
             <span className="inline-flex items-center gap-1 text-[12px] text-muted">
               <Pin className="h-3 w-3" />
@@ -1364,7 +1582,7 @@ export function Plugins() {
           <span className="type-caption font-normal text-muted">
             {tab === 'installed'
               ? `共 ${allPlugins.length} 个插件 · 已启用 ${enabledCount} · 已固定侧栏 ${pinnedCount}${blockedCount > 0 ? ` · 策略拦截 ${blockedCount}` : ''}`
-              : 'v1.3 规范 · dashboardWidgets · PluginWidgetContract'}
+              : 'v1.4 规范 · trayItems · v1.4 白名单 · dashboardWidgets · PluginWidgetContract'}
           </span>
           <Button
             variant="secondary"
@@ -1514,7 +1732,7 @@ export function Plugins() {
       )}
 
       <footer className="mt-9 flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft pt-3 text-[12px] text-muted-soft">
-        <span>Plugin API v1.3 · 宿主 0.1.0 · 预装插件 11 个 · Phase 1.7</span>
+        <span>Plugin API v1.4 · 宿主 0.1.0 · 预装插件 11 个 · Phase 1.8</span>
         <span>{localPlugins.length > 0 ? `本地插件 ${localPlugins.length} 个` : '插件目录：plugins-builtin / 本地插件目录'}</span>
       </footer>
 
@@ -1599,8 +1817,10 @@ export function Plugins() {
           <ul className="mt-2 space-y-1.5 text-[13px] text-body">
             {[
               'manifest.json 必需字段齐全（id / name / version / entry / permissions）',
-              'permissions 与 hostApi 都在 v1.3 白名单内',
+              'permissions 与 hostApi 都在 v1.4 白名单内',
               'dashboardWidgets 1–2 张：supportedSizes 覆盖 defaultSize，actions 仅 a-z0-9-，poll 的 refreshIntervalMs ≥ 2000',
+              'trayItems 可选，单插件最多 2 项：id 唯一 a-z0-9-，label ≤32，toggle|action 必填 actionId',
+              'system.wallpaper 属普通用户权限（无 UAC），opt-in + 审计',
               'sidebar.group 只能是 network / media / files / system / extra，workspace / platform 拒绝',
               'capabilityScope 默认 sandbox；native 必须声明非空 nativeBindings',
               'http.proxy 必须同时声明非空 allowedHosts',

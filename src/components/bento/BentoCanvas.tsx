@@ -95,6 +95,7 @@ export interface BentoCanvasProps {
   renderCard: (card: DashboardCardLayout, ctx: BentoRenderContext) => ReactNode
   onLayoutChange: (next: DashboardCardLayout[]) => void
   onEditStyle: (key: string) => void
+  onRemove: (key: string) => void
 }
 
 /**
@@ -115,6 +116,7 @@ export function BentoCanvas({
   renderCard,
   onLayoutChange,
   onEditStyle,
+  onRemove,
 }: BentoCanvasProps) {
   const canvasRef = useRef<HTMLDivElement>(null)
   const [drag, setDrag] = useState<DragState | null>(null)
@@ -284,51 +286,82 @@ export function BentoCanvas({
               } as CSSProperties
             }
           >
-            <div className="h-full min-h-0 min-w-0">
-              {renderCard(card, { displayWidth: card.w, displayHeight: card.h, editing: canEdit })}
-            </div>
-
-            {canEdit && (
-              <>
+            {canEdit ? (
+              <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid={`bento-edit-chrome-${slug}`}>
+                {/* Phase 1.8: flow-only edit chrome. It owns its own rows and never
+                    absolutely overlays the widget content (fixes 1×1 title occlusion). */}
                 <div
-                  data-testid={`drag-handle-${slug}`}
-                  role="button"
-                  aria-label={`拖拽移动 ${info.title}`}
-                  onPointerDown={(e) => startMove(e, card)}
-                  className="absolute left-0 right-32 top-0 z-20 flex h-8 cursor-grab items-center gap-1 rounded-tl-[var(--bento-radius)] bg-transparent px-2 text-muted-soft opacity-70 hover:opacity-100 active:cursor-grabbing"
-                  title="按住拖动卡片"
+                  data-testid={`bento-edit-bar-${slug}`}
+                  className="flex h-8 shrink-0 items-center gap-1.5 border-b border-hairline-soft px-2"
                 >
-                  <span className="text-[11px] tracking-[-1px]">⠿</span>
-                </div>
-                <div className="absolute right-1.5 top-1.5 z-30 flex max-w-[calc(100%-8px)] items-center gap-0.5 rounded-pill border border-hairline bg-canvas/95 p-0.5 text-ink shadow-sm">
-                  {info.supportedSizes.map((size) => (
-                    <button
-                      key={size}
-                      type="button"
-                      data-testid={`size-pill-${slug}-${size.replace('x', 'x')}`}
-                      aria-label={`调整为 ${size.replace('x', ' × ')} · ${info.title}`}
-                      aria-pressed={sizeOf(card) === size}
-                      onClick={() => onLayoutChange(moveCard(cards, card.key, card.x, card.y, 4, sizeToDims(size)))}
-                      className={cn(
-                        'ut-tnum h-5 rounded-pill px-1.5 text-[10px] leading-none transition-colors',
-                        sizeOf(card) === size ? 'bg-primary text-on-primary' : 'text-muted hover:bg-surface-soft',
-                      )}
-                    >
-                      {size.replace('x', '×')}
-                    </button>
-                  ))}
+                  <span
+                    data-testid={`drag-handle-${slug}`}
+                    role="button"
+                    aria-label={`拖拽移动 ${info.title}`}
+                    onPointerDown={(e) => startMove(e, card)}
+                    className="flex h-6 w-5 shrink-0 cursor-grab items-center justify-center rounded-sm text-[11px] tracking-[-1px] text-muted-soft hover:bg-surface-soft hover:text-ink active:cursor-grabbing"
+                    title="按住拖动卡片"
+                  >
+                    ⠿
+                  </span>
+                  <span
+                    data-testid={`bento-edit-title-${slug}`}
+                    title={info.title}
+                    className="min-w-0 flex-1 truncate text-[12.5px] font-medium leading-4 text-ink"
+                  >
+                    {info.title}
+                  </span>
+                  <span data-testid={`bento-edit-sizes-${slug}`} className="flex shrink-0 items-center gap-0.5">
+                    {info.supportedSizes.map((size) => (
+                      <button
+                        key={size}
+                        type="button"
+                        data-testid={`size-pill-${slug}-${size}`}
+                        aria-label={`调整为 ${size.replace('x', ' × ')} · ${info.title}`}
+                        aria-pressed={sizeOf(card) === size}
+                        onClick={() => onLayoutChange(moveCard(cards, card.key, card.x, card.y, 4, sizeToDims(size)))}
+                        className={cn(
+                          'ut-tnum h-5 rounded-pill border px-1.5 text-[10px] leading-none transition-colors',
+                          sizeOf(card) === size
+                            ? 'border-primary bg-primary text-on-primary'
+                            : 'border-hairline bg-canvas text-muted hover:bg-surface-soft',
+                        )}
+                      >
+                        {size.replace('x', '×')}
+                      </button>
+                    ))}
+                  </span>
                   <button
                     type="button"
                     data-testid={`card-style-button-${slug}`}
                     aria-label={`外观 ${info.title}`}
                     title="卡片外观"
                     onClick={() => onEditStyle(card.key)}
-                    className="ml-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-muted hover:bg-surface-soft hover:text-ink"
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[12px] text-muted hover:bg-surface-soft hover:text-ink"
                   >
                     ✎
                   </button>
+                  <button
+                    type="button"
+                    data-testid={`bento-remove-${slug}`}
+                    aria-label={`移出 ${info.title}`}
+                    title="从画布移出（可在卡片库重新添加）"
+                    onClick={() => onRemove(card.key)}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[13px] leading-none text-muted-soft hover:bg-surface-soft hover:text-error"
+                  >
+                    ×
+                  </button>
                 </div>
-                <div className="absolute bottom-1 left-1.5 z-30 flex items-center gap-0.5 rounded-pill border border-hairline bg-canvas/95 p-0.5 text-muted shadow-sm">
+
+                <div className="min-h-0 min-w-0 flex-1">
+                  {renderCard(card, { displayWidth: card.w, displayHeight: card.h, editing: true })}
+                </div>
+
+                <div
+                  data-testid={`bento-edit-footer-${slug}`}
+                  className="flex h-6 shrink-0 items-center gap-0.5 border-t border-hairline-soft px-1.5"
+                >
+                  <span className="mr-0.5 text-[10px] leading-none text-muted-soft">微调</span>
                   {[
                     ['left', '←', '向左移动', -1, 0],
                     ['up', '↑', '向上移动', 0, -1],
@@ -341,28 +374,33 @@ export function BentoCanvas({
                       data-testid={`bento-nudge-${id}-${slug}`}
                       aria-label={`${label} ${info.title}`}
                       onClick={() => onLayoutChange(moveCard(cards, card.key, card.x + Number(dx), card.y + Number(dy), 4))}
-                      className="flex h-5 w-5 items-center justify-center rounded-full text-[11px] hover:bg-surface-soft hover:text-ink"
+                      className="flex h-5 w-5 items-center justify-center rounded-full text-[11px] text-muted hover:bg-surface-soft hover:text-ink"
                     >
                       {glyph}
                     </button>
                   ))}
+                  <span className="flex-1" />
+                  {info.supportedSizes.length > 1 && (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      data-testid={`resize-handle-${slug}`}
+                      aria-label={`拖拽缩放 ${info.title}`}
+                      title="拖拽改尺寸"
+                      onPointerDown={(e) => startResize(e, card)}
+                      className="flex h-5 w-5 cursor-se-resize items-end justify-end rounded-sm text-muted-soft hover:bg-surface-soft hover:text-ink"
+                    >
+                      <svg viewBox="0 0 12 12" aria-hidden className="h-3 w-3">
+                        <path d="M11 1L1 11M11 6L6 11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" fill="none" />
+                      </svg>
+                    </span>
+                  )}
                 </div>
-                {info.supportedSizes.length > 1 && (
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    data-testid={`resize-handle-${slug}`}
-                    aria-label={`拖拽缩放 ${info.title}`}
-                    title="拖拽改尺寸"
-                    onPointerDown={(e) => startResize(e, card)}
-                    className="absolute bottom-0 right-0 z-30 flex h-6 w-6 cursor-se-resize items-end justify-end rounded-br-[var(--bento-radius)] p-1 text-muted-soft hover:text-ink"
-                  >
-                    <svg viewBox="0 0 12 12" aria-hidden className="h-3 w-3">
-                      <path d="M11 1L1 11M11 6L6 11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" fill="none" />
-                    </svg>
-                  </span>
-                )}
-              </>
+              </div>
+            ) : (
+              <div className="h-full min-h-0 min-w-0">
+                {renderCard(card, { displayWidth: card.w, displayHeight: card.h, editing: false })}
+              </div>
             )}
           </div>
         )

@@ -3,6 +3,10 @@
 //! Phase 1 only seeds the catalogue and the download pipeline. The actual open-source
 //! binaries are never bundled in the repository; they are downloaded on demand into
 //! `bin/` and verified before use. See THIRD_PARTY_NOTICES.md for licence boundaries.
+//!
+//! Phase 1.8 reserves one optional extension component (TranslucentTB). It is listed in
+//! `component_specs()` but never counted among the 7 core default engines returned by
+//! `core_component_specs()`.
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -21,12 +25,20 @@ pub struct ComponentSpec {
     pub name: String,
     pub version: String,
     pub description: String,
-    /// `core` = shipped/downloaded by the app; `heavy` = on-demand only.
+    /// `core` = shipped/downloaded by the app; `heavy` = on-demand only;
+    /// `extension` = Phase 1.8 optional extension (registered only).
     pub kind: String,
     pub file_name: String,
     pub size_mb: f64,
     pub url: String,
     pub sha256: Option<String>,
+    /// Phase 1.8: optional extension registration, not one of the 7 core default engines.
+    #[serde(default)]
+    pub optional: bool,
+    pub license: Option<String>,
+    pub requires_plugin: Option<String>,
+    #[serde(default)]
+    pub isolated_process: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -44,6 +56,10 @@ pub struct ComponentStatus {
     pub path: Option<String>,
     pub size_bytes: Option<u64>,
     pub sha256: Option<String>,
+    pub optional: bool,
+    pub license: Option<String>,
+    pub requires_plugin: Option<String>,
+    pub isolated_process: bool,
 }
 
 fn spec(
@@ -66,12 +82,16 @@ fn spec(
         size_mb,
         url: url.into(),
         sha256: None,
+        optional: false,
+        license: None,
+        requires_plugin: None,
+        isolated_process: false,
     }
 }
 
-/// Catalogue used by the Phase 0 UI (7 components). Hashes are pinned in the
-/// signed release manifest at download time — Phase 1 deliberately ships no invented hash.
-pub fn component_specs() -> Vec<ComponentSpec> {
+/// The 7 core default engines. Hashes are pinned in the signed release manifest at
+/// download time — Phase 1 deliberately ships no invented hash.
+pub fn core_component_specs() -> Vec<ComponentSpec> {
     vec![
         spec(
             "mihomo",
@@ -146,6 +166,40 @@ pub fn component_specs() -> Vec<ComponentSpec> {
     ]
 }
 
+/// Phase 1.8：可选扩展组件（仅登记，预留）。
+/// 不进入 `core_component_specs()`，也不计入 7 个核心默认引擎的健康告警。
+pub fn optional_extension_specs() -> Vec<ComponentSpec> {
+    vec![ComponentSpec {
+        id: "translucenttb".into(),
+        name: "TranslucentTB".into(),
+        version: "2024.3".into(),
+        description:
+            "透明任务栏美化 · 可选扩展 · GPL-3.0 独立进程隔离 · 按需下载 · 仅对应插件启用时生效"
+                .into(),
+        kind: "extension".into(),
+        file_name: "TranslucentTB.exe".into(),
+        size_mb: 1.8,
+        url: "https://github.com/TranslucentTB/TranslucentTB/releases".into(),
+        sha256: None,
+        optional: true,
+        license: Some("GPL-3.0".into()),
+        requires_plugin: Some("useful.translucenttb".into()),
+        isolated_process: true,
+    }]
+}
+
+/// 7 个核心默认引擎的 id 列表 —— 健康检测/默认引擎范围只认这一份，不含可选扩展。
+pub fn core_component_ids() -> Vec<String> {
+    core_component_specs().into_iter().map(|s| s.id).collect()
+}
+
+/// 组件管理目录：7 个核心默认引擎 + 1 个可选扩展 = 8 行。
+pub fn component_specs() -> Vec<ComponentSpec> {
+    let mut specs = core_component_specs();
+    specs.extend(optional_extension_specs());
+    specs
+}
+
 pub fn bin_dir() -> PathBuf {
     if let Some(custom) = std::env::var_os("USEFUL_TOOL_BIN_DIR") {
         return PathBuf::from(custom);
@@ -175,6 +229,10 @@ pub fn scan_bin(dir: &Path) -> Vec<ComponentStatus> {
                 path: meta.as_ref().map(|_| p.to_string_lossy().into_owned()),
                 size_bytes: meta.map(|m| m.len()),
                 sha256: s.sha256,
+                optional: s.optional,
+                license: s.license,
+                requires_plugin: s.requires_plugin,
+                isolated_process: s.isolated_process,
             }
         })
         .collect()
@@ -262,13 +320,69 @@ mod tests {
 
     #[test]
     fn catalogue_has_seven_unique_components() {
+        let core = core_component_specs();
+        assert_eq!(core.len(), 7);
+        assert_eq!(core_component_ids().len(), 7);
         let cat = component_specs();
-        assert_eq!(cat.len(), 7);
-        let mut ids: Vec<_> = cat.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(cat.len(), 8);
+        let mut ids: Vec<_> = core.iter().map(|c| c.id.as_str()).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 7);
-        assert!(cat.iter().any(|c| c.id == "ffmpeg" && c.kind == "heavy"));
+        assert!(core.iter().any(|c| c.id == "ffmpeg" && c.kind == "heavy"));
+        assert!(core.iter().all(|c| !c.optional));
+        assert!(!core.iter().any(|c| c.id == "translucenttb"));
+        assert_eq!(cat.iter().filter(|c| !c.optional).count(), 7);
+
+        let ext = cat
+            .last()
+            .expect("optional extension is the last catalogue row");
+        assert_eq!(ext.id, "translucenttb");
+        assert_eq!(ext.name, "TranslucentTB");
+        assert_eq!(ext.kind, "extension");
+        assert_eq!(ext.file_name, "TranslucentTB.exe");
+        assert!(ext.optional);
+        assert_eq!(ext.license.as_deref(), Some("GPL-3.0"));
+        assert_eq!(ext.requires_plugin.as_deref(), Some("useful.translucenttb"));
+        assert!(ext.isolated_process);
+        assert!(ext.description.contains("GPL-3.0"));
+        assert!(ext.description.contains("独立进程隔离"));
+        assert!(ext.description.contains("仅对应插件启用时生效"));
+    }
+
+    #[test]
+    fn scan_marks_optional_extension_status_flags() {
+        let dir = std::env::temp_dir().join(format!("useful-tool-bin-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = scan_bin(&dir);
+        assert_eq!(out.len(), 8);
+        let ext = out.iter().find(|c| c.id == "translucenttb").unwrap();
+        assert!(ext.optional);
+        assert_eq!(ext.kind, "extension");
+        assert_eq!(ext.license.as_deref(), Some("GPL-3.0"));
+        assert_eq!(ext.requires_plugin.as_deref(), Some("useful.translucenttb"));
+        assert!(ext.isolated_process);
+        assert!(!ext.installed);
+        assert_eq!(out.iter().filter(|c| !c.optional).count(), 7);
+
+        std::fs::write(dir.join("TranslucentTB.exe"), b"stub").unwrap();
+        let out = scan_bin(&dir);
+        let ext = out.iter().find(|c| c.id == "translucenttb").unwrap();
+        assert!(ext.installed);
+        assert_eq!(ext.size_bytes, Some(4));
+        assert!(out.iter().filter(|c| !c.optional).all(|c| !c.installed));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn extension_status_serializes_camel_case_flags() {
+        let out = scan_bin(&std::env::temp_dir());
+        let ext = out.iter().find(|c| c.id == "translucenttb").unwrap();
+        let json = serde_json::to_value(ext).unwrap();
+        assert_eq!(json["optional"], true);
+        assert_eq!(json["license"], "GPL-3.0");
+        assert_eq!(json["requiresPlugin"], "useful.translucenttb");
+        assert_eq!(json["isolatedProcess"], true);
     }
 
     #[test]

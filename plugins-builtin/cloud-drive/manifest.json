@@ -26,5 +26,8 @@
       "refreshMode": "manual",
       "actions": ["toggle-webdav"]
     }
+  ],
+  "trayItems": [
+    { "id": "webdav-toggle", "label": "WebDAV 服务开关", "kind": "toggle", "actionId": "toggle-webdav", "defaultVisible": true, "order": 30 }
   ]
 }

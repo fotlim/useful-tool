@@ -13,6 +13,7 @@ import {
   HeartPulse,
   Music2,
   Package,
+  PanelTop,
   RefreshCw,
   ShieldCheck,
   X,
@@ -39,6 +40,27 @@ const COMPONENT_OWNERS: Record<CompId, ComponentOwner> = {
   ffmpeg: { kind: 'plugin', pluginId: 'useful.file-converter' },
   pandoc: { kind: 'plugin', pluginId: 'useful.file-converter' },
 }
+
+/**
+ * Phase 1.8：可选扩展组件登记（仅预留）。
+ * 独立于 7 个核心默认引擎 —— 不进入 components 数组，不参与 installedCount / runningCount /
+ * updatableCount 与健康告警。
+ */
+export const OPTIONAL_EXTENSIONS = [
+  {
+    id: 'translucenttb',
+    name: 'TranslucentTB 透明任务栏',
+    version: '2024.3',
+    sizeMB: 1.8,
+    fileName: 'TranslucentTB.exe',
+    license: 'GPL-3.0',
+    requiresPlugin: 'useful.translucenttb',
+    isolatedProcess: true,
+    url: 'https://github.com/TranslucentTB/TranslucentTB/releases',
+    description:
+      'GPL-3.0 独立进程隔离 · 按需下载 · 支持本机路径指定 · 仅在对应插件启用时生效 · 不计入 7 个核心默认引擎健康告警',
+  },
+] as const
 
 interface ComponentState {
   id: CompId
@@ -187,6 +209,7 @@ export function Components() {
   const [components, setComponents] = useState<ComponentState[]>(() => INITIAL_COMPONENTS.map((c) => ({ ...c })))
   const [tasks, setTasks] = useState<DownloadTask[]>([])
   const [checking, setChecking] = useState(false)
+  const [optionalRequests, setOptionalRequests] = useState<string[]>([])
   const announcedRef = useRef<Set<string>>(new Set())
 
   const rootLabel = formatComponentRoot(config.componentRoot)
@@ -253,7 +276,7 @@ export function Components() {
     updateConfig((prev) => ({ ...prev, componentRoot: value }))
   }
 
-  const updateComponentPath = (id: CompId, value: string) => {
+  const updateComponentPath = (id: string, value: string) => {
     updateConfig((prev) => {
       const next = { ...prev.componentPaths }
       if (value.trim()) next[id] = value
@@ -269,6 +292,26 @@ export function Components() {
       return { ...prev, componentPaths: next }
     })
     toast(`已恢复 ${c.name} 的托管路径`, 'success')
+  }
+
+  const restoreOptionalExtensionPath = (id: string, name: string) => {
+    updateConfig((prev) => {
+      const next = { ...prev.componentPaths }
+      delete next[id]
+      return { ...prev, componentPaths: next }
+    })
+    toast(`已恢复 ${name} 的托管路径`, 'success')
+  }
+
+  const requestOptionalExtension = (id: string, name: string, requiresPlugin: string) => {
+    setOptionalRequests((prev) => (prev.includes(id) ? prev : [...prev, id]))
+    const enabled = config.pluginStates[requiresPlugin]?.enabled ?? false
+    toast(
+      enabled
+        ? `${name} 为可选扩展 · 已登记按需下载（Phase 1.8 仅预留，不实际下载）`
+        : `${name} 仅登记 · 对应插件 ${requiresPlugin} 启用后才可下载`,
+      enabled ? 'success' : 'info',
+    )
   }
 
   const cancelDownload = (id: CompId) => {
@@ -600,6 +643,117 @@ export function Components() {
           )
         })}
       </Card>
+
+      {/* ---- Phase 1.8 可选扩展组件：仅登记预留，不计入 7 个核心默认引擎 ---- */}
+      <section className="mt-5" aria-label="可选扩展组件">
+        <SectionHeading
+          title="可选扩展组件"
+          description="可选扩展 · 预留：独立进程隔离，按需下载，不计入 7 个核心默认引擎的计数与健康告警"
+          action={<Badge tone="outline">可选扩展 · 预留</Badge>}
+        />
+        {OPTIONAL_EXTENSIONS.map((ext) => {
+          const optionalPath = (config.componentPaths[ext.id] ?? '').trim()
+          const hasOptionalPath = optionalPath.length > 0
+          const pluginEnabled = config.pluginStates[ext.requiresPlugin]?.enabled ?? false
+          const requested = optionalRequests.includes(ext.id)
+          return (
+            <Card key={ext.id} className="overflow-hidden" data-testid={`component-extension-${ext.id}`}>
+              <div className="flex flex-wrap items-start gap-4 px-5 py-4">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <IconTile tone="card">
+                    <PanelTop className="h-[18px] w-[18px]" strokeWidth={1.7} />
+                  </IconTile>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="type-title-sm text-ink">{ext.name}</h3>
+                      <Badge tone="outline">可选扩展</Badge>
+                      <Badge tone="outline">GPL-3.0</Badge>
+                      <Badge tone="outline">Phase 1.8 预留</Badge>
+                    </div>
+                    <p className="mt-1 text-[12.5px] leading-[1.55] text-muted">{ext.description}</p>
+                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted">
+                      <span>
+                        版本 <span className="ut-tnum font-mono text-ink">{ext.version}</span>
+                      </span>
+                      <span>
+                        大小 <span className="ut-tnum font-mono text-ink">{ext.sizeMB} MB</span>
+                      </span>
+                      <span>
+                        文件 <span className="font-mono text-ink">{ext.fileName}</span>
+                      </span>
+                      <span>
+                        许可证 <span className="font-mono text-ink">{ext.license}</span>
+                      </span>
+                      <span>独立进程隔离</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 flex-col items-end gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2 text-[12px] text-muted">
+                    <span>
+                      对应插件 <span className="ut-codepath text-ink">{ext.requiresPlugin}</span>
+                    </span>
+                    <span data-testid="component-extension-translucenttb-gate">
+                      <Badge tone={pluginEnabled ? 'success' : 'outline'}>
+                        {pluginEnabled ? '已启用' : '未启用 · 仅登记'}
+                      </Badge>
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    <span data-testid="component-extension-translucenttb-status" className="text-[11.5px] text-muted">
+                      {requested ? '已登记 · 待插件启用' : '未下载 · 仅登记'}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-testid="component-extension-translucenttb-download"
+                      onClick={() => requestOptionalExtension(ext.id, ext.name, ext.requiresPlugin)}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      按需下载
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t border-hairline-soft px-5 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="shrink-0 text-[11.5px] text-muted">本机路径</span>
+                  <Input
+                    aria-label="TranslucentTB 本机程序路径"
+                    data-testid="component-path-translucenttb"
+                    value={config.componentPaths[ext.id] ?? ''}
+                    onChange={(e) => updateComponentPath(ext.id, e.target.value)}
+                    placeholder="留空使用托管路径"
+                    className="h-8 min-w-[180px] flex-1 px-2.5 font-mono text-[12px]"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="component-restore-translucenttb"
+                    disabled={!hasOptionalPath}
+                    onClick={() => restoreOptionalExtensionPath(ext.id, ext.name)}
+                  >
+                    恢复托管路径
+                  </Button>
+                </div>
+                {hasOptionalPath && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <Badge tone="teal">本机路径</Badge>
+                    <span className="ut-codepath break-all text-[12px] text-body">{optionalPath}</span>
+                    <span className="text-[11px] text-muted">使用本机程序</span>
+                  </div>
+                )}
+                <p className="mt-1.5 text-[11px] text-muted-soft">
+                  仅登记 · 不随包分发 · 不在 7 个核心默认引擎的计数与健康告警内 · 来源{' '}
+                  <span className="ut-codepath break-all">{ext.url}</span>
+                </p>
+              </div>
+            </Card>
+          )
+        })}
+      </section>
 
       {/* ---- downloads + health check ---- */}
       <section className="mt-5 grid grid-cols-12 gap-4">

@@ -400,5 +400,44 @@ for (const [name, route, ctx] of ROUTES) {
   await ctx.close()
 }
 
+// Phase 1.8 edit chrome fix + dynamic tray configurator + optional extension
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1200 }, deviceScaleFactor: 1 })
+  await ctx.addInitScript(() => localStorage.setItem('ut-theme', 'light'))
+  const page = await open(ctx, 'dashboard')
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: path.join(OUT, '60-phase18-edit-chrome.png') })
+  console.log('saved', '60-phase18-edit-chrome.png')
+  await page.close()
+  await ctx.close()
+}
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1200 }, deviceScaleFactor: 1 })
+  await ctx.addInitScript(() => localStorage.setItem('ut-theme', 'light'))
+  const page = await open(ctx, 'settings')
+  await page.locator('[data-testid="tray-menu-configurator"]').scrollIntoViewIfNeeded()
+  await page.waitForTimeout(250)
+  await page.screenshot({ path: path.join(OUT, '61-phase18-tray-configurator.png') })
+  console.log('saved', '61-phase18-tray-configurator.png')
+  await page.locator('[data-testid="tray-preview-more"]').click()
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: path.join(OUT, '62-phase18-tray-more-expanded.png') })
+  console.log('saved', '62-phase18-tray-more-expanded.png')
+  await page.close()
+  await ctx.close()
+}
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1100 }, deviceScaleFactor: 1 })
+  await ctx.addInitScript(() => localStorage.setItem('ut-theme', 'light'))
+  const page = await open(ctx, 'components')
+  await page.locator('[data-testid="component-extension-translucenttb"]').scrollIntoViewIfNeeded()
+  await page.waitForTimeout(250)
+  await page.screenshot({ path: path.join(OUT, '63-phase18-translucenttb-extension.png') })
+  console.log('saved', '63-phase18-translucenttb-extension.png')
+  await page.close()
+  await ctx.close()
+}
+
 await browser.close()
 console.log('done')

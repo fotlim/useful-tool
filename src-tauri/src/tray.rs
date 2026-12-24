@@ -1,38 +1,173 @@
 //! System tray: icon, right-click menu and left-click show main window.
-//! Phase 1.6: the “校园网认证 · 状态” entry is dynamically shown only when
-//! `useful.campus-auth` is enabled (the tray is rebuilt via `tray_refresh`).
+//! Phase 1.8: the middle section of the tray menu is driven by PLUGIN_SPEC v1.4
+//! `trayItems[]` (enabled + valid + policy-allowed plugins only). At most four items
+//! stay inline; the rest fold into the `更多插件操作` submenu.
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use std::cmp::Ordering;
+
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Emitter, Manager, Runtime};
 
-pub const TRAY_EVENT: &str = "useful-tool://tray";
-pub const TRAY_ID: &str = "useful-tool-tray";
-pub const CAMPUS_PLUGIN_ID: &str = "useful.campus-auth";
+use crate::app_state::AppConfig;
+use crate::plugins::PluginView;
 
-/// Pure helper so tray visibility is unit-testable without a running Tauri app.
-pub fn campus_auth_tray_visible(config: &crate::app_state::AppConfig) -> bool {
+pub const TRAY_EVENT: &str = "useful-tool://tray";
+pub const TRAY_PLUGIN_ACTION_EVENT: &str = "useful-tool://tray-plugin-action";
+pub const TRAY_ID: &str = "useful-tool-tray";
+pub const TRAY_PLUGIN_ITEM_LIMIT: usize = 4;
+pub const TRAY_MORE_LABEL: &str = "更多插件操作";
+pub const TRAY_PLUGIN_ID_PREFIX: &str = "tray-plugin:";
+
+/// One visible, validated plugin-contributed tray item after config overrides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayEntry {
+    pub key: String,
+    pub plugin_id: String,
+    pub item_id: String,
+    pub label: String,
+    pub kind: String,
+    pub action_id: Option<String>,
+    pub order: i32,
+    pub default_visible: bool,
+}
+
+impl Default for TrayEntry {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            plugin_id: String::new(),
+            item_id: String::new(),
+            label: String::new(),
+            kind: String::new(),
+            action_id: None,
+            order: 1000,
+            default_visible: true,
+        }
+    }
+}
+
+fn plugin_tray_enabled(config: &AppConfig, plugin_id: &str) -> bool {
     config
         .plugin_states
-        .get(CAMPUS_PLUGIN_ID)
-        .map(|s| s.enabled)
+        .get(plugin_id)
+        .map(|state| state.enabled)
         .unwrap_or(true)
 }
 
-fn campus_auth_enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
-    campus_auth_tray_visible(&app.state::<crate::app_state::AppState>().snapshot().config)
+/// Collect the plugin tray items that should show in the current menu.
+///
+/// Only valid, non-policy-blocked plugins whose plugin state is enabled (a missing state
+/// still defaults to enabled) contribute. Items declaring `defaultVisible: false` and
+/// keys in `config.tray_menu.hidden` are filtered out. Explicit `config.tray_menu.order`
+/// keys come first in the order listed; unlisted items sort by manifest `order`
+/// (missing → 1000), then plugin id, then manifest item index.
+pub fn collect_visible_plugin_tray_items(
+    config: &AppConfig,
+    plugins: &[PluginView],
+) -> Vec<TrayEntry> {
+    let mut candidates: Vec<(TrayEntry, usize)> = Vec::new();
+    for plugin in plugins {
+        if !plugin.valid || plugin.policy_blocked {
+            continue;
+        }
+        if !plugin_tray_enabled(config, &plugin.id) {
+            continue;
+        }
+        for (index, item) in plugin.tray_items.iter().enumerate() {
+            let default_visible = item.default_visible.unwrap_or(true);
+            if !default_visible {
+                continue;
+            }
+            let key = item.global_key(&plugin.id);
+            if config.tray_menu.hidden.iter().any(|hidden| hidden == &key) {
+                continue;
+            }
+            candidates.push((
+                TrayEntry {
+                    key,
+                    plugin_id: plugin.id.clone(),
+                    item_id: item.id.clone(),
+                    label: item.label.clone(),
+                    kind: item.kind.clone(),
+                    action_id: item.action_id.clone(),
+                    order: item.order.unwrap_or(1000),
+                    default_visible,
+                },
+                index,
+            ));
+        }
+    }
+
+    candidates.sort_by(|(a, a_index), (b, b_index)| {
+        let a_rank = config.tray_menu.order.iter().position(|key| key == &a.key);
+        let b_rank = config.tray_menu.order.iter().position(|key| key == &b.key);
+        match (a_rank, b_rank) {
+            (Some(a_rank), Some(b_rank)) => a_rank.cmp(&b_rank).then_with(|| {
+                a.order
+                    .cmp(&b.order)
+                    .then_with(|| a.plugin_id.cmp(&b.plugin_id))
+                    .then_with(|| a_index.cmp(b_index))
+            }),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => a
+                .order
+                .cmp(&b.order)
+                .then_with(|| a.plugin_id.cmp(&b.plugin_id))
+                .then_with(|| a_index.cmp(b_index)),
+        }
+    });
+    candidates.into_iter().map(|(entry, _)| entry).collect()
 }
 
-fn build_tray_menu<R: Runtime>(app: &AppHandle<R>, campus_enabled: bool) -> tauri::Result<Menu<R>> {
-    let show = MenuItem::with_id(app, "tray-show", "显示主窗口", true, None::<&str>)?;
-    let sep1 = PredefinedMenuItem::separator(app)?;
-    let toggle_proxy = MenuItem::with_id(
-        app,
-        "tray-toggle-proxy",
-        "系统代理 · 切换",
-        true,
-        None::<&str>,
-    )?;
+/// Split visible items into the top-level section (first four) and overflow submenu.
+pub fn split_plugin_tray_overflow(items: Vec<TrayEntry>) -> (Vec<TrayEntry>, Vec<TrayEntry>) {
+    if items.len() <= TRAY_PLUGIN_ITEM_LIMIT {
+        return (items, Vec::new());
+    }
+    let mut iter = items.into_iter();
+    let top: Vec<TrayEntry> = iter.by_ref().take(TRAY_PLUGIN_ITEM_LIMIT).collect();
+    (top, iter.collect())
+}
+
+pub fn tray_plugin_menu_id(key: &str) -> String {
+    format!("{TRAY_PLUGIN_ID_PREFIX}{key}")
+}
+
+pub fn tray_plugin_key_from_menu_id(menu_id: &str) -> Option<&str> {
+    menu_id.strip_prefix(TRAY_PLUGIN_ID_PREFIX)
+}
+
+/// JSON payload carried by `useful-tool://tray-plugin-action`.
+pub fn tray_plugin_action_payload(entry: &TrayEntry) -> serde_json::Value {
+    serde_json::json!({
+        "key": entry.key,
+        "pluginId": entry.plugin_id,
+        "itemId": entry.item_id,
+        "kind": entry.kind,
+        "actionId": entry.action_id,
+    })
+}
+
+fn current_tray_entries<R: Runtime>(app: &AppHandle<R>) -> Vec<TrayEntry> {
+    let cfg = app.state::<crate::app_state::AppState>().snapshot().config;
+    let plugins = crate::plugins::plugins_list_with_roots(
+        &crate::plugins::default_plugins_root(),
+        &crate::plugins::local_plugins_root(),
+        &cfg.plugin_trust_mode,
+    );
+    collect_visible_plugin_tray_items(&cfg, &plugins)
+}
+
+fn build_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let entries = current_tray_entries(app);
+    let (top, more) = split_plugin_tray_overflow(entries);
+
+    // Top core area — always present, even with zero plugin items.
+    let show = MenuItem::with_id(app, "tray-show", "显示/隐藏主窗口", true, None::<&str>)?;
+    let toggle_proxy =
+        MenuItem::with_id(app, "tray-toggle-proxy", "系统代理开关", true, None::<&str>)?;
     let release_memory = MenuItem::with_id(
         app,
         "tray-release-memory",
@@ -41,49 +176,74 @@ fn build_tray_menu<R: Runtime>(app: &AppHandle<R>, campus_enabled: bool) -> taur
         None::<&str>,
     )?;
     let clipboard = MenuItem::with_id(app, "tray-clipboard", "打开剪贴板", true, None::<&str>)?;
-    let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "tray-quit", "退出 Useful Tool", true, None::<&str>)?;
+    let separator_top = PredefinedMenuItem::separator(app)?;
 
-    if campus_enabled {
-        let campus = MenuItem::with_id(
-            app,
-            "tray-campus-status",
-            "校园网认证 · 状态",
-            true,
-            None::<&str>,
-        )?;
-        Menu::with_items(
-            app,
-            &[
-                &show,
-                &sep1,
-                &toggle_proxy,
-                &release_memory,
-                &campus,
-                &clipboard,
-                &sep2,
-                &quit,
-            ],
-        )
+    // Middle dynamic area — top four visible plugin tray items, then the overflow submenu.
+    // `toggle` items are real check menu items (勾选开关); status/action are also
+    // CheckMenuItem with checked=false so one homogeneous menu-item type can be ordered.
+    let top_items: Vec<CheckMenuItem<R>> = top
+        .iter()
+        .map(|entry| {
+            CheckMenuItem::with_id(
+                app,
+                tray_plugin_menu_id(&entry.key),
+                &entry.label,
+                true,
+                entry.kind == "toggle",
+                None::<&str>,
+            )
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let more_items: Vec<CheckMenuItem<R>> = more
+        .iter()
+        .map(|entry| {
+            CheckMenuItem::with_id(
+                app,
+                tray_plugin_menu_id(&entry.key),
+                &entry.label,
+                true,
+                entry.kind == "toggle",
+                None::<&str>,
+            )
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let more_submenu = if more_items.is_empty() {
+        None
     } else {
-        Menu::with_items(
-            app,
-            &[
-                &show,
-                &sep1,
-                &toggle_proxy,
-                &release_memory,
-                &clipboard,
-                &sep2,
-                &quit,
-            ],
-        )
+        let more_refs: Vec<&dyn IsMenuItem<R>> = more_items
+            .iter()
+            .map(|item| item as &dyn IsMenuItem<R>)
+            .collect();
+        Some(Submenu::with_items(app, TRAY_MORE_LABEL, true, &more_refs)?)
+    };
+    let separator_bottom = PredefinedMenuItem::separator(app)?;
+
+    // Bottom system area.
+    let settings = MenuItem::with_id(app, "tray-settings", "全局设置", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "tray-quit", "安全退出", true, None::<&str>)?;
+
+    let mut menu_items: Vec<&dyn IsMenuItem<R>> = vec![
+        &show,
+        &toggle_proxy,
+        &release_memory,
+        &clipboard,
+        &separator_top,
+    ];
+    for item in &top_items {
+        menu_items.push(item);
     }
+    if let Some(submenu) = &more_submenu {
+        menu_items.push(submenu);
+    }
+    menu_items.push(&separator_bottom);
+    menu_items.push(&settings);
+    menu_items.push(&quit);
+    Menu::with_items(app, &menu_items)
 }
 
 /// Rebuild tray menu from current AppConfig (called after plugin state changes).
 pub fn refresh_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let menu = build_tray_menu(app, campus_auth_enabled(app))?;
+    let menu = build_tray_menu(app)?;
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         tray.set_menu(Some(menu))?;
     }
@@ -96,20 +256,12 @@ pub fn tray_refresh(app: AppHandle) -> Result<(), String> {
 }
 
 pub fn setup_tray(app: &App) -> tauri::Result<()> {
-    let menu = build_tray_menu(app.handle(), campus_auth_enabled(app.handle()))?;
+    let menu = build_tray_menu(app.handle())?;
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Useful Tool")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "tray-show" => show_main_window(app),
-            "tray-toggle-proxy" => emit_action(app, "toggle-proxy"),
-            "tray-release-memory" => emit_action(app, "release-memory"),
-            "tray-campus-status" => emit_action(app, "campus-status"),
-            "tray-clipboard" => emit_action(app, "open-clipboard"),
-            "tray-quit" => app.exit(0),
-            _ => {}
-        })
+        .on_menu_event(|app, event| handle_menu_event(app, event.id.as_ref()))
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -122,6 +274,47 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         })
         .build(app)?;
     Ok(())
+}
+
+fn handle_menu_event(app: &AppHandle, menu_id: &str) {
+    match menu_id {
+        "tray-show" => show_main_window(app),
+        "tray-toggle-proxy" => emit_action(app, "toggle-proxy"),
+        "tray-release-memory" => emit_action(app, "release-memory"),
+        "tray-clipboard" => emit_action(app, "open-clipboard"),
+        "tray-settings" => {
+            show_main_window(app);
+            emit_action(app, "open-settings");
+        }
+        "tray-quit" => app.exit(0),
+        other => {
+            if let Some(key) = tray_plugin_key_from_menu_id(other) {
+                emit_plugin_tray_action(app, key);
+            }
+        }
+    }
+}
+
+fn emit_plugin_tray_action(app: &AppHandle, key: &str) {
+    let entries = current_tray_entries(app);
+    let Some(entry) = entries.iter().find(|entry| entry.key == key) else {
+        return;
+    };
+    let payload = tray_plugin_action_payload(entry);
+    let _ = app.emit(TRAY_PLUGIN_ACTION_EVENT, payload);
+    crate::logger::log_with_app(
+        app,
+        "INFO",
+        "tray",
+        &format!(
+            "tray plugin action: {} key={} pluginId={} itemId={} actionId={}",
+            entry.kind,
+            entry.key,
+            entry.plugin_id,
+            entry.item_id,
+            entry.action_id.as_deref().unwrap_or("")
+        ),
+    );
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -140,20 +333,216 @@ fn emit_action(app: &AppHandle, action: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_state::AppConfig;
+    use crate::plugins::scan_plugins;
 
-    #[test]
-    fn campus_auth_tray_visible_follows_plugin_state() {
-        let mut cfg = AppConfig::default();
-        assert!(campus_auth_tray_visible(&cfg));
-        cfg.plugin_states.get_mut(CAMPUS_PLUGIN_ID).unwrap().enabled = false;
-        assert!(!campus_auth_tray_visible(&cfg));
+    fn builtin_plugins() -> Vec<PluginView> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins-builtin");
+        scan_plugins(&root)
+    }
+
+    fn labels(entries: &[TrayEntry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.label.as_str()).collect()
     }
 
     #[test]
-    fn missing_campus_auth_defaults_to_visible_for_first_install() {
+    fn phase18_collect_visible_builtin_tray_items_is_five_in_spec_order() {
+        let plugins = builtin_plugins();
+        let visible = collect_visible_plugin_tray_items(&AppConfig::default(), &plugins);
+        assert_eq!(visible.len(), 5);
+        assert_eq!(
+            labels(&visible),
+            vec![
+                "校园网在线状态",
+                "立即重连",
+                "WebDAV 服务开关",
+                "局域网接收开关",
+                "快速刷新 DNS"
+            ]
+        );
+        assert_eq!(visible[0].key, "useful.campus-auth:campus-status");
+        assert_eq!(visible[0].plugin_id, "useful.campus-auth");
+        assert_eq!(visible[0].item_id, "campus-status");
+        assert_eq!(visible[0].kind, "status");
+        assert_eq!(visible[0].action_id, None);
+        assert_eq!(visible[0].order, 10);
+        assert!(visible[0].default_visible);
+        assert_eq!(visible[1].key, "useful.campus-auth:campus-reconnect");
+        assert_eq!(visible[1].action_id.as_deref(), Some("reconnect"));
+        assert_eq!(visible[2].kind, "toggle");
+        assert_eq!(visible[2].action_id.as_deref(), Some("toggle-webdav"));
+        assert_eq!(visible[3].action_id.as_deref(), Some("toggle-receive"));
+        assert_eq!(visible[4].action_id.as_deref(), Some("flush-dns"));
+
+        assert_eq!(TRAY_PLUGIN_ITEM_LIMIT, 4);
+        assert_eq!(TRAY_MORE_LABEL, "更多插件操作");
+        let (top, more) = split_plugin_tray_overflow(visible);
+        assert_eq!(
+            labels(&top),
+            vec![
+                "校园网在线状态",
+                "立即重连",
+                "WebDAV 服务开关",
+                "局域网接收开关"
+            ]
+        );
+        assert_eq!(labels(&more), vec!["快速刷新 DNS"]);
+    }
+
+    #[test]
+    fn phase18_split_plugin_tray_overflow_boundaries() {
+        let plugins = builtin_plugins();
+        let mut visible = collect_visible_plugin_tray_items(&AppConfig::default(), &plugins);
+        let fifth = visible.pop().unwrap();
+        assert_eq!(visible.len(), 4);
+        let (top, more) = split_plugin_tray_overflow(visible);
+        assert_eq!(top.len(), 4);
+        assert!(more.is_empty());
+        let (top, more) = split_plugin_tray_overflow(vec![fifth.clone()]);
+        assert_eq!(top.len(), 1);
+        assert!(more.is_empty());
+        let (top, more) = split_plugin_tray_overflow(vec![]);
+        assert!(top.is_empty() && more.is_empty());
+    }
+
+    #[test]
+    fn phase18_disabled_or_missing_state_controls_visibility() {
+        let plugins = builtin_plugins();
         let mut cfg = AppConfig::default();
-        cfg.plugin_states.remove(CAMPUS_PLUGIN_ID);
-        assert!(campus_auth_tray_visible(&cfg));
+        cfg.plugin_states
+            .get_mut("useful.campus-auth")
+            .unwrap()
+            .enabled = false;
+        let visible = collect_visible_plugin_tray_items(&cfg, &plugins);
+        assert_eq!(visible.len(), 3);
+        assert!(visible
+            .iter()
+            .all(|entry| entry.plugin_id != "useful.campus-auth"));
+        assert_eq!(
+            labels(&visible),
+            vec!["WebDAV 服务开关", "局域网接收开关", "快速刷新 DNS"]
+        );
+
+        let mut defaulted = AppConfig::default();
+        defaulted.plugin_states.remove("useful.campus-auth");
+        let visible = collect_visible_plugin_tray_items(&defaulted, &plugins);
+        assert_eq!(visible.len(), 5);
+    }
+
+    #[test]
+    fn phase18_tray_menu_hidden_filters_webdav_and_avoids_overflow() {
+        let plugins = builtin_plugins();
+        let mut cfg = AppConfig::default();
+        cfg.tray_menu
+            .hidden
+            .push("useful.cloud-drive:webdav-toggle".into());
+        let visible = collect_visible_plugin_tray_items(&cfg, &plugins);
+        assert_eq!(visible.len(), 4);
+        assert!(!visible.iter().any(|entry| entry.label == "WebDAV 服务开关"));
+        let (top, more) = split_plugin_tray_overflow(visible);
+        assert_eq!(top.len(), 4);
+        assert!(more.is_empty());
+    }
+
+    #[test]
+    fn phase18_tray_menu_order_puts_explicit_keys_first_then_manifest_order() {
+        let plugins = builtin_plugins();
+        let mut cfg = AppConfig::default();
+        cfg.tray_menu.order = vec!["useful.network-tools:flush-dns".into()];
+        let visible = collect_visible_plugin_tray_items(&cfg, &plugins);
+        assert_eq!(
+            labels(&visible),
+            vec![
+                "快速刷新 DNS",
+                "校园网在线状态",
+                "立即重连",
+                "WebDAV 服务开关",
+                "局域网接收开关"
+            ]
+        );
+        assert_eq!(visible[0].plugin_id, "useful.network-tools");
+
+        cfg.tray_menu.order = vec![
+            "useful.lan-share:lan-receive".into(),
+            "useful.network-tools:flush-dns".into(),
+        ];
+        let visible = collect_visible_plugin_tray_items(&cfg, &plugins);
+        assert_eq!(
+            labels(&visible),
+            vec![
+                "局域网接收开关",
+                "快速刷新 DNS",
+                "校园网在线状态",
+                "立即重连",
+                "WebDAV 服务开关"
+            ]
+        );
+    }
+
+    #[test]
+    fn phase18_policy_blocked_and_invalid_plugins_are_excluded() {
+        let mut plugins = builtin_plugins();
+        plugins
+            .iter_mut()
+            .find(|plugin| plugin.id == "useful.campus-auth")
+            .unwrap()
+            .policy_blocked = true;
+        let visible = collect_visible_plugin_tray_items(&AppConfig::default(), &plugins);
+        assert_eq!(visible.len(), 3);
+        assert!(visible
+            .iter()
+            .all(|entry| entry.plugin_id != "useful.campus-auth"));
+
+        let mut plugins = builtin_plugins();
+        plugins
+            .iter_mut()
+            .find(|plugin| plugin.id == "useful.cloud-drive")
+            .unwrap()
+            .valid = false;
+        let visible = collect_visible_plugin_tray_items(&AppConfig::default(), &plugins);
+        assert_eq!(visible.len(), 4);
+        assert!(visible.iter().all(|entry| entry.label != "WebDAV 服务开关"));
+    }
+
+    #[test]
+    fn phase18_default_visible_false_skips_item_and_none_defaults_visible() {
+        let mut plugins = builtin_plugins();
+        plugins
+            .iter_mut()
+            .find(|plugin| plugin.id == "useful.cloud-drive")
+            .unwrap()
+            .tray_items[0]
+            .default_visible = Some(false);
+        let visible = collect_visible_plugin_tray_items(&AppConfig::default(), &plugins);
+        assert_eq!(visible.len(), 4);
+        assert!(visible.iter().all(|entry| entry.label != "WebDAV 服务开关"));
+
+        plugins
+            .iter_mut()
+            .find(|plugin| plugin.id == "useful.cloud-drive")
+            .unwrap()
+            .tray_items[0]
+            .default_visible = None;
+        let visible = collect_visible_plugin_tray_items(&AppConfig::default(), &plugins);
+        assert_eq!(visible.len(), 5);
+    }
+
+    #[test]
+    fn phase18_plugin_tray_action_payload_and_menu_id_roundtrip() {
+        let plugins = builtin_plugins();
+        let visible = collect_visible_plugin_tray_items(&AppConfig::default(), &plugins);
+        let payload = tray_plugin_action_payload(&visible[1]);
+        assert_eq!(payload["key"], "useful.campus-auth:campus-reconnect");
+        assert_eq!(payload["pluginId"], "useful.campus-auth");
+        assert_eq!(payload["itemId"], "campus-reconnect");
+        assert_eq!(payload["kind"], "action");
+        assert_eq!(payload["actionId"], "reconnect");
+        assert_eq!(payload.as_object().unwrap().len(), 5);
+        assert!(tray_plugin_action_payload(&visible[0])["actionId"].is_null());
+
+        let key = "useful.campus-auth:campus-reconnect";
+        let menu_id = tray_plugin_menu_id(key);
+        assert_eq!(menu_id, "tray-plugin:useful.campus-auth:campus-reconnect");
+        assert_eq!(tray_plugin_key_from_menu_id(&menu_id), Some(key));
+        assert_eq!(tray_plugin_key_from_menu_id("tray-show"), None);
     }
 }

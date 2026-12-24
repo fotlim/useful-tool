@@ -1,4 +1,4 @@
-# Useful Tool · 设计合规与信息架构（Phase 0 → Phase 1.7）
+# Useful Tool · 设计合规与信息架构（Phase 0 → Phase 1.8）
 
 > 唯一设计依据：`docs/DESIGN.md`（`C:\Users\LinOcean\Downloads\DESIGN.md` 的逐字归档副本，v: alpha，589 行；SHA-256 一致）。
 > 本文只记录「从规范到桌面原型」的映射规则，不新增品牌色，不引入第二套视觉语言。
@@ -162,3 +162,9 @@
 - **三语义材质（同源 Token）**：`control → cream`（light `surface-card #efe9de` / dark `#252320`）；`telemetry → dark`（`.bg-surface-dark` 暖炭 `#1f1e1b` + `rgba(250,249,245,.14)` 1px outline + `#faf9f5` 字）；`content → outline`（canvas 底 + 1px hairline）。`surfaceOverride` 可覆盖为 `auto|cream|dark|outline|coral`；`coral` 固定 `callout-card-coral #cc785c` + `#ffffff` 字（仅此焦点卡高饱和，建议全页最多一张）；`accent` 仅 `primary #cc785c / teal #5db8a6 / amber #e8a55a / ink`。新增 CSS `.bento-backdrop-dot` 6% 暖灰点阵 / `.bento-backdrop-grid` 淡细网格 / `.bento-surface-coral` 语义变量作用域，全部来自 tokens，无新色相、无随机壁纸、无廉价渐变。
 - **美化系统**：单卡画笔浮层（材质/点缀/compactHeader/hideSubtitle/恢复）、画布美化抽屉（backdrop `plain|dot-grid|fine-grid` / gap / radius `md 8 | lg 12 | xl 16`）、三套版面预设「经典平衡（默认）」「极简专注（全细描边+精简核心卡）」「暗色遥测风（高对比暗卡重心）」+ 恢复默认布局，全部写 `AppConfig.dashboardLayout` 并刷新持久化。
 - **卡片库与 0 插件自愈**：`+ 添加卡片` 抽屉按「核心自带」7 / 「已启用插件」11 分组，显示 defaultSize 与默认材质，添加找空位/移出回库；被禁用或严格策略拦截的插件卡自动隐藏。禁用全部 11 插件后仅 6 张默认核心卡，`compactLayout` 自动紧凑、无重叠无残缺、零 pageerror；`platform.logs` 等默认入库核心卡仍可添加。插件中心行新增「卡片 1」+ 支持尺寸徽章，Manifest 抽屉展示完整 `dashboardWidgets` 声明与 `PluginWidgetContract` v1.3 开发规范。
+
+## 8. Phase 1.8 · 动态托盘、编辑态遮挡精修与进阶底座
+
+- **编辑态遮挡精修（3 处）**：`+ 添加卡片` 不再图标/文字双加号，按钮文本为纯「添加卡片」。编辑态不再用任何 `position:absolute` 控件覆盖卡面：`BentoCanvas` 的 `bento-edit-bar-*` 流式顶部条自带拖拽手柄 + 卡片标题（`bento-edit-title-*`，超长省略并有 title）+ 尺寸胶囊 + 画笔 + `×` 移出按钮；`widget-shell` 在 `editing=true` 时隐藏原普通顶栏/副标题；底部 `bento-edit-footer-*` 流式页脚放 `微调 ← ↑ ↓ →` 与缩放角标。容器是 flex column，bar/shell/footer 三段互不重叠；1×1 窄卡下标题、pill、画笔、移除的 BoundingBox 与任何文本 0 交叠。视觉仍沿 DESIGN.md 的 1px hairline、暖米/暖炭语义与 12px 文字。
+- **动态托盘（v1.4）**：`trayItems` 是 manifest 声明式字段（单插件 ≤2），有三段结构：顶部核心区（固定 4 条，0 插件也完整）、中部插件动态区（>4 可见项自动折叠至 `更多插件操作 ▸` 二级子菜单）、底部系统区（全局设置 / 安全退出）。`#/settings` 的「托盘菜单配置器」保留暖炭黑托盘菜单预览材质（`bg-surface-dark`、`text-on-dark`/`text-on-dark-soft`、`text-accent-teal`、`text-error` 安全退出），左 390px 预览 + 右配置列；核心常驻 4 项只读，已启用插件 tray 项 5 行支持 Switch 显隐、↑↓ 排序、恢复默认，视觉与既有设置卡片/SectionHeading/Badge/Switch 同源。
+- **进阶底座**：`system.wallpaper` 追加为唯一 v1.4 权限（普通用户、opt-in、审计、不涉 UAC）；`mail:imap-smtp`、`sidecar:translucenttb` 仅白名单登记不写业务。`#/components` 新增独立「可选扩展组件」区（`component-extension-translucenttb`，非 7 核心计数）：明确标出 GPL-3.0 独立进程隔离、按需下载、支持本机路径指定、仅在对应插件启用时生效、不计入 7 个核心默认引擎健康告警；`THIRD_PARTY_NOTICES.md` §2A 列明 GPL-3.0 边界与不静态/动态链接。

@@ -25,5 +25,8 @@
       "refreshMode": "manual",
       "actions": ["toggle-receive", "copy-addr"]
     }
+  ],
+  "trayItems": [
+    { "id": "lan-receive", "label": "局域网接收开关", "kind": "toggle", "actionId": "toggle-receive", "defaultVisible": true, "order": 40 }
   ]
 }

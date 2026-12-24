@@ -3,6 +3,7 @@
 Useful Tool 本仓库只包含自研源代码与文档，**不随仓库提交任何第三方可执行文件**。
 `bin/`（运行期按需下载的组件）与 `data/` 已加入 `.gitignore`。下面的上游项目仅作为
 Phase 2 的候选无头引擎，通过独立进程 / HTTP 本地 API 隔离调用。
+§2A 的 TranslucentTB 是 Phase 1.8 登记的可选扩展组件（预留），不随包分发，仅在对应插件启用时按需下载。
 
 ## 1. 无头引擎与协议边界
 
@@ -15,6 +16,7 @@ Phase 2 的候选无头引擎，通过独立进程 / HTTP 本地 API 隔离调�
 | ncmdump | https://github.com/taurusxin/ncmdump | MIT | 独立 CLI 子进程，文件由本地传给其参数 |
 | FFmpeg | https://www.ffmpeg.org / https://github.com/BtbN/FFmpeg-Builds | LGPL-2.1-or-later（具体构建可能含 GPL 组件） | 仅重型按需下载的独立 `ffmpeg.exe`，经命令行调用；分发时随附对应构建 LICENSE |
 | Pandoc | https://github.com/jgm/pandoc | GPL-2.0-or-later | 仅重型按需下载的独立 `pandoc.exe`，命令行调用 |
+| TranslucentTB（可选扩展，Phase 1.8 登记） | https://github.com/TranslucentTB/TranslucentTB | GPL-3.0 | **可选扩展预留，见 §2A**：独立 `TranslucentTB.exe`，独立进程隔离，仅对应插件启用时按需下载；不静态/动态链接 |
 
 > 以上许可证名称是对上游项目的概述，不构成法律意见；发布前以每个下载版本自带的
 > `LICENSE` / `COPYING` 原文为准，并由下载清单记录对应版本与 SHA-256。
@@ -31,6 +33,17 @@ Phase 2 的候选无头引擎，通过独立进程 / HTTP 本地 API 隔离调�
 6. 若把 OpenList 源码、头文件或修改版纳入本仓库，视为违规改动，需先经许可评审。
 
 参考：AGPL-3.0 全文 https://www.gnu.org/licenses/agpl-3.0.html；OpenList 源码见上游仓库。
+
+## 2A. TranslucentTB — GPL-3.0 独立进程隔离（可选扩展预留）
+
+TranslucentTB 是 Phase 1.8 在组件管理器中**预留登记**的可选扩展组件，不属于 7 个核心默认引擎。当前仅登记元数据，不随包分发、不默认安装。
+
+1. **不静态/动态链接**：`src-tauri` 不依赖 TranslucentTB 的源码、不 `include!` 其源码、不复制其任何源码到本仓库；与宿主只保持独立可执行文件边界。
+2. **独立进程隔离**：只以官方发布的独立 `TranslucentTB.exe` 运行，与宿主进程隔离；由组件管理器按需下载，支持本机路径指定。
+3. **普通权限**：不申请管理员权限，不写入系统目录，只读写它自己的 `settings.json`。
+4. **不随包分发**：`TranslucentTB.exe` 不在仓库中；仅当对应的 `useful.translucenttb` 插件启用时，才由组件管理器按需下载并生效。
+5. **不计入核心健康告警**：不进入 7 个核心默认引擎的计数与健康告警。
+6. **许可证**：GPL-3.0，https://github.com/TranslucentTB/TranslucentTB/blob/master/LICENSE —— 若分发其二进制，必须随附 GPL 许可证全文，并提供对应源码（含修改）的获取方式 / 书面要约。
 
 ## 3. 应用框架与开发依赖
 

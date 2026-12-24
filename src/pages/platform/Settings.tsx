@@ -2,30 +2,25 @@ import { useState, type ComponentType, type ReactNode } from 'react'
 import {
   ArrowRight,
   Check,
-  ClipboardList,
   Download,
-  Eye,
   FolderOpen,
-  Globe2,
   Keyboard,
   Lock,
-  LogOut,
   Monitor,
   Moon,
   Palette,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
-  Sparkles,
   Sun,
   Upload,
-  Wifi,
 } from 'lucide-react'
 import { Badge, Button, Card, IconTile, Input, Kbd, PageHeader, SectionHeading, Switch, cn } from '../../components/ui'
 import { PathField } from '../../components/PathField'
 import { DEFAULT_GREETING, useApp, type ThemeSetting } from '../../lib/app-context'
 import { ZOOM_LEVELS, type PluginTrustMode } from '../../lib/app-config'
 import { SpikeMark } from '../../components/AppShell'
+import { TrayMenuConfigurator } from '../../components/TrayMenuConfigurator'
 
 const DEFAULT_DATA_DIR = 'D:\\UsefulTool\\data'
 
@@ -71,9 +66,6 @@ const SHORTCUTS = [
   { id: 'clipboard', action: '打开剪贴板历史', hint: '打开历史面板', keys: ['Ctrl', 'Alt', 'V'] },
   { id: 'toggle-proxy', action: '切换系统代理', hint: '规则 / 直连 快速切换', keys: ['Ctrl', 'Alt', 'X'] },
 ]
-
-const TRAY_ITEM_CLASS =
-  'flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-[13px] text-on-dark transition-colors hover:bg-surface-dark-elevated'
 
 function ThemePreview({ id }: { id: ThemeSetting }) {
   if (id === 'system') {
@@ -169,8 +161,6 @@ function ToggleRow({
 
 export function Settings() {
   const { theme, resolvedTheme, setTheme, greeting, setGreeting, toast, navigate, config, updateConfig, setZoomPercent } = useApp()
-  const [trayOpen, setTrayOpen] = useState(true)
-  const [trayProxy, setTrayProxy] = useState(true)
   const [dataDir, setDataDir] = useState(DEFAULT_DATA_DIR)
 
   const pickTheme = (next: ThemeSetting) => {
@@ -203,16 +193,10 @@ export function Settings() {
       trayIcon: true,
       portableMode: false,
       pluginTrustMode: 'permissive',
+      trayMenu: { hidden: [], order: [] },
     }))
-    setTrayOpen(true)
-    setTrayProxy(true)
     setDataDir(DEFAULT_DATA_DIR)
     toast('已恢复默认设置（主题：浅色）', 'success')
-  }
-
-  const toggleTrayProxy = (value: boolean) => {
-    setTrayProxy(value)
-    toast(value ? '系统代理：已开启' : '系统代理：已关闭', 'info')
   }
 
   return (
@@ -423,7 +407,7 @@ export function Settings() {
 
         {/* ---- startup & tray switches ---- */}
         <Panel
-          className="col-span-7"
+          className="col-span-12"
           title="启动与托盘"
           description="控制程序在后台的启动方式与托盘行为。"
         >
@@ -447,101 +431,10 @@ export function Settings() {
               onChange={(value) => updateConfig((prev) => ({ ...prev, trayIcon: value }))}
             />
           </div>
-          <div className="mt-3 flex items-center justify-between gap-3 border-t border-hairline-soft pt-3.5">
-            <div>
-              <p className="text-[13px] font-medium text-ink">托盘菜单</p>
-              <p className="text-[12px] text-muted">在托盘图标上右键时出现的快捷菜单。</p>
-            </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="tray-preview-toggle"
-              aria-expanded={trayOpen}
-              onClick={() => setTrayOpen((v) => !v)}
-            >
-              <Eye className="h-3.5 w-3.5" />
-              预览托盘菜单
-            </Button>
-          </div>
         </Panel>
 
-        {/* ---- tray menu preview ---- */}
-        <Panel
-          className="col-span-5"
-          title="托盘菜单预览"
-          description="深色小菜单 · 右键托盘图标时弹出。"
-          action={<Badge tone="outline">预览</Badge>}
-        >
-          {trayOpen ? (
-            <div className="flex justify-center py-1">
-              <div
-                className="w-full max-w-[330px] rounded-lg border border-white/10 bg-surface-dark p-3 text-on-dark shadow-xl"
-                data-testid="tray-menu-preview"
-              >
-                <div className="flex items-center gap-2 px-2 pb-2">
-                  <SpikeMark className="h-4 w-4 text-on-dark" />
-                  <span className="text-[13px] font-medium text-on-dark">Useful Tool</span>
-                  <span className="ml-auto text-[11px] text-on-dark-soft">v0.1.0</span>
-                </div>
-                <div className="h-px bg-white/10" />
-                <div className="mt-1 flex flex-col gap-0.5">
-                  <div className="flex items-center gap-2.5 rounded-md px-2 py-2 text-[13px] text-on-dark transition-colors hover:bg-surface-dark-elevated">
-                    <Globe2 className="h-4 w-4 text-on-dark-soft" strokeWidth={1.8} />
-                    <span className="flex-1">系统代理</span>
-                    <span className={cn('text-[12px]', trayProxy ? 'text-accent-teal' : 'text-on-dark-soft')}>
-                      {trayProxy ? '已开启' : '已关闭'}
-                    </span>
-                    <Switch checked={trayProxy} onChange={toggleTrayProxy} label="预览：系统代理" />
-                  </div>
-                  <button
-                    type="button"
-                    className={TRAY_ITEM_CLASS}
-                    onClick={() => toast('已释放 2.4 GB 内存（托盘菜单预览）', 'success')}
-                  >
-                    <Sparkles className="h-4 w-4 text-on-dark-soft" strokeWidth={1.8} />
-                    <span className="flex-1">一键释放内存</span>
-                    <span className="text-[12px] text-on-dark-soft">2.4 GB</span>
-                  </button>
-                  {(config.pluginStates['useful.campus-auth']?.enabled ?? true) && (
-                    <button
-                      type="button"
-                      data-testid="tray-preview-campus"
-                      className={TRAY_ITEM_CLASS}
-                      onClick={() => toast('校园网：已认证 · 心跳正常', 'info')}
-                    >
-                      <Wifi className="h-4 w-4 text-on-dark-soft" strokeWidth={1.8} />
-                      <span className="flex-1">校园网</span>
-                      <span className="text-[12px] text-accent-teal">已认证</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className={TRAY_ITEM_CLASS}
-                    onClick={() => toast('已打开剪贴板历史（预览）', 'info')}
-                  >
-                    <ClipboardList className="h-4 w-4 text-on-dark-soft" strokeWidth={1.8} />
-                    <span className="flex-1">打开剪贴板</span>
-                  </button>
-                  <div className="my-1 h-px bg-white/10" />
-                  <button
-                    type="button"
-                    className={cn(TRAY_ITEM_CLASS, 'text-error hover:text-error')}
-                    onClick={() => toast('退出 Useful Tool（原型演示，不会真的退出）', 'info')}
-                  >
-                    <LogOut className="h-4 w-4" strokeWidth={1.8} />
-                    <span className="flex-1">退出</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="flex min-h-[300px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-hairline bg-surface-soft px-4 text-center">
-              <Eye className="h-5 w-5 text-muted-soft" strokeWidth={1.6} />
-              <p className="text-[13px] text-muted">托盘菜单预览已隐藏</p>
-              <p className="text-[12px] text-muted-soft">点击「预览托盘菜单」重新显示。</p>
-            </div>
-          )}
-        </Panel>
+        {/* ---- Phase 1.8：托盘菜单配置器（核心区 / 插件动态区 / 系统区） ---- */}
+        <TrayMenuConfigurator />
 
         {/* ---- portable mode ---- */}
         <Panel className="col-span-5" title="便携模式" description="把数据留在程序目录，不写注册表。">
@@ -691,9 +584,9 @@ export function Settings() {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <span className="type-title-md text-ink">Useful Tool</span>
-                <Badge tone="coral">Phase 1.7</Badge>
+              <Badge tone="coral">Phase 1.8</Badge>
               </div>
-              <p className="mt-0.5 text-[12px] text-muted">v0.1.0 · Phase 1.7</p>
+              <p className="mt-0.5 text-[12px] text-muted">v0.1.0 · Phase 1.8</p>
             </div>
           </div>
           <p className="mt-3 text-[13px] text-body">把复杂留给底层，把简单留给桌面。</p>
@@ -713,7 +606,7 @@ export function Settings() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => toast('当前已是最新版本 v0.1.0（Phase 1.7）', 'success')}
+              onClick={() => toast('当前已是最新版本 v0.1.0（Phase 1.8）', 'success')}
             >
               <RefreshCw className="h-3.5 w-3.5" />
               检查更新

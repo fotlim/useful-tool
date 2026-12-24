@@ -53,25 +53,29 @@ export function WidgetShell({
       data-widget-shell={definition.key}
       data-widget-editing={editing ? 'true' : 'false'}
     >
-      <div className="flex min-w-0 shrink-0 items-center gap-1.5 px-3 pb-0.5 pt-1.5 group-data-[compact-header=true]:pb-0 group-data-[compact-header=true]:pt-1">
-        <button
-          type="button"
-          onClick={onNavigate}
-          title={`打开 ${definition.title}`}
-          className="min-w-0 shrink truncate text-left text-[12.5px] font-medium leading-4 text-ink hover:underline underline-offset-2"
-        >
-          {definition.title}
-        </button>
-        <span
-          className={cn(
-            'min-w-0 flex-1 truncate text-[11.5px] leading-4 text-muted',
-            'group-data-[hide-subtitle=true]:hidden',
-          )}
-        >
-          {subtitle ?? definition.description}
-        </span>
-        {headerExtra}
-      </div>
+      {/* Phase 1.8: edit mode gets its own flow-only top control bar in BentoCanvas.
+          The normal title/subtitle row is hidden in edit mode so nothing can be covered. */}
+      {!editing && (
+        <div className="flex min-w-0 shrink-0 items-center gap-1.5 px-3 pb-0.5 pt-1.5 group-data-[compact-header=true]:pb-0 group-data-[compact-header=true]:pt-1">
+          <button
+            type="button"
+            onClick={onNavigate}
+            title={`打开 ${definition.title}`}
+            className="min-w-0 shrink truncate text-left text-[12.5px] font-medium leading-4 text-ink hover:underline underline-offset-2"
+          >
+            {definition.title}
+          </button>
+          <span
+            className={cn(
+              'min-w-0 flex-1 truncate text-[11.5px] leading-4 text-muted',
+              'group-data-[hide-subtitle=true]:hidden',
+            )}
+          >
+            {subtitle ?? definition.description}
+          </span>
+          {headerExtra}
+        </div>
+      )}
       <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-3 pb-2.5', contentClassName)}>
         {children}
       </div>

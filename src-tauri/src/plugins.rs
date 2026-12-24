@@ -29,6 +29,7 @@ pub const PERMISSIONS: &[&str] = &[
     "clipboard.guard",
     "vault.fs",
     "http.proxy",
+    "system.wallpaper",
 ];
 pub const SIDEBAR_GROUPS: &[&str] = &["network", "media", "files", "system", "extra"];
 pub const PROTECTED_SIDEBAR_GROUPS: &[&str] = &["workspace", "platform"];
@@ -36,6 +37,7 @@ pub const CAPABILITY_SCOPES: &[&str] = &["sandbox", "native"];
 pub const DASHBOARD_WIDGET_SURFACES: &[&str] = &["control", "telemetry", "content"];
 pub const DASHBOARD_WIDGET_SIZES: &[&str] = &["1x1", "2x1", "1x2", "2x2", "4x1"];
 pub const DASHBOARD_REFRESH_MODES: &[&str] = &["push", "poll", "manual"];
+pub const TRAY_ITEM_KINDS: &[&str] = &["status", "toggle", "action"];
 pub const NATIVE_BINDINGS: &[&str] = &[
     "dpapi:campus-auth",
     "helper:network",
@@ -47,6 +49,8 @@ pub const NATIVE_BINDINGS: &[&str] = &[
     "sidecar:openlist",
     "sidecar:ffmpeg",
     "sidecar:pandoc",
+    "mail:imap-smtp",
+    "sidecar:translucenttb",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -112,6 +116,43 @@ pub fn widget_global_key(plugin_id: &str, widget_id: &str) -> String {
     format!("{plugin_id}:{widget_id}")
 }
 
+/// One `trayItems[]` entry (PLUGIN_SPEC v1.4 / Phase 1.8).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrayItemSpec {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub action_id: Option<String>,
+    pub default_visible: Option<bool>,
+    pub order: Option<i32>,
+}
+
+impl Default for TrayItemSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            kind: String::new(),
+            action_id: None,
+            default_visible: None,
+            order: None,
+        }
+    }
+}
+
+impl TrayItemSpec {
+    /// Global key of this tray item: `<pluginId>:<itemId>`.
+    pub fn global_key(&self, plugin_id: &str) -> String {
+        tray_item_global_key(plugin_id, &self.id)
+    }
+}
+
+/// Global key shared by `AppConfig.trayMenu.hidden/order` and manifest `trayItems[]` ids.
+pub fn tray_item_global_key(plugin_id: &str, item_id: &str) -> String {
+    format!("{plugin_id}:{item_id}")
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManifest {
@@ -142,6 +183,8 @@ pub struct PluginManifest {
     pub executable: Option<String>,
     #[serde(default)]
     pub dashboard_widgets: Vec<DashboardWidgetSpec>,
+    #[serde(default)]
+    pub tray_items: Vec<TrayItemSpec>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -165,6 +208,7 @@ pub struct PluginView {
     pub native_bindings: Vec<String>,
     pub keywords: Vec<String>,
     pub dashboard_widgets: Vec<DashboardWidgetSpec>,
+    pub tray_items: Vec<TrayItemSpec>,
     pub policy_blocked: bool,
     pub policy_errors: Vec<String>,
 }
@@ -434,6 +478,46 @@ fn validate_dashboard_widgets(manifest: &PluginManifest, errors: &mut Vec<String
     }
 }
 
+fn valid_tray_item_ident(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Validate the PLUGIN_SPEC v1.4 `trayItems[]` block. Zero items is allowed (a plugin
+/// need not contribute to the tray); more than two is rejected. Fail closed.
+fn validate_tray_items(manifest: &PluginManifest, errors: &mut Vec<String>) {
+    if manifest.tray_items.len() > 2 {
+        errors.push("trayItems must contain at most 2 item(s)".into());
+    }
+    let mut seen_ids = std::collections::HashSet::new();
+    for (index, item) in manifest.tray_items.iter().enumerate() {
+        let at = format!("trayItems[{index}]");
+        if !valid_tray_item_ident(&item.id) {
+            errors.push(format!("{at}.id must be non-empty lowercase a-z0-9-"));
+        } else if !seen_ids.insert(item.id.as_str()) {
+            errors.push(format!("duplicate trayItems id: {}", item.id));
+        }
+        if item.label.trim().is_empty() {
+            errors.push(format!("{at}.label is required"));
+        } else if item.label.chars().count() > 32 {
+            errors.push(format!("{at}.label must be at most 32 characters"));
+        }
+        if !TRAY_ITEM_KINDS.contains(&item.kind.as_str()) {
+            errors.push(format!("invalid trayItems kind: {}", item.kind));
+        }
+        if (item.kind == "toggle" || item.kind == "action") && item.action_id.is_none() {
+            errors.push("trayItems actionId is required for kind toggle/action".into());
+        }
+        if let Some(action_id) = item.action_id.as_deref() {
+            if !valid_tray_item_ident(action_id) {
+                errors.push(format!("{at}.actionId must be lowercase a-z0-9-"));
+            }
+        }
+    }
+}
+
 pub fn validate_manifest(manifest: &PluginManifest, dir: &Path) -> Vec<String> {
     let mut e = Vec::new();
     let valid_id = !manifest.id.is_empty()
@@ -561,6 +645,7 @@ pub fn validate_manifest(manifest: &PluginManifest, dir: &Path) -> Vec<String> {
         }
     }
     validate_dashboard_widgets(manifest, &mut e);
+    validate_tray_items(manifest, &mut e);
     e
 }
 
@@ -613,6 +698,7 @@ pub fn scan_plugins_with_origin(root: &Path, origin: PluginOrigin) -> Vec<Plugin
                     native_bindings: m.native_bindings.clone(),
                     keywords: m.keywords.clone().unwrap_or_default(),
                     dashboard_widgets: m.dashboard_widgets.clone(),
+                    tray_items: m.tray_items.clone(),
                     policy_blocked: false,
                     policy_errors: vec![],
                 });
@@ -640,6 +726,7 @@ pub fn scan_plugins_with_origin(root: &Path, origin: PluginOrigin) -> Vec<Plugin
                 native_bindings: vec![],
                 keywords: vec![],
                 dashboard_widgets: vec![],
+                tray_items: vec![],
                 policy_blocked: false,
                 policy_errors: vec![],
             }),
@@ -728,6 +815,7 @@ pub fn plugin_validate_json(raw: String) -> Result<PluginManifest, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::AppConfig;
 
     #[test]
     fn builtin_manifests_are_all_valid() {
@@ -850,6 +938,7 @@ mod tests {
             allowed_hosts: vec![],
             executable: None,
             dashboard_widgets: vec![valid_widget()],
+            tray_items: vec![],
         };
         let errs = validate_manifest(&m, Path::new("."));
         assert!(errs.len() >= 4);
@@ -901,6 +990,7 @@ mod tests {
             allowed_hosts: allowed_hosts.iter().map(|h| (*h).to_string()).collect(),
             executable: None,
             dashboard_widgets: vec![valid_widget()],
+            tray_items: vec![],
         }
     }
 
@@ -917,7 +1007,7 @@ mod tests {
         for p in new_ones {
             assert!(PERMISSIONS.contains(&p), "missing permission: {p}");
         }
-        assert_eq!(PERMISSIONS.len(), 16);
+        assert_eq!(PERMISSIONS.len(), 17);
         assert!(PERMISSIONS.contains(&"theme.tokens"));
         assert!(PERMISSIONS.contains(&"process.exec"));
     }
@@ -1122,6 +1212,7 @@ mod tests {
             native_bindings: native_bindings.iter().map(|b| (*b).to_string()).collect(),
             keywords: vec![],
             dashboard_widgets: vec![valid_widget()],
+            tray_items: vec![],
             policy_blocked: false,
             policy_errors: vec![],
         }
@@ -1205,7 +1296,7 @@ mod tests {
             let errs = validate_manifest(&m, &dir);
             assert!(errs.is_empty(), "{binding}: {errs:?}");
         }
-        assert_eq!(NATIVE_BINDINGS.len(), 10);
+        assert_eq!(NATIVE_BINDINGS.len(), 12);
 
         let unknown = manifest_with_capability(Some("native"), &["helper:network", "magic:portal"]);
         assert!(validate_manifest(&unknown, &dir)
@@ -1968,5 +2059,329 @@ mod tests {
         assert!(json.get("defaultVisible").is_some());
         assert!(json.get("refreshMode").is_some());
         assert!(json.get("refreshIntervalMs").is_some());
+    }
+
+    fn tray_item(id: &str, kind: &str, action_id: Option<&str>) -> TrayItemSpec {
+        TrayItemSpec {
+            id: id.into(),
+            label: format!("Tray {id}"),
+            kind: kind.into(),
+            action_id: action_id.map(str::to_string),
+            default_visible: Some(true),
+            order: Some(10),
+        }
+    }
+
+    fn tray_manifest(items: Vec<TrayItemSpec>) -> PluginManifest {
+        let mut m = manifest_with(&[], &[]);
+        m.tray_items = items;
+        m
+    }
+
+    #[test]
+    fn phase18_builtin_tray_items_match_v14_spec() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins-builtin");
+        let list = scan_plugins(&root);
+        assert_eq!(list.len(), 11);
+        for p in &list {
+            assert!(p.valid, "{} -> {:?}", p.id, p.errors);
+        }
+        let total: usize = list.iter().map(|p| p.tray_items.len()).sum();
+        assert_eq!(total, 5, "exactly five builtin tray items");
+        let declared: Vec<&str> = list
+            .iter()
+            .filter(|p| !p.tray_items.is_empty())
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(
+            declared,
+            vec![
+                "useful.campus-auth",
+                "useful.cloud-drive",
+                "useful.lan-share",
+                "useful.network-tools"
+            ]
+        );
+
+        let expected: Vec<(
+            &str,
+            Vec<(&str, &str, &str, Option<&str>, Option<bool>, Option<i32>)>,
+        )> = vec![
+            (
+                "useful.campus-auth",
+                vec![
+                    (
+                        "campus-status",
+                        "校园网在线状态",
+                        "status",
+                        None,
+                        Some(true),
+                        Some(10),
+                    ),
+                    (
+                        "campus-reconnect",
+                        "立即重连",
+                        "action",
+                        Some("reconnect"),
+                        Some(true),
+                        Some(20),
+                    ),
+                ],
+            ),
+            (
+                "useful.cloud-drive",
+                vec![(
+                    "webdav-toggle",
+                    "WebDAV 服务开关",
+                    "toggle",
+                    Some("toggle-webdav"),
+                    Some(true),
+                    Some(30),
+                )],
+            ),
+            (
+                "useful.lan-share",
+                vec![(
+                    "lan-receive",
+                    "局域网接收开关",
+                    "toggle",
+                    Some("toggle-receive"),
+                    Some(true),
+                    Some(40),
+                )],
+            ),
+            (
+                "useful.network-tools",
+                vec![(
+                    "flush-dns",
+                    "快速刷新 DNS",
+                    "action",
+                    Some("flush-dns"),
+                    Some(true),
+                    Some(50),
+                )],
+            ),
+        ];
+        for (plugin_id, expected_items) in expected {
+            let p = list.iter().find(|p| p.id == plugin_id).unwrap();
+            assert_eq!(p.tray_items.len(), expected_items.len(), "{plugin_id}");
+            for (index, (id, label, kind, action_id, default_visible, order)) in
+                expected_items.iter().enumerate()
+            {
+                let item = &p.tray_items[index];
+                assert_eq!(item.id, *id, "{plugin_id} item id");
+                assert_eq!(item.label, *label, "{plugin_id} item label");
+                assert_eq!(item.kind, *kind, "{plugin_id} item kind");
+                assert_eq!(item.action_id.as_deref(), *action_id);
+                assert_eq!(item.default_visible, *default_visible);
+                assert_eq!(item.order, *order);
+                assert_eq!(
+                    item.global_key(plugin_id),
+                    tray_item_global_key(plugin_id, id)
+                );
+            }
+        }
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.plugin_states.len(), 11);
+        for p in &list {
+            assert_eq!(
+                cfg.plugin_states.get(&p.id).map(|s| s.enabled),
+                Some(true),
+                "{} must be enabled by default so its tray items show",
+                p.id
+            );
+        }
+    }
+
+    #[test]
+    fn phase18_tray_items_allow_zero_to_two_and_reject_three() {
+        let dir = temp_plugin_dir("tray-count");
+        assert!(validate_manifest(&tray_manifest(vec![]), &dir).is_empty());
+        assert!(validate_manifest(
+            &tray_manifest(vec![tray_item("status-one", "status", None)]),
+            &dir
+        )
+        .is_empty());
+        assert!(validate_manifest(
+            &tray_manifest(vec![
+                tray_item("status-one", "status", None),
+                tray_item("toggle-one", "toggle", Some("toggle-one")),
+            ]),
+            &dir
+        )
+        .is_empty());
+        let errs = validate_manifest(
+            &tray_manifest(vec![
+                tray_item("one", "status", None),
+                tray_item("two", "status", None),
+                tray_item("three", "status", None),
+            ]),
+            &dir,
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("trayItems must contain at most 2 item(s)")),
+            "{errs:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase18_tray_items_accept_all_valid_kinds_and_require_action_ids() {
+        let dir = temp_plugin_dir("tray-kinds");
+        assert_eq!(TRAY_ITEM_KINDS, &["status", "toggle", "action"]);
+        let status = tray_item("status-one", "status", None);
+        assert!(validate_manifest(&tray_manifest(vec![status]), &dir).is_empty());
+        let status_with_action = tray_item("status-one", "status", Some("still-valid"));
+        assert!(validate_manifest(&tray_manifest(vec![status_with_action]), &dir).is_empty());
+        for kind in ["toggle", "action"] {
+            let valid = tray_item("kite-one", kind, Some("do-it"));
+            assert!(validate_manifest(&tray_manifest(vec![valid]), &dir).is_empty());
+            let missing = tray_item("kite-one", kind, None);
+            let errs = validate_manifest(&tray_manifest(vec![missing]), &dir);
+            assert!(
+                errs.iter()
+                    .any(|e| e == "trayItems actionId is required for kind toggle/action"),
+                "{kind}: {errs:?}"
+            );
+        }
+        for bad_kind in ["button", "Status", "", "toggle "] {
+            let m = tray_manifest(vec![tray_item("bad-kind", bad_kind, Some("do-it"))]);
+            let errs = validate_manifest(&m, &dir);
+            assert!(
+                errs.iter()
+                    .any(|e| e == &format!("invalid trayItems kind: {bad_kind}")),
+                "{bad_kind:?}: {errs:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase18_tray_items_reject_bad_action_ids_ids_labels_and_duplicates() {
+        let dir = temp_plugin_dir("tray-fields");
+        for bad_action in ["", "Bad-Action", "bad_action", "bad action"] {
+            let mut item = tray_item("status-one", "status", Some(bad_action));
+            item.action_id = Some(bad_action.into());
+            let errs = validate_manifest(&tray_manifest(vec![item]), &dir);
+            assert!(
+                errs.iter().any(|e| e.contains(".actionId must be")),
+                "{bad_action:?}: {errs:?}"
+            );
+        }
+        for bad_id in ["", "Bad-Id", "bad_id", "bad id"] {
+            let mut item = tray_item("ok", "status", None);
+            item.id = bad_id.into();
+            let errs = validate_manifest(&tray_manifest(vec![item]), &dir);
+            assert!(
+                errs.iter().any(|e| e.contains(".id must be")),
+                "{bad_id:?}: {errs:?}"
+            );
+        }
+        let duplicate = tray_manifest(vec![
+            tray_item("dup", "status", None),
+            tray_item("dup", "status", None),
+        ]);
+        let errs = validate_manifest(&duplicate, &dir);
+        assert!(
+            errs.iter().any(|e| e == "duplicate trayItems id: dup"),
+            "{errs:?}"
+        );
+
+        let mut blank_label = tray_item("blank-label", "status", None);
+        blank_label.label = "   ".into();
+        let errs = validate_manifest(&tray_manifest(vec![blank_label]), &dir);
+        assert!(errs.iter().any(|e| e.contains(".label is required")));
+        let mut long_label = tray_item("long-label", "status", None);
+        long_label.label = "x".repeat(33);
+        let errs = validate_manifest(&tray_manifest(vec![long_label]), &dir);
+        assert!(errs.iter().any(|e| e.contains("at most 32")), "{errs:?}");
+        let mut boundary_label = tray_item("boundary-label", "status", None);
+        boundary_label.label = "x".repeat(32);
+        assert!(validate_manifest(&tray_manifest(vec![boundary_label]), &dir).is_empty());
+
+        let mut optional = tray_item("optional-fields", "status", None);
+        optional.default_visible = None;
+        optional.order = Some(i32::MIN);
+        assert!(validate_manifest(&tray_manifest(vec![optional]), &dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase18_tray_item_spec_default_and_camel_case_deserialization() {
+        let d = TrayItemSpec::default();
+        assert!(d.id.is_empty() && d.label.is_empty() && d.kind.is_empty());
+        assert!(d.action_id.is_none() && d.default_visible.is_none() && d.order.is_none());
+        let raw = r#"{
+            "id": "useful.test-plugin",
+            "name": "Test",
+            "version": "1.0.0",
+            "description": "test",
+            "entry": "ui/index.html",
+            "trayItems": [{
+                "id": "campus-status",
+                "label": "校园网在线状态",
+                "kind": "status",
+                "defaultVisible": true,
+                "order": 10
+            }, {
+                "id": "campus-reconnect",
+                "label": "立即重连",
+                "kind": "action",
+                "actionId": "reconnect",
+                "defaultVisible": true,
+                "order": 20
+            }]
+        }"#;
+        let m: PluginManifest = serde_json::from_str(raw).unwrap();
+        assert_eq!(m.tray_items.len(), 2);
+        assert_eq!(m.tray_items[0].id, "campus-status");
+        assert_eq!(m.tray_items[0].kind, "status");
+        assert_eq!(m.tray_items[0].default_visible, Some(true));
+        assert_eq!(m.tray_items[0].order, Some(10));
+        assert_eq!(m.tray_items[1].action_id.as_deref(), Some("reconnect"));
+        assert_eq!(
+            m.tray_items[1].global_key(&m.id),
+            "useful.test-plugin:campus-reconnect"
+        );
+        let json = serde_json::to_value(&m.tray_items[1]).unwrap();
+        assert!(json.get("actionId").is_some());
+        assert!(json.get("defaultVisible").is_some());
+        let missing: PluginManifest = serde_json::from_str(
+            r#"{"id":"useful.test-plugin","name":"T","version":"1.0.0","description":"d","entry":"ui/index.html"}"#,
+        )
+        .unwrap();
+        assert!(missing.tray_items.is_empty());
+    }
+
+    #[test]
+    fn phase18_system_wallpaper_permission_is_whitelisted_and_unknown_still_rejected() {
+        let dir = temp_plugin_dir("p18-wallpaper-permission");
+        assert!(PERMISSIONS.contains(&"system.wallpaper"));
+        let m = manifest_with(&["system.wallpaper"], &[]);
+        assert!(validate_manifest(&m, &dir).is_empty());
+        let unknown = manifest_with(&["system.wallpaper", "system.unknown"], &[]);
+        assert!(validate_manifest(&unknown, &dir)
+            .iter()
+            .any(|e| e == "unknown permission: system.unknown"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase18_new_native_bindings_are_accepted_in_native_scope_manifest() {
+        let dir = temp_plugin_dir("p18-native-bindings");
+        for binding in ["mail:imap-smtp", "sidecar:translucenttb"] {
+            assert!(NATIVE_BINDINGS.contains(&binding), "missing {binding}");
+            let m = manifest_with_capability(Some("native"), &[binding]);
+            assert!(validate_manifest(&m, &dir).is_empty(), "{binding}");
+        }
+        let both =
+            manifest_with_capability(Some("native"), &["mail:imap-smtp", "sidecar:translucenttb"]);
+        assert!(validate_manifest(&both, &dir).is_empty());
+        let bad = manifest_with_capability(Some("native"), &["mail:imap-smtp", "mail:unknown"]);
+        assert!(validate_manifest(&bad, &dir)
+            .iter()
+            .any(|e| e == "unknown nativeBinding: mail:unknown"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

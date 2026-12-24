@@ -27,5 +27,9 @@
       "refreshIntervalMs": 5000,
       "actions": ["reconnect", "disconnect"]
     }
+  ],
+  "trayItems": [
+    { "id": "campus-status", "label": "校园网在线状态", "kind": "status", "defaultVisible": true, "order": 10 },
+    { "id": "campus-reconnect", "label": "立即重连", "kind": "action", "actionId": "reconnect", "defaultVisible": true, "order": 20 }
   ]
 }

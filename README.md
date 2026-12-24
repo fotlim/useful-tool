@@ -4,7 +4,7 @@
 > 唯一视觉依据：[docs/DESIGN.md](./docs/DESIGN.md)（`C:\Users\LinOcean\Downloads\DESIGN.md` 的逐字归档副本）。
 > GitHub：https://github.com/fotlim/useful-tool
 
-**当前阶段：Phase 1.7 — 可拖拽缩放 Bento 工作台与插件卡片 Co-Design。** 在 Phase 1.6 的 5 核 + 11 预装插件边界、`sidebar.group` 与 `pluginTrustMode` 之上：PLUGIN_SPEC 升 v1.3（`dashboardWidgets` + `PluginWidgetContract<TState>` + `window.usefulTool.widget`），工作台重构为 4 列 168px 磁吸 Bento（拖拽 / 缩放 / 避让 / 美化 / 卡片库 / AppConfig.dashboardLayout 持久化）。具体业务引擎仍留待 Phase 2 接入。
+**当前阶段：Phase 1.8 — 动态托盘菜单、进阶插件底座预留与编辑态精修。** 在 Phase 1.7 的 Bento 工作台与 `dashboardWidgets` 契约之上：PLUGIN_SPEC 升 v1.4（`trayItems` + 三段式动态托盘 + `system.wallpaper` / `mail:imap-smtp` / `sidecar:translucenttb` 白名单 + TranslucentTB 可选扩展），设置页托盘菜单预览升级为可定制配置器，并修复 1×1 窄卡编辑态遮挡。具体业务引擎仍留待 Phase 2 接入。
 
 ![工作台 · 浅色](./screenshots/01-dashboard-light.png)
 
@@ -13,6 +13,8 @@
 ![Phase 1.6 · 侧栏模块化槽位分布](./screenshots/45-phase16-sidebar-slots.png)
 
 ![Phase 1.7 · Bento 工作台（浅色）](./screenshots/51-phase17-bento-light.png)
+
+![Phase 1.8 · 托盘菜单配置器](./screenshots/61-phase18-tray-configurator.png)
 
 ## Phase 1 底座一览
 
@@ -62,12 +64,22 @@
 | 核心 / 插件多尺寸卡片 | `src/components/bento/{core-widgets,plugin-widgets,widget-definitions}.tsx` | 7 核心微控制台（proxy 快切模式、memory 37→29.5 释放、downloads 单条暂停/继续、clipboard 回贴、components、plugins、logs）+ 11 插件卡：每张覆盖全部 supportedSizes、标题直达、单个高频操作走 WidgetContract.onAction。 |
 | 同源美化与卡片库 | `src/components/bento/BentoCanvas.tsx` · `src/pages/workspace/Dashboard.tsx` · `src/lib/app-config.ts` · `src-tauri/src/app_state.rs` | `AppConfig.dashboardLayout`：backdrop plain/dot-grid/fine-grid、gap compact/normal/relaxed、radius md/lg/xl、preset；单卡 surfaceOverride auto/cream/dark/outline/coral + accent primary/teal/amber/ink + compactHeader/hideSubtitle；三套 Presets + 恢复默认；卡片库 18 张（核心自带 / 已启用插件分组）、添加和移出；0 插件自动紧凑自愈；全量持久化与旧 config 兼容。 |
 
-### 铁律（Phase 1 底座，Phase 1.5 / 1.6 / 1.7 延续）
+## Phase 1.8 交付一览
+
+| 改造 | 落点 | 关键结果 |
+|---|---|---|
+| Phase 1.7 编辑态 3 处遮挡精修 | `src/components/bento/BentoCanvas.tsx` · `widget-shell.tsx` · `src/pages/workspace/Dashboard.tsx` | 「添加卡片」去掉双加号；编辑态用**流式**顶部操控条（拖拽手柄 + 标题 + 尺寸胶囊 + 画笔 + 移出）替代绝对定位，并隐藏普通副标题；方向微调放入底部独立流式页脚；BBox 与内容零交叠（1×1 窄卡不压文字）。 |
+| PLUGIN_SPEC v1.4 · `trayItems` | `docs/PLUGIN_SPEC.md` · `src-tauri/src/plugins.rs` · `plugins-builtin/{campus-auth,cloud-drive,lan-share,network-tools}/manifest.json` | `TrayItemSpec`：单插件最多 2 项；id `a-z0-9-` 唯一、label ≤32、kind `status|toggle|action`、toggle|action 必填 `actionId`、`defaultVisible` 缺省 true、`order?`；4 个预装插件合计 5 条（campus-auth 2 / cloud-drive 1 / lan-share 1 / network-tools 1）。新增 `system.wallpaper`（17 权限）与 `mail:imap-smtp` / `sidecar:translucenttb`（12 native bindings）。 |
+| 三段式动态托盘菜单 | `src-tauri/src/tray.rs` · `src-tauri/src/app_state.rs` · `src/lib/tray-menu.ts` · `src/lib/app-context.tsx` | 顶部核心区（显示/隐藏主窗口、系统代理开关、一键释放内存、打开剪贴板）+ 中部插件动态区（enabled&&valid&&!policyBlocked，按 `AppConfig.trayMenu` hidden/order）+ 底部系统区（全局设置、安全退出）；可见插件项 >4 自动折叠：前4置顶 + `更多插件操作`子菜单；`tray_refresh` → `tray.set_menu(...)` 实时重建（202 配置变化即触发）。 |
+| 设置页托盘菜单配置器 | `src/components/TrayMenuConfigurator.tsx` · `src/pages/platform/Settings.tsx` | 暖炭三段式实时预览；核心常驻 4 只读、已启用插件 tray 5 行：Switch 显隐 → `trayMenu.hidden`、↑↓ 排序 → `trayMenu.order`；`更多插件操作`可展开；恢复默认；`AppConfig.trayMenu`（Rust+TS+localStorage）持久化且旧 config 兼容。 |
+| 进阶插件底座预留 | `src-tauri/src/plugins.rs` · `src-tauri/src/components.rs` · `src/pages/platform/Components.tsx` · `THIRD_PARTY_NOTICES.md` | 7 个二线插件仅规范/登记不写业务；`system.wallpaper`（普通用户、opt-in、审计）；`mail:imap-smtp` / `sidecar:translucenttb` 绑定说明；`component_specs()` 新增 `translucenttb` 可选扩展（kind extension、optional、GPL-3.0、requiresPlugin useful.translucenttb、isolatedProcess）—— `core_component_specs()` 仍7个、不计核心健康告警；#/components 独立区显示 GPL-3.0 独立进程隔离等标注。 |
+
+### 铁律（Phase 1 底座，Phase 1.5 / 1.6 / 1.7 / 1.8 延续）
 
 - **界面同源**：Phase 1 零重写平移 Phase 0 定稿（含 `.bg-surface-dark` 作用域修复）；Phase 1.5 只做本指令的体验升级，继续只用 `tokens.css`。
 - **主进程绝不整体提权**：主窗口普通用户运行，确保 Tauri v2 `onDragDropEvent` 文件拖拽不被 UIPI 拦截；提权只走 `crates/ut-helper` 的固定白名单。
 - **严格控界**：只搭底座，不抢跑 Phase 2 业务。
-- **双模桥接**：所有后端调用收口 `src/lib/bridge.ts`，浏览器下缓存内存演示数据，70 项 UI smoke 全过。
+- **双模桥接**：所有后端调用收口 `src/lib/bridge.ts`，浏览器下缓存内存演示数据，76 项 UI smoke 全过。
 
 ## 快速开始
 
@@ -79,8 +91,8 @@ pnpm install
 pnpm dev          # http://127.0.0.1:4173（另开一个终端跑下面的 smoke / shots）
 pnpm build        # tsc --noEmit + vite build → dist/
 pnpm preview      # 预览构建产物（默认 4173，先停 dev）
-pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 70/70）
-pnpm shots        # 重拍 61 张最终截图（含 Phase 1.7 的 9 张关键升级，需要 dev 在 4173）
+pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 76/76）
+pnpm shots        # 重拍 65 张最终截图（含 Phase 1.8 的 4 张新图，需要 dev 在 4173）
 pnpm tauri:dev    # Tauri v2 桌面开发（beforeDevCommand = pnpm dev, devUrl = 127.0.0.1:4173）
 pnpm tauri:build  # 打 Windows 安装包（NSIS/MSI 骨架）
 cargo test --manifest-path src-tauri/Cargo.toml --workspace   # Rust 单元测试
@@ -99,7 +111,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace   # Rust 单元测�
 
 | 分组 | 路由 | 页面 | 关键交互状态 |
 |---|---|---|---|
-| 工作台 | `#/dashboard` | 工作台 | 默认 4 状态卡（禁用 campus-auth 自动藏卡并切 3 列）、活跃下载、内存环、书签快捷启动（禁用 bookmarks 隐藏）、最近剪贴板、实时日志摘录 |
+| 工作台 | `#/dashboard` | 工作台 | 4 列磁吸 Bento：默认 8 张核心/插件卡（proxy / memory / components / downloads / campus-auth / plugins / clipboard / bookmarks），拖拽 / 缩放 / 美化 / 卡片库 / 0 插件自愈 |
 | 网络中心 | `#/campus-auth` | 校园网认证 | 在线→认证中→已认证状态机、模拟断网、DPAPI 凭据、心跳日志、模板导入 |
 | 网络中心 | `#/proxy` | 系统代理 | 系统代理开关、规则/全局/直连、TUN 开关、节点选择、测速中、流量图 |
 | 网络中心 | `#/network-tools` | 网络工具 | 一键修复（确认→执行→结果）、端口占用搜索/释放、Hosts 方案编辑 |
@@ -116,7 +128,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace   # Rust 单元测�
 | 拓展工具 | `#/plugin-hash` / `#/plugin-lan` / `#/plugin-qr` | 预装示例插件视图 | 文件哈希校验 / 局域网文件互传 / 二维码生成识别（宿主 Token 注入） |
 | 底座与设置 | `#/components` | 组件管理 | 全局仓库目录、7 个组件本机 exe 路径覆盖/恢复托管路径、每行配置按钮、健康检测、按需下载进度、更新/停止 |
 | 底座与设置 | `#/logs` | 日志中心 | 模块/级别筛选、搜索、终端、自动滚动、复制、导出 |
-| 底座与设置 | `#/settings` | 全局设置 | 外观三主题、界面缩放 5 档、全局组件仓库目录、插件与安全（个人宽松/严格隔离 PluginPolicy 开关）、开机静默自启、托盘菜单预览、便携模式、快捷键、配置导入导出 |
+| 底座与设置 | `#/settings` | 全局设置 | 外观三主题、界面缩放 5 档、全局组件仓库目录、插件与安全（个人宽松/严格隔离 PluginPolicy 开关）、开机静默自启、托盘菜单配置器（三段式预览/显隐/排序/折叠/恢复默认）、便携模式、快捷键、配置导入导出 |
 | — | `#/design-system` | 设计规范 | DESIGN.md Token 一览与组件样例（设置页/侧栏底部入口） |
 
 ## 必看的 6 个关键交互状态
@@ -164,7 +176,7 @@ useful-tool/
 ├─ docs/
 │  ├─ DESIGN.md                     ← 唯一视觉规范归档副本（与 Downloads 原文同 SHA-256）
 │  ├─ DESIGN_COMPLIANCE.md          ← Token 映射 + 信息架构 + 红线对照
-│  ├─ PLUGIN_SPEC.md                ← 插件规范 v1.2 + sidebar.group / capabilityScope / PluginPolicy / 11 预装清单
+│  ├─ PLUGIN_SPEC.md                ← 插件规范 v1.4 + trayItems / sidebar.group / capabilityScope / PluginPolicy / dashboardWidgets / 11 预装清单
 │  └─ HELPER_PROTOCOL.md            ← 提权 Helper 协议 + 安全白名单
 ├─ screenshots/                     ← 关键页面截图（1440×900）
 │    ├─ 00-contact-sheet.png         ← 23 张主页面总览
@@ -173,11 +185,13 @@ useful-tool/
 │    ├─ 34–37                        ← 4 处定稿微调的放大确认（暗卡边界 / KPI 数字 / 侧栏 / 问候语）
 │    ├─ 38–44                        ← Phase 1.5 新图（插件管理台/动态侧栏/引擎抽屉/缩放 125%/开发规范/cURL/内存区域）
 │    └─ 45–50                        ← Phase 1.6 新图（侧栏槽位分布/11 项插件中心/信任模式开关/严格隔离拦截/工作台自适应/组件归属）
-├─ src/                             ← Phase 1.7 前端（Bento 工作台 + 卡片 Co-Design）
+├─ src/                             ← Phase 1.8 前端（动态托盘配置器 + Bento 工作台）
 │  ├─ main.tsx / App.tsx / index.css / styles/tokens.css
 │  ├─ lib/{app-context.tsx,app-config.ts,plugin-policy.ts,curl.ts,routes.ts,bridge.ts}
 │  ├─ lib/widget-sdk.ts              ← PluginWidgetContract + window.usefulTool.widget
+│  ├─ lib/tray-menu.ts                ← trayItems 动态菜单视图模型（显隐 / 排序 / >4折叠）
 │  ├─ components/bento/              ← BentoCanvas/layout/widget-definitions/widget-contracts/core-widgets/plugin-widgets
+│  ├─ components/TrayMenuConfigurator.tsx  ← 设置页托盘菜单配置器
 │  ├─ components/                    ← AppShell + EngineSettingsDrawer + PathField + UI Kit + charts
 │  └─ pages/workspace/Dashboard.tsx   ← 4 列磁吸 Bento 编排；其余 20 个页面文件
 ├─ Cargo.toml / Cargo.lock           ← Cargo workspace（src-tauri + crates/ut-helper）
@@ -189,7 +203,7 @@ useful-tool/
 ├─ crates/ut-helper/                 ← 独立提权辅助可执行骨架（UAC on demand）
 ├─ plugins-builtin/                  ← 11 个预装插件 manifest（8 业务模块 + hash-check / lan-share / qr-kit）
 ├─ scripts/{shot.mjs,capture-finals.mjs,smoke.mjs}
-├─ THIRD_PARTY_NOTICES.md            ← 三方许可 + OpenList AGPL-3.0 独立进程隔离
+├─ THIRD_PARTY_NOTICES.md            ← 三方许可 + OpenList AGPL-3.0 / TranslucentTB GPL-3.0 独立进程隔离
 ├─ package.json / pnpm-lock.yaml / vite.config.ts / tsconfig.json / index.html
 └─ dist/                              ← 已构建的静态产物
 ```
@@ -197,11 +211,11 @@ useful-tool/
 ## 验证
 
 - `pnpm typecheck`（tsc --noEmit）通过，0 error
-- `pnpm build` 通过，产出 `dist/`（2299 modules）
-- `pnpm smoke`：**70 passed / 0 failed** —— Phase1.5/1.6 全量 61 项保留并适配 Bento；新增 9 项覆盖 Bento 三语义材质（浅/深/暖炭 outline/对比）、WidgetContract.onAction 四类微交互、Pointer 拖拽 Ghost/碰撞下推/方向键/紧凑、右下角缩放 badge/尺寸胶囊、画布 backdrop/gap/radius 与三套 Preset 持久化、单卡材质/accent/toggle 与 coral #cc785c/#fff 对比、卡片库 18 张添加移出与插件禁用隐藏、全 11 插件禁用 0 插件自愈+125% 2 列无溢出、插件中心 v1.3 卡片徽章与 dashboardWidgets 抽屉/dev Tab。
-- 截图：`screenshots/` 61 个文件（headless Edge，1440×900 主图；另有 1200/1600 长图）；重拍 01–33 与既有 P1.5/P1.6 图，并新增 `51-phase17-bento-light.png`、`52-phase17-bento-dark.png`、`53-phase17-edit-drag-ghost.png`、`54-phase17-resize-badge.png`、`55-phase17-card-style-panel.png`、`56-phase17-canvas-beauty-panel.png`、`57-phase17-card-library.png`、`58-phase17-zero-plugin.png`、`59-phase17-telemetry-preset.png`。
-- Phase 1.7 Rust：`cargo fmt --all -- --check` 通过；`cargo check --workspace` 0 error；`cargo test --workspace` **67 passed**（useful-tool 60 + ut-helper 7）。新增覆盖 11 预装 manifest 全量合法 `dashboardWidgets`、缺卡/超 2、非法尺寸、非法 surface、poll<2000ms、非法 action ID/路径穿越 fail-closed、`AppConfig.dashboardLayout` 坐标与美化字段 roundtrip/旧 config 兼容。
+- `pnpm build` 通过，产出 `dist/`（2301 modules）
+- `pnpm smoke`：**76 passed / 0 failed** —— Phase1.5/1.6/1.7 全量 70 项保留；新增 6 项覆盖编辑态无双加号/流式条与页脚 BBox 0 交叠、托盘配置器默认三段式与 >4 折叠、显隐/排序/恢复默认持久化、禁用 campus 托盘同步移除、全禁用 0 插件核心区完整、PLUGIN_SPEC v1.4 新白名单与 TranslucentTB 可选扩展渲染。
+- 截图：`screenshots/` 65 个文件（headless Edge，1440×900 主图；长图 1200/1600×1440）；重拍 01–33 与既有 P1.5/P1.6/P1.7 图，新增 `60-phase18-edit-chrome.png`、`61-phase18-tray-configurator.png`、`62-phase18-tray-more-expanded.png`、`63-phase18-translucenttb-extension.png`。完整清单：`00-contact-sheet.png`、`00-states-contact-sheet.png`、`01-dashboard-light.png`、`02-dashboard-dark.png`、`03-campus-auth.png`、`04-proxy.png`、`05-network-tools.png`、`06-downloader.png`、`07-video.png`、`08-ncm-unlock.png`、`09-cloud-drive.png`、`10-converter.png`、`11-bookmarks.png`、`12-clipboard.png`、`13-memory-cleaner.png`、`14-startup.png`、`15-plugins.png`、`16-plugin-hash.png`、`17-plugin-lan.png`、`18-plugin-qr.png`、`19-components.png`、`20-logs.png`、`21-settings-light.png`、`22-settings-dark.png`、`23-design-system.png`、`24-command-palette.png`、`25-video-parsed.png`、`26-bookmarks-scan.png`、`27-ncm-added.png`、`28-converter-queue.png`、`29-components-downloading.png`、`30-downloader-drawer.png`、`31-plugin-hash-result.png`、`32-log-filter.png`、`33-memory-released.png`、`34-micro-dark-card-boundary.png`、`35-micro-kpi-numerals.png`、`36-micro-sidebar-reachable.png`、`37-micro-greeting-setting.png`、`38-phase15-plugins-management.png`、`39-phase15-extensions-sidebar.png`、`40-phase15-engine-settings-drawer.png`、`41-phase15-zoom-125.png`、`42-phase15-plugin-dev-spec.png`、`43-phase15-curl-preview.png`、`44-phase15-memory-areas.png`、`45-phase16-sidebar-slots.png`、`46-phase16-plugins-center.png`、`47-phase16-plugin-trust-mode.png`、`48-phase16-strict-blocked-local.png`、`49-phase16-dashboard-adaptive.png`、`50-phase16-components-ownership.png`、`51-phase17-bento-light.png`、`52-phase17-bento-dark.png`、`53-phase17-edit-drag-ghost.png`、`54-phase17-resize-badge.png`、`55-phase17-card-style-panel.png`、`56-phase17-canvas-beauty-panel.png`、`57-phase17-card-library.png`、`58-phase17-zero-plugin.png`、`59-phase17-telemetry-preset.png`、`60-phase18-edit-chrome.png`、`61-phase18-tray-configurator.png`、`62-phase18-tray-more-expanded.png`、`63-phase18-translucenttb-extension.png`。
+- Phase 1.8 Rust：`cargo fmt --all -- --check` 通过；`cargo check --workspace` 0 error；`cargo test --workspace` **83 passed**（useful-tool 76 + ut-helper 7）。新增覆盖 trayItems 合法加载/超2/非法 kind/缺 actionId 拒绝、托盘>4自动折叠、`system.wallpaper`、`mail:imap-smtp`、`sidecar:translucenttb` 白名单、AppConfig.trayMenu 持久化/旧配置兼容、TranslucentTB 可选扩展 flags。
 - Tauri CLI `2.13.1 info`：WebView2 `159.0.4402.78` ✔ · MSVC Visual Studio 生成工具 2022 ✔ · rustc 1.100.1 ✔。
-- Tauri CLI `tauri build --debug --no-bundle` 成功（Phase 1.7 最终源码）：产出 `target/debug/useful-tool.exe`，27,841,536 bytes。
+- Tauri CLI `tauri build --debug --no-bundle` 成功（Phase 1.8 最终源码）：产出 `target/debug/useful-tool.exe`，27,992,064 bytes。
 
 > 说明：纯浏览器回退（`pnpm dev` / Playwright）中数据仍是内存演示数据，刷新重置、拖拽为模拟（`click to choose`）；在 Tauri 桌面容器内，前端经 `src/lib/bridge.ts` 走真实 `invoke` / `listen`，窗口控制与 `onDragDropEvent` 已接上。业务系统能力仍按 Phase 2 分批接入。

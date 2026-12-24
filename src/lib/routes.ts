@@ -21,7 +21,7 @@ import {
   Wifi,
   Wrench,
 } from 'lucide-react'
-import type { DashboardWidgetSpec, PluginSidebarGroup } from './app-config'
+import type { DashboardWidgetSpec, PluginSidebarGroup, TrayItemSpec } from './app-config'
 import type { PluginCapabilityScope } from './plugin-policy'
 
 export type RouteId =
@@ -161,6 +161,7 @@ export interface PluginMeta {
   hostApi: string[]
   allowedHosts?: string[]
   dashboardWidgets?: DashboardWidgetSpec[]
+  trayItems?: TrayItemSpec[]
 }
 
 export type PluginRouteId =
@@ -538,6 +539,25 @@ const PLUGIN_WIDGET_SPECS: Record<PluginRouteId, DashboardWidgetSpec[]> = {
 }
 
 for (const key of PLUGIN_ROUTE_KEYS) PLUGIN_META[key].dashboardWidgets = PLUGIN_WIDGET_SPECS[key]
+
+/** Phase 1.8 v1.4：动态托盘菜单的四项代表声明（与 plugins-builtin manifest 的 trayItems 一一对应）。 */
+export const PLUGIN_TRAY_SPECS: Partial<Record<PluginRouteId, TrayItemSpec[]>> = {
+  'campus-auth': [
+    { id: 'campus-status', label: '校园网在线状态', kind: 'status', defaultVisible: true, order: 10 },
+    { id: 'campus-reconnect', label: '立即重连', kind: 'action', actionId: 'reconnect', defaultVisible: true, order: 20 },
+  ],
+  cloud: [
+    { id: 'webdav-toggle', label: 'WebDAV 服务开关', kind: 'toggle', actionId: 'toggle-webdav', defaultVisible: true, order: 30 },
+  ],
+  'plugin-lan': [
+    { id: 'lan-receive', label: '局域网接收开关', kind: 'toggle', actionId: 'toggle-receive', defaultVisible: true, order: 40 },
+  ],
+  'network-tools': [
+    { id: 'flush-dns', label: '快速刷新 DNS', kind: 'action', actionId: 'flush-dns', defaultVisible: true, order: 50 },
+  ],
+}
+
+for (const key of PLUGIN_ROUTE_KEYS) PLUGIN_META[key].trayItems = PLUGIN_TRAY_SPECS[key] ?? []
 
 export const PLUGIN_INDEX_BY_ID: Record<string, PluginMeta> = Object.fromEntries(
   PLUGIN_ROUTE_KEYS.map((key) => [PLUGIN_META[key].id, PLUGIN_META[key]]),
