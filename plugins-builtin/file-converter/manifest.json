@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "useful.file-converter",
+  "name": "格式转换",
+  "version": "1.0.0",
+  "description": "图片、音频、视频与文档的本地格式转换。",
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "sidebar": { "label": "格式转换", "icon": "file-output", "order": 20, "defaultPinned": true, "group": "files" },
+  "capabilityScope": "native",
+  "nativeBindings": ["sidecar:ffmpeg", "sidecar:pandoc"],
+  "permissions": ["fs.read", "fs.write", "process.exec"],
+  "hostApi": ["theme.tokens"],
+  "keywords": ["ffmpeg", "pandoc", "格式转换", "转码", "音视频", "converter"]
+}

@@ -13,7 +13,8 @@ import {
   Wifi,
 } from 'lucide-react'
 import { DEFAULT_GREETING, useApp } from '../lib/app-context'
-import type { RouteId } from '../lib/routes'
+import { PLUGIN_META, PLUGIN_ROUTE_KEYS, type RouteId } from '../lib/routes'
+import { isPluginBlocked } from '../lib/plugin-policy'
 import { Badge, Button, Card, PageHeader, Progress, StatusDot, TerminalWindow, cn } from '../components/ui'
 import { RingGauge } from '../components/charts'
 
@@ -31,7 +32,7 @@ const STATUSES: StatusDef[] = [
   { id: 'campus-auth', label: '校园网认证', value: '已认证', sub: '心跳 28 秒前 · 10.14.23.87', icon: Wifi, dot: 'success', foot: '心跳正常' },
   { id: 'proxy', label: '系统代理', value: '规则模式', sub: '香港 01 · IPLC · 42 ms', icon: Globe2, dot: 'teal', foot: '已连接' },
   { id: 'components', label: '核心组件', value: '5 / 7', sub: '已安装 · 3 个运行中', icon: Package, dot: 'teal', foot: '组件管理' },
-  { id: 'plugins', label: '插件', value: '3 / 3', sub: '已启用 · 官方示范插件', icon: Puzzle, dot: 'success', foot: '插件中心' },
+  { id: 'plugins', label: '插件', value: '11 / 11', sub: '已启用 · 随包预装插件', icon: Puzzle, dot: 'success', foot: '插件中心' },
 ]
 
 const BOOKMARKS = [
@@ -71,6 +72,7 @@ function StatusCard({ s }: { s: StatusDef }) {
   return (
     <button
       type="button"
+      data-testid={`dashboard-status-${s.id}`}
       onClick={() => navigate(s.id as 'campus-auth' | 'proxy' | 'memory' | 'downloader')}
       className="group flex flex-col rounded-lg bg-surface-card p-5 text-left transition-colors hover:bg-surface-cream-strong"
     >
@@ -92,7 +94,7 @@ function StatusCard({ s }: { s: StatusDef }) {
 }
 
 export function Dashboard() {
-  const { navigate, toast, greeting } = useApp()
+  const { navigate, toast, greeting, config } = useApp()
   const [mem, setMem] = useState(BASE_MEM_PERCENT)
   const [downloads, setDownloads] = useState([
     { name: 'ubuntu-24.04.2-desktop-amd64.iso', meta: '5.9 GB · 16 连接', pct: 68, speed: '8.4 MB/s' },
@@ -117,6 +119,23 @@ export function Dashboard() {
 
   const usedGb = ((TOTAL_GB * mem) / 100).toFixed(1)
 
+  const campusEnabled = config.pluginStates['useful.campus-auth']?.enabled ?? true
+  const bookmarksEnabled = config.pluginStates['useful.bookmarks']?.enabled ?? true
+  const enabledPluginCount = PLUGIN_ROUTE_KEYS.filter((key) => {
+    const meta = PLUGIN_META[key]
+    const enabled = config.pluginStates[meta.id]?.enabled ?? true
+    const blocked = isPluginBlocked(
+      { origin: 'builtin', capabilityScope: meta.capabilityScope, nativeBindings: meta.nativeBindings },
+      config.pluginTrustMode,
+    )
+    return enabled && !blocked
+  }).length
+  const statuses = STATUSES.filter((s) => s.id !== 'campus-auth' || campusEnabled).map((s) =>
+    s.id === 'plugins'
+      ? { ...s, value: `${enabledPluginCount} / ${PLUGIN_ROUTE_KEYS.length}`, sub: '已启用 · 随包预装插件' }
+      : s,
+  )
+
   return (
     <>
       <PageHeader
@@ -126,7 +145,7 @@ export function Dashboard() {
         actions={
           <Button
             variant="secondary"
-            onClick={() => toast('系统体检完成：4 项状态正常，0 项异常', 'success')}
+            onClick={() => toast(`系统体检完成：${statuses.length} 项状态正常，0 项异常`, 'success')}
           >
             <CheckCircle2 className="h-4 w-4" />
             系统体检
@@ -134,9 +153,15 @@ export function Dashboard() {
         }
       />
 
-      {/* Row 1 — four global status cards */}
-      <section className="grid grid-cols-4 gap-4" aria-label="全局状态">
-        {STATUSES.map((s) => (
+      {/* Row 1 — visible global status cards */}
+      <section
+        className={cn(
+          'grid gap-4',
+          statuses.length === 4 ? 'grid-cols-4' : statuses.length === 3 ? 'grid-cols-3' : 'grid-cols-2',
+        )}
+        aria-label="全局状态"
+      >
+        {statuses.map((s) => (
           <StatusCard key={s.id} s={s} />
         ))}
       </section>
@@ -196,35 +221,43 @@ export function Dashboard() {
 
       {/* Row 3 — bookmarks quick launch + recent clipboard */}
       <section className="mt-4 grid grid-cols-12 gap-4">
-        <div className="col-span-7 rounded-lg border border-hairline bg-canvas p-6">
-          <div className="flex items-end justify-between">
-            <div>
-              <h2 className="type-title-md text-ink">常用书签 · 快捷启动</h2>
-              <p className="mt-0.5 text-[12.5px] text-muted">来自 Chrome 书签，点击直接打开</p>
-            </div>
-            <button type="button" onClick={() => navigate('bookmarks')} className="type-caption inline-flex items-center gap-1 text-primary">
-              <Bookmark className="h-3.5 w-3.5" /> 书签管理
-            </button>
-          </div>
-          <div className="mt-4 grid grid-cols-4 gap-2">
-            {BOOKMARKS.map((b) => (
-              <button
-                key={b.name}
-                type="button"
-                onClick={() => toast(`已在默认浏览器打开 ${b.domain}（原型演示）`, 'info')}
-                className="flex items-center gap-2.5 rounded-md border border-hairline-soft p-2.5 text-left transition-colors hover:bg-surface-soft"
-              >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-surface-card text-[13px] font-semibold text-ink">{b.glyph}</span>
-                <span className="min-w-0">
-                  <span className="block truncate text-[13px] text-ink">{b.name}</span>
-                  <span className="block truncate text-[11px] text-muted-soft">{b.domain}</span>
-                </span>
+        {bookmarksEnabled && (
+          <div data-testid="dashboard-bookmark-card" className="col-span-7 rounded-lg border border-hairline bg-canvas p-6">
+            <div className="flex items-end justify-between">
+              <div>
+                <h2 className="type-title-md text-ink">常用书签 · 快捷启动</h2>
+                <p className="mt-0.5 text-[12.5px] text-muted">来自 Chrome 书签，点击直接打开</p>
+              </div>
+              <button type="button" onClick={() => navigate('bookmarks')} className="type-caption inline-flex items-center gap-1 text-primary">
+                <Bookmark className="h-3.5 w-3.5" /> 书签管理
               </button>
-            ))}
+            </div>
+            <div className="mt-4 grid grid-cols-4 gap-2">
+              {BOOKMARKS.map((b) => (
+                <button
+                  key={b.name}
+                  type="button"
+                  onClick={() => toast(`已在默认浏览器打开 ${b.domain}（原型演示）`, 'info')}
+                  className="flex items-center gap-2.5 rounded-md border border-hairline-soft p-2.5 text-left transition-colors hover:bg-surface-soft"
+                >
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-surface-card text-[13px] font-semibold text-ink">{b.glyph}</span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-[13px] text-ink">{b.name}</span>
+                    <span className="block truncate text-[11px] text-muted-soft">{b.domain}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
-        <div className="col-span-5 rounded-lg border border-hairline bg-canvas p-6">
+        <div
+          data-testid="dashboard-clipboard-card"
+          className={cn(
+            'rounded-lg border border-hairline bg-canvas p-6',
+            bookmarksEnabled ? 'col-span-5' : 'col-span-12',
+          )}
+        >
           <div className="flex items-end justify-between">
             <div>
               <h2 className="type-title-md text-ink">最近剪贴板</h2>

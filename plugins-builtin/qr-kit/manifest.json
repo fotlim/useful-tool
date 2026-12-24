@@ -6,7 +6,9 @@
   "description": "文本 / 链接一键生成二维码，也能从图片识别。",
   "entry": "ui/index.html",
   "icon": "icon.svg",
-  "sidebar": { "label": "二维码工具", "icon": "qrcode", "order": 30, "defaultPinned": true },
+  "sidebar": { "label": "二维码工具", "icon": "qrcode", "order": 30, "defaultPinned": true, "group": "extra" },
+  "capabilityScope": "sandbox",
   "permissions": ["clipboard.read", "fs.write"],
-  "hostApi": ["theme.tokens"]
+  "hostApi": ["theme.tokens"],
+  "keywords": ["二维码", "qrcode", "qr", "扫码", "生成"]
 }

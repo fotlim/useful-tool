@@ -1,7 +1,8 @@
-# Useful Tool · 设计合规与信息架构（Phase 0 → Phase 1.5）
+# Useful Tool · 设计合规与信息架构（Phase 0 → Phase 1.6）
 
 > 唯一设计依据：`docs/DESIGN.md`（`C:\Users\LinOcean\Downloads\DESIGN.md` 的逐字归档副本，v: alpha，589 行；SHA-256 一致）。
 > 本文只记录「从规范到桌面原型」的映射规则，不新增品牌色，不引入第二套视觉语言。
+> Phase 1.6 当前模块边界、侧栏槽位与 PluginPolicy 见 §6；§3–§5 为 Phase 0–1.5 历史基线（其中独立「扩展插件」分组与 3 个示范插件条目已被 §6 取代）。
 
 ## 1. 从 DESIGN.md 直接读取的 Token
 
@@ -143,3 +144,13 @@
 
 - `sidebar.defaultPinned?: boolean`（三个示范插件 `true`）；6 项新声明式权限：`overlay.window`、`input.global_shortcut`、`input.monitor`、`clipboard.guard`、`vault.fs`、`http.proxy`，仍 deny by default。
 - `http.proxy` 强制声明顶层 `allowedHosts`（域名或本地 host:port 白名单，接受 `*.` 子域、`localhost:port`、`127.0.0.1:port`），无 `http.proxy` 时不得出现 allowedHosts；非法 scheme/path/query/userinfo/port 直接 validation error。详见 `docs/PLUGIN_SPEC.md` 的 Host IPC SDK 契约与安全红线。
+
+## 6. Phase 1.6 模块化边界与插件信任策略
+
+- **常驻核心仅 5 业务 + 4 平台**：工作台、系统代理、下载器、剪贴板、内存清理；插件中心、组件管理、日志中心、全局设置。其余 8 个原业务模块与 3 个示例插件统一为标准 `plugins-builtin/` 预装插件（11 个 manifest，全部默认 `enabled:true, pinned:true`）；不再有独立「扩展插件」分组。
+- **侧栏槽位**：`sidebar.group` ∈ `network` / `media` / `files` / `system` / `extra`（缺省 `extra`）；`workspace`/`platform` 为受保护分组，声明即拒绝。组内排序：常驻核心永远置顶 → `enabled && pinned` 插件按 `sidebar.order` 升序 → `id` 字典序。五个业务分组标题可折叠，`AppConfig.sidebarCollapsed` 持久化（旧 `extensions` 自动迁移 `extra`）；`extra` 0 项时隐藏。取消固定但启用的插件仍可从 Ctrl K 按名称或 `keywords` 直达。
+- **manifest v1.2 三关键字**：`sidebar.group`、`capabilityScope`（sandbox 缺省 / native，native 必填非空 `nativeBindings` 白名单，sandbox 禁止携带）、`keywords?: string[]`（插件中心搜索 + Ctrl K 同源）。`nativeBindings` 合法枚举：`dpapi:campus-auth`、`helper:network`、`helper:hosts`、`helper:autostart`、`registry:startup`、`sidecar:yt-dlp`、`sidecar:ncmdump`、`sidecar:openlist`、`sidecar:ffmpeg`、`sidecar:pandoc`。
+- **PluginPolicy**：`PluginPolicy` trait + `PermissivePersonalPolicy`（默认，`pluginTrustMode:"permissive"`）与 `StrictSandboxPolicy`（`strict`）；`origin:builtin|local` 由物理扫描目录硬标，不从 manifest 读取。strict 仅允许 builtin 使用 native/nativeBindings，local 申请即 `policy_blocked=true` 并带 `policy_errors` 原因（UI 行内红显，不可静默绕过）；permissive 不强行区分来源。`AppConfig.pluginTrustMode` 持久化，设置页「插件与安全」双卡 + Switch，插件中心显示策略状态胶囊，点击直达设置。
+- **插件中心**：保留 Phase1.5 管理台风格和唯一珊瑚橙「安装本地插件」主按钮；增加目标分组（全部分组/网络中心/传输与媒体/文件与效率/系统维护/拓展工具）、状态组合筛选、keywords 搜索、`→ 挂载位置`徽章、`原生绑定` 能力层标签、strict 来源 `预装/外部` 与拦截原因。开发与规范 Tab 更新 v1.2。
+- **跨页联动**：禁用 `useful.campus-auth` → 工作台校园网状态卡隐藏且 4→3 列自洽、设置托盘预览与 Rust 托盘菜单同步隐藏；禁用 `useful.bookmarks` → 工作台「常用书签·快捷启动」卡隐藏且最近剪贴板扩为 12 列；组件管理 7 行标归属：mihomo/aria2c 核心自带，openlist→useful.cloud-drive、ytdlp→useful.video-downloader、ncmdump→useful.ncm-unlock、ffmpeg/pandoc→useful.file-converter，所属插件关闭时行降权并显示「对应插件未启用」。
+- **兼容**：先版 `sidebarCollapsed.extensions` 自动迁到 `extra`，其余 AppConfig 字段/插件状态向后兼容；既有 21 条路由开箱即用，115%/125% 缩放无横向溢出。

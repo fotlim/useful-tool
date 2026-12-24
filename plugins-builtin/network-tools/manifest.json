@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "useful.network-tools",
+  "name": "网络工具",
+  "version": "1.0.0",
+  "description": "端口占用查看、Hosts 方案与网络修复工具集。",
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "sidebar": { "label": "网络工具", "icon": "wrench", "order": 20, "defaultPinned": true, "group": "network" },
+  "capabilityScope": "native",
+  "nativeBindings": ["helper:network", "helper:hosts"],
+  "permissions": ["network.local", "storage.kv"],
+  "hostApi": ["theme.tokens"],
+  "keywords": ["端口", "hosts", "dns", "winsock", "网络修复", "网络工具", "network"]
+}

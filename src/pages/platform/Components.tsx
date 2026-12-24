@@ -22,8 +22,23 @@ import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
 import { PathField } from '../../components/PathField'
 import { useApp } from '../../lib/app-context'
 import type { EngineId } from '../../lib/app-config'
+import { PLUGIN_INDEX_BY_ID } from '../../lib/routes'
+import { isPluginBlocked } from '../../lib/plugin-policy'
 
 type CompId = 'mihomo' | 'aria2c' | 'openlist' | 'ytdlp' | 'ncmdump' | 'ffmpeg' | 'pandoc'
+
+type ComponentOwner = { kind: 'core' } | { kind: 'plugin'; pluginId: string }
+
+/** Phase 1.6：7 个核心组件的归属 —— mihomo / aria2c 核心自带，其余 5 个归 4 个预装插件。 */
+const COMPONENT_OWNERS: Record<CompId, ComponentOwner> = {
+  mihomo: { kind: 'core' },
+  aria2c: { kind: 'core' },
+  openlist: { kind: 'plugin', pluginId: 'useful.cloud-drive' },
+  ytdlp: { kind: 'plugin', pluginId: 'useful.video-downloader' },
+  ncmdump: { kind: 'plugin', pluginId: 'useful.ncm-unlock' },
+  ffmpeg: { kind: 'plugin', pluginId: 'useful.file-converter' },
+  pandoc: { kind: 'plugin', pluginId: 'useful.file-converter' },
+}
 
 interface ComponentState {
   id: CompId
@@ -416,6 +431,20 @@ export function Components() {
           const overridePath = (config.componentPaths[c.id] ?? '').trim()
           const hasOverride = overridePath.length > 0
           const displayPath = hasOverride ? overridePath : managedExePath(rootLabel, c.path)
+          const owner = COMPONENT_OWNERS[c.id]
+          const ownerId = owner.kind === 'plugin' ? owner.pluginId : null
+          const ownerMeta = ownerId ? PLUGIN_INDEX_BY_ID[ownerId] : null
+          const ownerEnabled = ownerId
+            ? (config.pluginStates[ownerId]?.enabled ?? true) &&
+              !isPluginBlocked(
+                {
+                  origin: 'builtin',
+                  capabilityScope: ownerMeta?.capabilityScope,
+                  nativeBindings: ownerMeta?.nativeBindings,
+                },
+                config.pluginTrustMode,
+              )
+            : true
 
           return (
             <div
@@ -424,6 +453,7 @@ export function Components() {
               className={cn(
                 'border-b border-hairline-soft px-5 py-3 transition-colors last:border-b-0',
                 isDownloading ? 'bg-surface-soft' : 'hover:bg-surface-soft',
+                !ownerEnabled && 'opacity-65',
               )}
             >
               <div className={ROW_GRID}>
@@ -439,6 +469,25 @@ export function Components() {
                     <div className="mt-0.5 truncate text-[12px] text-muted">
                       {c.description}
                       {typeof c.port === 'number' && ` · 端口 ${c.port}`}
+                    </div>
+                    <div
+                      data-testid={`component-owner-${c.id}`}
+                      className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] leading-[1.5]"
+                    >
+                      {owner.kind === 'core' ? (
+                        <Badge tone="outline">核心自带</Badge>
+                      ) : (
+                        <>
+                          <span className="shrink-0 text-muted-soft">所属插件</span>
+                          <span className="ut-codepath break-all text-muted">{owner.pluginId}</span>
+                          <Badge tone={ownerEnabled ? 'success' : 'warning'}>{ownerEnabled ? '已启用' : '未启用'}</Badge>
+                          {!ownerEnabled && (
+                            <span data-testid={`component-disabled-note-${c.id}`}>
+                              <Badge tone="error">对应插件未启用</Badge>
+                            </span>
+                          )}
+                        </>
+                      )}
                     </div>
                     {isDownloading && task && (
                       <div className="mt-1.5 flex max-w-[230px] items-center gap-2">

@@ -183,5 +183,80 @@ for (const [name, route, ctx] of ROUTES) {
   await page.close()
 }
 
+// Phase 1.6 key-upgrade shots
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1200 }, deviceScaleFactor: 1 })
+  await ctx.addInitScript(() => localStorage.setItem('ut-theme', 'light'))
+  const page = await open(ctx, 'dashboard')
+  await page.screenshot({ path: path.join(OUT, '45-phase16-sidebar-slots.png') })
+  console.log('saved', '45-phase16-sidebar-slots.png')
+  await page.close()
+  await ctx.close()
+}
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1600 }, deviceScaleFactor: 1 })
+  await ctx.addInitScript(() => localStorage.setItem('ut-theme', 'light'))
+  const page = await open(ctx, 'plugins')
+  await page.screenshot({ path: path.join(OUT, '46-phase16-plugins-center.png') })
+  console.log('saved', '46-phase16-plugins-center.png')
+  await page.close()
+  await ctx.close()
+}
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  await ctx.addInitScript(() => localStorage.setItem('ut-theme', 'light'))
+  const page = await open(ctx, 'settings')
+  await page.locator('[data-testid="plugin-trust-current"]').scrollIntoViewIfNeeded()
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: path.join(OUT, '47-phase16-plugin-trust-mode.png') })
+  console.log('saved', '47-phase16-plugin-trust-mode.png')
+  await page.close()
+  await ctx.close()
+}
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  await ctx.addInitScript(() => localStorage.setItem('ut-theme', 'light'))
+  const page = await open(ctx, 'settings')
+  await page.locator('[data-testid="plugin-trust-strict"]').click()
+  await page.waitForTimeout(200)
+  await page.goto(`${BASE}/#/plugins`, { waitUntil: 'networkidle' })
+  await page.waitForTimeout(400)
+  await page.locator('[data-testid="install-plugin-button"]').click()
+  await page.waitForTimeout(150)
+  await page.locator('[data-testid="plugin-install-path"]').fill('D:/UsefulTool/plugins/evil-native/manifest.json')
+  await page.selectOption('[data-testid="plugin-install-scope"]', 'native')
+  await page.locator('[data-testid="confirm-install-plugin"]').click()
+  await page.waitForTimeout(300)
+  await page.locator('[data-testid="plugin-policy-blocked-local-evil-native"]').scrollIntoViewIfNeeded()
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: path.join(OUT, '48-phase16-strict-blocked-local.png') })
+  console.log('saved', '48-phase16-strict-blocked-local.png')
+  await page.close()
+  await ctx.close()
+}
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  await ctx.addInitScript(() => localStorage.setItem('ut-theme', 'light'))
+  const page = await open(ctx, 'plugins')
+  await page.locator('[data-testid="plugin-toggle-campus-auth"]').click()
+  await page.locator('[data-testid="plugin-toggle-bookmarks"]').click()
+  await page.waitForTimeout(200)
+  await page.goto(`${BASE}/#/dashboard`, { waitUntil: 'networkidle' })
+  await page.waitForTimeout(350)
+  await page.screenshot({ path: path.join(OUT, '49-phase16-dashboard-adaptive.png') })
+  console.log('saved', '49-phase16-dashboard-adaptive.png')
+  await page.close()
+  await ctx.close()
+}
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1200 }, deviceScaleFactor: 1 })
+  await ctx.addInitScript(() => localStorage.setItem('ut-theme', 'light'))
+  const page = await open(ctx, 'components')
+  await page.screenshot({ path: path.join(OUT, '50-phase16-components-ownership.png') })
+  console.log('saved', '50-phase16-components-ownership.png')
+  await page.close()
+  await ctx.close()
+}
+
 await browser.close()
 console.log('done')

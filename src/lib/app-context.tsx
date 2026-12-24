@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { isRouteId, type RouteId } from './routes'
+import { isPluginRoute, isRouteId, PLUGIN_META, type RouteId } from './routes'
 import {
   DEFAULT_GREETING as CONFIG_DEFAULT_GREETING,
   ZOOM_LEVELS,
@@ -19,6 +19,7 @@ import {
   type ZoomPercent,
 } from './app-config'
 import { bridge, isTauri } from './bridge'
+import { isPluginBlocked, pluginPolicyViolation } from './plugin-policy'
 
 export type ThemeSetting = 'light' | 'dark' | 'system'
 export type ToastKind = 'success' | 'info' | 'warning' | 'error'
@@ -234,6 +235,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [config, hydrated])
 
+  /* ---- Phase 1.6：校园网插件启停时同步重建系统托盘菜单 ---- */
+  useEffect(() => {
+    if (!isTauri() || !hydrated) return
+    void bridge.app.refreshTray().catch(() => undefined)
+  }, [hydrated, config.pluginStates['useful.campus-auth']?.enabled])
+
   /* ---- Apply zoom: native WebView2 zoom in Tauri, root CSS zoom in browser ---- */
   useEffect(() => {
     if (!hydrated) return
@@ -293,21 +300,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  /* ---- A plugin page that is disabled/unpinned/uninstalled must not stay open ---- */
+  /* ---- Phase 1.6：被禁用或被严格策略拦截的插件页自动安全返回插件中心 ---- */
   useEffect(() => {
-    const pluginIdByRoute: Partial<Record<RouteId, string>> = {
-      'plugin-hash': 'useful.hash-check',
-      'plugin-lan': 'useful.lan-share',
-      'plugin-qr': 'useful.qr-kit',
-    }
-    const pluginId = pluginIdByRoute[route]
-    if (!pluginId) return
-    const state = config.pluginStates[pluginId] ?? { enabled: false, pinned: false }
-    if (!state.enabled || !state.pinned) {
-      toast(`插件入口已从侧栏移除，已返回插件中心`, 'info')
+    if (!isPluginRoute(route)) return
+    const meta = PLUGIN_META[route]
+    const state = config.pluginStates[meta.id] ?? { enabled: true, pinned: true }
+    const blocked = isPluginBlocked(
+      { origin: 'builtin', capabilityScope: meta.capabilityScope, nativeBindings: meta.nativeBindings },
+      config.pluginTrustMode,
+    )
+    if (!state.enabled) {
+      toast(`「${meta.name}」插件已禁用，已返回插件中心`, 'info')
+      navigate('plugins')
+    } else if (blocked) {
+      const reason = pluginPolicyViolation(
+        { origin: 'builtin', capabilityScope: meta.capabilityScope, nativeBindings: meta.nativeBindings },
+        config.pluginTrustMode,
+      )
+      toast(reason ?? '插件被策略拦截，已返回插件中心', 'warning')
       navigate('plugins')
     }
-  }, [route, config.pluginStates, navigate, toast])
+  }, [route, config.pluginStates, config.pluginTrustMode, navigate, toast])
 
   const value = useMemo<AppContextValue>(
     () => ({

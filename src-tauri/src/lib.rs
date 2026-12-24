@@ -50,6 +50,7 @@ pub fn run() {
             helper_client::helper_call,
             window_commands::window_set_zoom,
             window_commands::app_open_path,
+            tray::tray_refresh,
         ])
         .setup(|app| {
             logger::log_with_app(

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "useful.ncm-unlock",
+  "name": "音乐解锁",
+  "version": "1.0.0",
+  "description": "网易云音乐 .ncm 加密文件一键还原为 FLAC / MP3。",
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "sidebar": { "label": "音乐解锁", "icon": "music", "order": 20, "defaultPinned": true, "group": "media" },
+  "capabilityScope": "native",
+  "nativeBindings": ["sidecar:ncmdump"],
+  "permissions": ["fs.read", "fs.write", "process.exec"],
+  "hostApi": ["theme.tokens"],
+  "keywords": ["ncmdump", "ncm", "网易云", "音乐解锁", "音乐", "ncm-unlock"]
+}

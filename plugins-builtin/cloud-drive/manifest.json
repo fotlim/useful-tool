@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "useful.cloud-drive",
+  "name": "多网盘",
+  "version": "1.0.0",
+  "description": "阿里云盘、百度网盘、OneDrive 与本地目录的统一聚合挂载。",
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "sidebar": { "label": "多网盘", "icon": "cloud", "order": 10, "defaultPinned": true, "group": "files" },
+  "capabilityScope": "native",
+  "nativeBindings": ["sidecar:openlist"],
+  "permissions": ["fs.read", "fs.write", "network.local"],
+  "hostApi": ["theme.tokens"],
+  "keywords": ["openlist", "webdav", "网盘", "云盘", "挂载", "cloud"]
+}

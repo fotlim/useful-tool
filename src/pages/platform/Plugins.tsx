@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   ArrowUpRight,
@@ -19,8 +19,9 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context'
-import type { PluginState } from '../../lib/app-config'
+import { PLUGIN_GROUP_LABELS, type PluginSidebarGroup, type PluginState } from '../../lib/app-config'
 import { bridge } from '../../lib/bridge'
+import { PLUGIN_TRUST_MODE_COPY, pluginPolicyViolation, type PluginCapabilityScope, type PluginOrigin } from '../../lib/plugin-policy'
 import { PLUGIN_META, PLUGIN_ROUTE_KEYS, type RouteId } from '../../lib/routes'
 import {
   Badge,
@@ -33,6 +34,7 @@ import {
   Modal,
   PageHeader,
   SectionHeading,
+  Select,
   Switch,
   Tabs,
   TerminalWindow,
@@ -42,7 +44,7 @@ import {
 type PluginRoute = keyof typeof PLUGIN_META
 type PluginTab = 'installed' | 'dev'
 type PluginFilter = 'all' | 'enabled' | 'disabled' | 'pinned'
-type PluginSource = 'builtin' | 'local'
+type PluginGroupFilter = 'all' | PluginSidebarGroup
 
 interface PluginManifest {
   schemaVersion: number
@@ -52,7 +54,10 @@ interface PluginManifest {
   description: string
   entry: string
   icon?: string
-  sidebar?: { label: string; icon?: string; order?: number; defaultPinned?: boolean }
+  sidebar?: { label: string; icon?: string; order?: number; defaultPinned?: boolean; group?: string }
+  capabilityScope?: string
+  nativeBindings?: string[]
+  keywords?: string[]
   permissions: string[]
   hostApi?: string[]
   allowedHosts?: string[]
@@ -66,7 +71,12 @@ interface PluginRecord {
   version: string
   description: string
   icon: LucideIcon
-  source: PluginSource
+  origin: PluginOrigin
+  source: PluginOrigin
+  group: PluginSidebarGroup
+  capabilityScope: PluginCapabilityScope
+  nativeBindings: string[]
+  keywords: string[]
   permissions: string[]
   manifest: PluginManifest
   route?: PluginRoute
@@ -108,24 +118,6 @@ function permissionDescription(id: string): string {
 /* Builtin plugin data — mirrors plugins-builtin/<id>/manifest.json           */
 /* -------------------------------------------------------------------------- */
 
-const BUILTIN_PERMISSIONS: Record<PluginRoute, string[]> = {
-  'plugin-hash': ['fs.read', 'clipboard.write'],
-  'plugin-lan': ['network.local', 'fs.write'],
-  'plugin-qr': ['clipboard.read', 'fs.write'],
-}
-
-const BUILTIN_HOST_API: Record<PluginRoute, string[]> = {
-  'plugin-hash': ['theme.tokens'],
-  'plugin-lan': ['theme.tokens', 'tray.notify'],
-  'plugin-qr': ['theme.tokens'],
-}
-
-const BUILTIN_SIDEBAR_ICON: Record<PluginRoute, string> = {
-  'plugin-hash': 'fingerprint',
-  'plugin-lan': 'send',
-  'plugin-qr': 'qrcode',
-}
-
 function builtinManifest(key: PluginRoute): PluginManifest {
   const meta = PLUGIN_META[key]
   return {
@@ -138,12 +130,17 @@ function builtinManifest(key: PluginRoute): PluginManifest {
     icon: 'icon.svg',
     sidebar: {
       label: meta.sidebarLabel,
-      icon: BUILTIN_SIDEBAR_ICON[key],
+      icon: meta.sidebarIcon,
       order: meta.order,
       defaultPinned: meta.defaultPinned,
+      group: meta.group,
     },
-    permissions: BUILTIN_PERMISSIONS[key],
-    hostApi: BUILTIN_HOST_API[key],
+    capabilityScope: meta.capabilityScope,
+    ...(meta.capabilityScope === 'native' ? { nativeBindings: meta.nativeBindings ?? [] } : {}),
+    permissions: meta.permissions,
+    hostApi: meta.hostApi,
+    keywords: meta.keywords,
+    ...(meta.allowedHosts ? { allowedHosts: meta.allowedHosts } : {}),
   }
 }
 
@@ -151,28 +148,36 @@ const BUILTIN_PLUGINS: PluginRecord[] = PLUGIN_ROUTE_KEYS.map((key) => {
   const meta = PLUGIN_META[key]
   return {
     id: meta.id,
-    short: key.replace('plugin-', ''),
+    short: key.startsWith('plugin-') ? key.replace('plugin-', '') : key,
     name: meta.name,
     version: meta.version,
     description: meta.description,
     icon: meta.icon,
+    origin: 'builtin',
     source: 'builtin',
-    permissions: BUILTIN_PERMISSIONS[key],
+    group: meta.group,
+    capabilityScope: meta.capabilityScope,
+    nativeBindings: meta.nativeBindings ?? [],
+    keywords: meta.keywords,
+    permissions: meta.permissions,
     manifest: builtinManifest(key),
     route: key,
   }
 })
 
 const SAMPLE_INSTALL_PATH = 'D:\\UsefulTool\\plugins\\clipboard-plus\\manifest.json'
+const LOCAL_PLUGIN_STORAGE = 'ut-local-plugins-v1'
 
-function buildLocalPlugin(path: string): PluginRecord {
+function buildLocalPlugin(path: string, scope: PluginCapabilityScope = 'sandbox'): PluginRecord {
   const parts = path.split(/[\\/]+/).filter(Boolean)
   const folder = parts.length >= 2 ? parts[parts.length - 2] : 'local-plugin'
   const slug = folder.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'plugin'
   const id = `local.${slug}`
   const name = `本地插件 · ${folder}`
-  const description = '从本地 manifest.json 安装的扩展，用于演示本地扩展的启用、固定与卸载。'
+  const description = '从本地 manifest.json 安装的本地插件，用于演示本地插件的启用、固定与卸载。'
   const permissions = ['clipboard.read', 'clipboard.write']
+  const nativeBindings = scope === 'native' ? ['helper:network'] : []
+  const keywords = ['local', 'demo']
   const manifest: PluginManifest = {
     schemaVersion: 1,
     id,
@@ -181,9 +186,12 @@ function buildLocalPlugin(path: string): PluginRecord {
     description,
     entry: 'ui/index.html',
     icon: 'puzzle',
-    sidebar: { label: name, icon: 'puzzle', order: 100, defaultPinned: false },
+    sidebar: { label: name, icon: 'puzzle', order: 100, defaultPinned: false, group: 'extra' },
+    capabilityScope: scope,
+    ...(scope === 'native' ? { nativeBindings } : {}),
     permissions,
     hostApi: ['theme.tokens'],
+    keywords,
   }
   return {
     id,
@@ -192,7 +200,12 @@ function buildLocalPlugin(path: string): PluginRecord {
     version: '0.1.0',
     description,
     icon: Puzzle,
+    origin: 'local',
     source: 'local',
+    group: 'extra',
+    capabilityScope: scope,
+    nativeBindings,
+    keywords,
     permissions,
     manifest,
     path,
@@ -213,8 +226,17 @@ const FILTERS: Array<{ id: PluginFilter; label: string }> = [
   { id: 'pinned', label: '已固定侧栏' },
 ]
 
+const GROUP_FILTERS: Array<{ id: PluginGroupFilter; label: string }> = [
+  { id: 'all', label: '全部分组' },
+  { id: 'network', label: PLUGIN_GROUP_LABELS.network },
+  { id: 'media', label: PLUGIN_GROUP_LABELS.media },
+  { id: 'files', label: PLUGIN_GROUP_LABELS.files },
+  { id: 'system', label: PLUGIN_GROUP_LABELS.system },
+  { id: 'extra', label: PLUGIN_GROUP_LABELS.extra },
+]
+
 /* -------------------------------------------------------------------------- */
-/* Development & spec tab data — PLUGIN_SPEC.md v1.1                          */
+/* Development & spec tab data — PLUGIN_SPEC.md v1.2                          */
 /* -------------------------------------------------------------------------- */
 
 const MANIFEST_FIELDS: Array<{ field: string; type: string; required: string; note: string }> = [
@@ -225,15 +247,24 @@ const MANIFEST_FIELDS: Array<{ field: string; type: string; required: string; no
   { field: 'description', type: 'string', required: '必填', note: '一句话说明插件做什么。' },
   { field: 'entry', type: 'string', required: '必填', note: '入口 HTML 相对路径，如 ui/index.html，文件必须存在。' },
   { field: 'icon', type: 'string', required: '可选', note: '图标文件相对名，缺省用默认拼图图标。' },
-  { field: 'sidebar', type: 'object', required: '可选', note: '侧栏入口：{ label, icon, order, defaultPinned }。' },
+  { field: 'sidebar', type: 'object', required: '可选', note: '侧栏入口：{ label, icon, order, defaultPinned, group }。' },
   {
     field: 'sidebar.defaultPinned',
     type: 'boolean',
     required: '可选',
-    note: 'v1.1 新增：安装后是否默认固定到侧栏，缺省 false；只是初始值，用户可随时取消固定（AppConfig.pluginStates.<id>.pinned）。',
+    note: '安装后是否默认固定到侧栏，缺省 false；只是初始值，用户可随时取消固定（AppConfig.pluginStates.<id>.pinned）。',
+  },
+  {
+    field: 'sidebar.group',
+    type: 'string',
+    required: '可选',
+    note: 'v1.2 新增：挂载槽位 network / media / files / system / extra，缺省 extra；workspace / platform 是受保护分组，声明即拒绝。',
   },
   { field: 'permissions', type: 'string[]', required: '必填', note: '最小权限声明（见 §3 白名单）。' },
   { field: 'hostApi', type: 'string[]', required: '可选', note: '用到的宿主 IPC 能力（见 §4 白名单）。' },
+  { field: 'capabilityScope', type: 'string', required: '可选', note: 'v1.2 新增：能力层级，sandbox（默认）| native。' },
+  { field: 'nativeBindings', type: 'string[]', required: '条件必填', note: 'v1.2 新增：native 必填且非空；sandbox 禁止声明；条目必须在宿主 nativeBindings 白名单内。' },
+  { field: 'keywords', type: 'string[]', required: '可选', note: 'v1.2 新增：检索关键词（string[]），参与插件中心搜索 name + id + description + keywords。' },
   { field: 'allowedHosts', type: 'string[]', required: '条件必填', note: 'http.proxy 的域名 / 本地主机:端口白名单；仅可随 http.proxy 声明，不能为空。' },
   { field: 'executable', type: 'string', required: '可选', note: '本地可执行入口相对路径；只允许经 Host SDK 受控调用。' },
 ]
@@ -246,7 +277,7 @@ const HOST_SDK_ROWS: Array<{ api: string; signature: string; note: string }> = [
   { api: 'theme.tokens', signature: 'theme.tokens()', note: '读取宿主注入的 --c-* 变量，浅色 / 深色自动换肤' },
 ]
 
-const V11_PERMISSIONS: Array<{ id: string; label: string; description: string }> = [
+const V12_EXTRA_PERMISSIONS: Array<{ id: string; label: string; description: string }> = [
   {
     id: 'overlay.window',
     label: '桌面悬浮窗',
@@ -310,7 +341,7 @@ const SECURITY_REDLINES: Array<{ title: string; description: string }> = [
   },
   {
     title: '全量审计（all audit logged）',
-    description: '所有 v1.1 新权限的 IPC 调用写宿主审计日志（插件 id、权限、API、结果、耗时），失败同样记录。',
+    description: '所有新增权限的 IPC 调用写宿主审计日志（插件 id、权限、API、结果、耗时），失败同样记录。',
   },
   {
     title: '没有例外通道',
@@ -318,7 +349,7 @@ const SECURITY_REDLINES: Array<{ title: string; description: string }> = [
   },
 ]
 
-const V11_SAMPLE_MANIFEST: PluginManifest = {
+const V12_SAMPLE_MANIFEST: PluginManifest = {
   schemaVersion: 1,
   id: 'com.example.weather',
   name: '天气卡片',
@@ -326,26 +357,67 @@ const V11_SAMPLE_MANIFEST: PluginManifest = {
   description: '在桌面悬浮窗显示天气。',
   entry: 'ui/index.html',
   icon: 'icon.svg',
-  sidebar: { label: '天气卡片', icon: 'cloud-sun', order: 40, defaultPinned: false },
+  sidebar: { label: '天气卡片', icon: 'cloud-sun', order: 40, defaultPinned: false, group: 'extra' },
+  capabilityScope: 'sandbox',
+  keywords: ['天气', '悬浮窗', 'weather'],
   permissions: ['overlay.window', 'http.proxy'],
   hostApi: ['theme.tokens'],
   allowedHosts: ['api.open-meteo.com'],
 }
 
-const V11_SAMPLE_MANIFEST_JSON = JSON.stringify(V11_SAMPLE_MANIFEST, null, 2)
+const V12_SAMPLE_MANIFEST_JSON = JSON.stringify(V12_SAMPLE_MANIFEST, null, 2)
+
+const V12_POLICY_CARDS: Array<{ title: string; description: string; extra?: string }> = [
+  {
+    title: 'sidebar.group · 五槽位挂载',
+    description:
+      'sidebar.group 可选 network（网络中心）/ media（传输与媒体）/ files（文件与效率）/ system（系统维护）/ extra（拓展工具），缺省 extra；workspace 与 platform 是受保护分组，插件声明即拒绝。',
+    extra:
+      '侧栏排序：核心入口置顶 → enabled && pinned 的插件按 order 升序 → id 字典序。被策略拦截的插件不计入可用已启用。',
+  },
+  {
+    title: 'capabilityScope · nativeBindings',
+    description:
+      'capabilityScope 可选 sandbox（默认）| native。native 必须声明非空 nativeBindings 且命中宿主白名单；sandbox 禁止声明 nativeBindings。',
+    extra: '插件行上的「原生绑定」标签只在 capabilityScope === native 时显示。',
+  },
+  {
+    title: 'keywords · 检索关键词',
+    description:
+      'keywords 可选 string[]；参与插件中心搜索：name + id + description + keywords.join(\' \')，大小写不敏感。',
+    extra: '例如 drcom 命中校园网认证，死链命中书签管理，ncmdump 命中音乐解锁。',
+  },
+  {
+    title: 'PluginPolicy · 信任策略',
+    description:
+      'Rust 的 PluginPolicy trait 有两种策略实现：默认 PermissivePersonalPolicy（个人宽松）对所有通过格式 / 权限白名单校验的插件一视同仁，本地插件也可使用 native / nativeBindings；StrictSandboxPolicy（严格隔离）仅允许 builtin 使用 native / nativeBindings，local 申请即被拦截。',
+    extra: 'pluginTrustMode 取 permissive | strict，存于 AppConfig.pluginTrustMode，默认 permissive。',
+  },
+  {
+    title: 'origin · 物理来源',
+    description:
+      'origin 是宿主判定的物理来源：builtin | local，manifest 不可声明。strict 模式下插件行显示「预装 / 外部」来源徽标，permissive 模式不显示来源徽标。',
+    extra: '被严格隔离策略拦截的本地插件在行内显示「策略拦截」与拦截原因，且不计入可用已启用。',
+  },
+]
 
 /* -------------------------------------------------------------------------- */
 /* Detail drawer                                                               */
 /* -------------------------------------------------------------------------- */
 
 function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onClose: () => void }) {
-  const { toast } = useApp()
+  const { toast, config } = useApp()
   if (!plugin) return null
 
   const pretty = JSON.stringify(plugin.manifest, null, 2)
   const Icon = plugin.icon
   const sidebar = plugin.manifest.sidebar
   const allowedHosts = plugin.manifest.allowedHosts ?? []
+  const originLabel = plugin.origin === 'builtin' ? '预装' : '外部'
+  const blockedReason = pluginPolicyViolation(
+    { origin: plugin.origin, capabilityScope: plugin.capabilityScope, nativeBindings: plugin.nativeBindings },
+    config.pluginTrustMode,
+  )
 
   const copyManifest = () => {
     try {
@@ -361,7 +433,7 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
       open
       onClose={onClose}
       title={`${plugin.name} · manifest`}
-      subtitle={`${plugin.id} · v${plugin.version} · ${plugin.source === 'builtin' ? '官方内置' : '本地扩展'}`}
+      subtitle={`${plugin.id} · v${plugin.version} · ${originLabel}`}
       width={560}
       testId="plugin-manifest-drawer"
       footer={
@@ -377,7 +449,8 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
         <div className="min-w-0">
           <p className="text-[13.5px] leading-[1.6] text-body">{plugin.description}</p>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
-            <Badge tone={plugin.source === 'builtin' ? 'outline' : 'teal'}>{plugin.source === 'builtin' ? '官方内置' : '本地扩展'}</Badge>
+            <Badge tone={plugin.origin === 'builtin' ? 'outline' : 'teal'}>{originLabel}</Badge>
+            {plugin.capabilityScope === 'native' && <Badge tone="amber">原生绑定</Badge>}
             <Badge tone="outline">入口 {plugin.manifest.entry}</Badge>
           </div>
         </div>
@@ -387,7 +460,7 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
         {[
           ['插件 ID', plugin.id],
           ['版本', `v${plugin.version}`],
-          ['来源', plugin.source === 'builtin' ? '官方内置' : '本地扩展'],
+          ['来源', originLabel],
         ].map(([label, value]) => (
           <div key={label} className="rounded-md bg-surface-soft px-3 py-2">
             <div className="type-caption-upper text-muted-soft">{label}</div>
@@ -397,7 +470,7 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
       </div>
 
       {sidebar && (
-        <div className="mt-2 grid grid-cols-3 gap-2">
+        <div className="mt-2 grid grid-cols-4 gap-2">
           <div className="rounded-md bg-surface-soft px-3 py-2">
             <div className="type-caption-upper text-muted-soft">侧栏标签</div>
             <div className="mt-0.5 truncate text-[12px] text-ink">{sidebar.label}</div>
@@ -410,6 +483,40 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
             <div className="type-caption-upper text-muted-soft">默认固定</div>
             <div className="mt-0.5 font-mono text-[11.5px] text-ink">{String(sidebar.defaultPinned ?? false)}</div>
           </div>
+          <div className="rounded-md bg-surface-soft px-3 py-2">
+            <div className="type-caption-upper text-muted-soft">挂载分组</div>
+            <div className="mt-0.5 truncate text-[12px] text-ink">{PLUGIN_GROUP_LABELS[plugin.group]}</div>
+          </div>
+        </div>
+      )}
+
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        <div className="rounded-md bg-surface-soft px-3 py-2">
+          <div className="type-caption-upper text-muted-soft">能力层级</div>
+          <div className="mt-0.5 truncate text-[12px] text-ink">
+            {plugin.capabilityScope === 'native' ? '原生绑定 native' : '沙箱 sandbox'}
+          </div>
+        </div>
+        <div className="rounded-md bg-surface-soft px-3 py-2">
+          <div className="type-caption-upper text-muted-soft">nativeBindings</div>
+          <div className="mt-0.5 break-all font-mono text-[11.5px] text-ink">
+            {plugin.nativeBindings.length > 0 ? plugin.nativeBindings.join(' · ') : '—'}
+          </div>
+        </div>
+        <div className="rounded-md bg-surface-soft px-3 py-2">
+          <div className="type-caption-upper text-muted-soft">keywords</div>
+          <div className="mt-0.5 truncate text-[12px] text-ink">{plugin.keywords.join(' / ')}</div>
+        </div>
+      </div>
+
+      {blockedReason && (
+        <div
+          data-testid="plugin-drawer-policy-blocked"
+          className="mt-3 flex items-start gap-2 rounded-md border border-error/40 px-3 py-2.5 text-[12.5px] leading-[1.55] text-error"
+          style={{ backgroundColor: 'var(--c-error-soft)' }}
+        >
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+          <span>{blockedReason}</span>
         </div>
       )}
 
@@ -473,17 +580,18 @@ function DevSpecTab() {
         <div className="max-w-[760px]">
           <div className="inline-flex items-center gap-1.5 type-caption-upper text-muted">
             <ShieldCheck className="h-3.5 w-3.5" />
-            PLUGIN SPEC · v1.1
+            PLUGIN SPEC · v1.2
           </div>
-          <h2 className="type-title-lg mt-1 text-ink">插件规范 v1.1</h2>
+          <h2 className="type-title-lg mt-1 text-ink">插件规范 v1.2</h2>
           <p className="mt-1.5 text-[14px] leading-[1.6] text-body">
-            插件不是另一个应用：沿用宿主同一套 DESIGN.md Token、组件与交互，所有能力经 Host IPC SDK 代理。v1.1 新增六项权限、sidebar.defaultPinned 与 allowedHosts 配套规则。
+            插件不是另一个应用：沿用宿主同一套 DESIGN.md Token、组件与交互，所有能力经 Host IPC SDK 代理。v1.2 新增 sidebar.group 五槽位挂载、capabilityScope 能力层级、nativeBindings 白名单、keywords 检索与 PluginPolicy 信任策略。
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
-          <Badge tone="outline">Spec v1.1</Badge>
+          <Badge tone="outline">Spec v1.2</Badge>
           <Badge tone="outline">16 项权限</Badge>
           <Badge tone="outline">Host IPC SDK</Badge>
+          <Badge tone="outline">11 个预装插件</Badge>
         </div>
       </Card>
 
@@ -511,19 +619,35 @@ function DevSpecTab() {
       </section>
 
       <section>
-        <SectionHeading title="v1.1 manifest 示例" description="sidebar.defaultPinned 与 http.proxy 的 allowedHosts 配套写法。" />
-        <TerminalWindow title="manifest.json · v1.1">
-          <pre className="whitespace-pre-wrap font-mono text-[12px] leading-[1.7] text-on-dark">{V11_SAMPLE_MANIFEST_JSON}</pre>
+        <SectionHeading title="v1.2 manifest 示例" description="sidebar.group、capabilityScope、keywords 与 http.proxy 的 allowedHosts 配套写法。" />
+        <TerminalWindow title="manifest.json · v1.2">
+          <pre className="whitespace-pre-wrap font-mono text-[12px] leading-[1.7] text-on-dark">{V12_SAMPLE_MANIFEST_JSON}</pre>
         </TerminalWindow>
+      </section>
+
+      <section data-testid="plugin-dev-policy">
+        <SectionHeading
+          title="v1.2 关键字与信任策略"
+          description="sidebar.group 五槽位挂载、capabilityScope 能力层级、keywords 检索与 PluginPolicy 双策略模型。"
+        />
+        <div className="grid grid-cols-2 gap-3">
+          {V12_POLICY_CARDS.map((card) => (
+            <Card key={card.title} tone="soft" className="p-4">
+              <h3 className="type-title-sm text-ink">{card.title}</h3>
+              <p className="mt-1 text-[13px] leading-[1.6] text-body">{card.description}</p>
+              {card.extra && <p className="mt-1.5 text-[12.5px] leading-[1.6] text-muted">{card.extra}</p>}
+            </Card>
+          ))}
+        </div>
       </section>
 
       <section>
         <SectionHeading
-          title="v1.1 六项新权限"
+          title="v1.2 六项新增权限"
           description="全部 opt-in：安装时逐项向用户确认，仅插件启用期间生效；停用 / 卸载立即回收。"
         />
         <div className="grid grid-cols-2 gap-3">
-          {V11_PERMISSIONS.map((p) => (
+          {V12_EXTRA_PERMISSIONS.map((p) => (
             <Card key={p.id} tone="soft" className="p-4">
               <div className="flex items-start gap-2.5">
                 <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
@@ -541,7 +665,7 @@ function DevSpecTab() {
       </section>
 
       <section>
-        <SectionHeading title="allowedHosts 与 http.proxy" description="v1.1 的 fail-closed 配套校验：只允许 http.proxy 声明。" />
+        <SectionHeading title="allowedHosts 与 http.proxy" description="fail-closed 配套校验：只允许 http.proxy 声明。" />
         <Card tone="strong" className="p-4">
           <div className="flex items-start gap-3">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" strokeWidth={1.8} />
@@ -593,12 +717,12 @@ function DevSpecTab() {
           ))}
         </Card>
         <p className="mt-2 text-[12.5px] leading-[1.6] text-muted">
-          v1.1 六项新权限的 Host API 命名空间同样挂在 window.usefulTool 下：overlay.* / shortcut.* / monitor.* / clipboard.guard.* / vault.* / http.request。调用前宿主必须先验证对应 permission 且插件处于 enabled 状态。
+          六项新增权限的 Host API 命名空间同样挂在 window.usefulTool 下：overlay.* / shortcut.* / monitor.* / clipboard.guard.* / vault.* / http.request。调用前宿主必须先验证对应 permission 且插件处于 enabled 状态。
         </p>
       </section>
 
       <section>
-        <SectionHeading title="安全红线" description="v1.1 §4.2 · 每条调用都校验，没有例外通道。" />
+        <SectionHeading title="安全红线" description="v1.2 §4.2 · 每条调用都校验，没有例外通道。" />
         <div className="grid grid-cols-2 gap-2.5">
           {SECURITY_REDLINES.map((r, i) => (
             <Card key={r.title} tone="canvas" className="flex gap-2.5 p-3.5">
@@ -627,6 +751,8 @@ function PluginRow({
   onDetail,
   onOpen,
   onUninstall,
+  blockedReason,
+  strict,
 }: {
   plugin: PluginRecord
   state: PluginState
@@ -635,25 +761,32 @@ function PluginRow({
   onDetail: () => void
   onOpen: () => void
   onUninstall?: () => void
+  blockedReason: string | null
+  strict: boolean
 }) {
   const Icon = plugin.icon
   const enabled = state.enabled
   const pinned = state.pinned
+  const blocked = blockedReason !== null
+  const usable = enabled && !blocked
+  const groupLabel = PLUGIN_GROUP_LABELS[plugin.group]
 
   return (
     <Card
       data-testid={`plugin-row-${plugin.short}`}
       data-plugin-id={plugin.id}
       data-pinned={pinned}
-      className={cn('flex items-center gap-4 px-4 py-3.5 transition-colors', !enabled && 'bg-surface-soft')}
+      data-blocked={blocked ? 'true' : 'false'}
+      className={cn('flex items-center gap-4 px-4 py-3.5 transition-colors', !enabled && 'bg-surface-soft', blocked && 'border-error/50')}
+      style={blocked ? { backgroundColor: 'var(--c-error-soft)' } : undefined}
     >
       <div className="relative shrink-0">
-        <IconTile tone={enabled ? 'strong' : 'card'} className="h-11 w-11 rounded-lg">
+        <IconTile tone={usable ? 'strong' : 'card'} className="h-11 w-11 rounded-lg">
           <Icon className="h-5 w-5" strokeWidth={1.7} />
         </IconTile>
         <span
           className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-canvas"
-          style={{ backgroundColor: enabled ? 'var(--c-success)' : 'var(--c-muted-soft)' }}
+          style={{ backgroundColor: usable ? 'var(--c-success)' : 'var(--c-muted-soft)' }}
           aria-hidden
         />
       </div>
@@ -664,9 +797,28 @@ function PluginRow({
           <span className="rounded-[4px] border border-hairline px-1.5 py-0.5 font-mono text-[11.5px] leading-none text-muted">
             v{plugin.version}
           </span>
-          <Badge tone={plugin.source === 'builtin' ? 'outline' : 'teal'} className="px-2 py-[2px] text-[12px]">
-            {plugin.source === 'builtin' ? '官方内置' : '本地扩展'}
-          </Badge>
+          {strict && (
+            <span data-testid={`plugin-origin-${plugin.short}`}>
+              <Badge tone={plugin.origin === 'builtin' ? 'outline' : 'amber'} className="px-2 py-[2px] text-[12px]">
+                {plugin.origin === 'builtin' ? '预装' : '外部'}
+              </Badge>
+            </span>
+          )}
+          <span
+            data-testid={`plugin-mount-${plugin.short}`}
+            title={`挂载位置：${groupLabel}`}
+            aria-label={`挂载位置：${groupLabel}`}
+            className="inline-flex items-center rounded-pill border border-hairline bg-surface-soft px-2 py-[2px] text-[12px] leading-[1.4] text-muted"
+          >
+            → {groupLabel}
+          </span>
+          {plugin.capabilityScope === 'native' && (
+            <span data-testid={`plugin-capability-${plugin.short}`} title={`nativeBindings：${plugin.nativeBindings.join(', ')}`}>
+              <Badge tone="amber" className="px-2 py-[2px] text-[12px]">
+                原生绑定
+              </Badge>
+            </span>
+          )}
           {pinned && (
             <span className="inline-flex items-center gap-1 text-[12px] text-muted">
               <Pin className="h-3 w-3" />
@@ -674,6 +826,13 @@ function PluginRow({
             </span>
           )}
           {!enabled && <Badge tone="neutral" className="px-2 py-[2px] text-[12px]">已禁用</Badge>}
+          {blocked && (
+            <span data-testid={`plugin-policy-badge-${plugin.short}`}>
+              <Badge tone="error" className="px-2 py-[2px] text-[12px]">
+                策略拦截
+              </Badge>
+            </span>
+          )}
         </div>
 
         <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-[12px] text-muted-soft">
@@ -682,6 +841,18 @@ function PluginRow({
         </div>
 
         <p className="mt-1 text-[13.5px] leading-[1.55] text-body">{plugin.description}</p>
+
+        {blockedReason && (
+          <div
+            role="alert"
+            data-testid={`plugin-policy-blocked-${plugin.short}`}
+            className="mt-2 flex items-start gap-2 rounded-md border border-error/40 px-3 py-2 text-[12.5px] leading-[1.55] text-error"
+            style={{ backgroundColor: 'var(--c-error-soft)' }}
+          >
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+            <span>{blockedReason}</span>
+          </div>
+        )}
 
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           <span className="type-caption-upper mr-0.5 text-muted-soft">权限</span>
@@ -734,7 +905,7 @@ function PluginRow({
           Manifest 详情
         </Button>
 
-        {enabled && (
+        {usable && (
           <Button
             variant="secondary"
             size="icon"
@@ -748,13 +919,13 @@ function PluginRow({
           </Button>
         )}
 
-        {plugin.source === 'local' && onUninstall && (
+        {plugin.origin === 'local' && onUninstall && (
           <Button
             variant="ghost"
             size="sm"
             data-testid={`plugin-uninstall-${plugin.short}`}
             aria-label={`卸载${plugin.name}`}
-            title="卸载本地扩展"
+            title="卸载本地插件"
             onClick={onUninstall}
             className="h-8 px-2 text-muted hover:text-error"
           >
@@ -777,41 +948,76 @@ export function Plugins() {
   const [tab, setTab] = useState<PluginTab>('installed')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<PluginFilter>('all')
-  const [localPlugins, setLocalPlugins] = useState<PluginRecord[]>([])
+  const [groupFilter, setGroupFilter] = useState<PluginGroupFilter>('all')
+  const [localPlugins, setLocalPlugins] = useState<PluginRecord[]>(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem(LOCAL_PLUGIN_STORAGE) ?? '[]') as Array<{
+        path?: string
+        scope?: PluginCapabilityScope
+      }>
+      return stored
+        .filter((entry) => typeof entry.path === 'string' && entry.path.length > 0)
+        .map((entry) => buildLocalPlugin(entry.path as string, entry.scope === 'native' ? 'native' : 'sandbox'))
+    } catch {
+      return []
+    }
+  })
   const [detailId, setDetailId] = useState<string | null>(null)
 
   const [installOpen, setInstallOpen] = useState(false)
   const [installPath, setInstallPath] = useState('')
   const [installError, setInstallError] = useState('')
+  const [localScope, setLocalScope] = useState<PluginCapabilityScope>('sandbox')
 
   const [scanning, setScanning] = useState(false)
   const [lastScan, setLastScan] = useState('')
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        LOCAL_PLUGIN_STORAGE,
+        JSON.stringify(localPlugins.map((plugin) => ({ path: plugin.path ?? '', scope: plugin.capabilityScope }))),
+      )
+    } catch {
+      /* localStorage unavailable */
+    }
+  }, [localPlugins])
 
   const allPlugins: PluginRecord[] = [...BUILTIN_PLUGINS, ...localPlugins]
 
   const stateOf = (plugin: PluginRecord): PluginState =>
     config.pluginStates[plugin.id] ??
-    (plugin.source === 'builtin' ? { enabled: true, pinned: true } : { enabled: true, pinned: false })
+    (plugin.origin === 'builtin' ? { enabled: true, pinned: true } : { enabled: true, pinned: false })
 
-  const enabledCount = allPlugins.filter((p) => stateOf(p).enabled).length
+  const blockedReasonOf = (plugin: PluginRecord): string | null =>
+    pluginPolicyViolation(
+      { origin: plugin.origin, capabilityScope: plugin.capabilityScope, nativeBindings: plugin.nativeBindings },
+      config.pluginTrustMode,
+    )
+
+  const enabledCount = allPlugins.filter((p) => stateOf(p).enabled && blockedReasonOf(p) === null).length
+  const blockedCount = allPlugins.filter((p) => blockedReasonOf(p) !== null).length
   const pinnedCount = allPlugins.filter((p) => stateOf(p).pinned).length
   const normalizedQuery = query.trim().toLowerCase()
 
   const filteredPlugins = allPlugins.filter((plugin) => {
     const state = stateOf(plugin)
-    if (filter === 'enabled' && !state.enabled) return false
+    const usable = state.enabled && blockedReasonOf(plugin) === null
+    if (filter === 'enabled' && !usable) return false
     if (filter === 'disabled' && state.enabled) return false
     if (filter === 'pinned' && !state.pinned) return false
+    if (groupFilter !== 'all' && plugin.group !== groupFilter) return false
     if (!normalizedQuery) return true
-    return `${plugin.name} ${plugin.id} ${plugin.description}`.toLowerCase().includes(normalizedQuery)
+    return `${plugin.name} ${plugin.id} ${plugin.description} ${plugin.keywords.join(' ')}`.toLowerCase().includes(normalizedQuery)
   })
 
-  const hasActiveFilter = normalizedQuery.length > 0 || filter !== 'all'
+  const hasActiveFilter = normalizedQuery.length > 0 || filter !== 'all' || groupFilter !== 'all'
   const detailPlugin = detailId ? (allPlugins.find((p) => p.id === detailId) ?? null) : null
 
   const clearFilters = () => {
     setQuery('')
     setFilter('all')
+    setGroupFilter('all')
   }
 
   const toggleEnabled = (plugin: PluginRecord, value: boolean) => {
@@ -826,14 +1032,14 @@ export function Plugins() {
   }
 
   const openPlugin = (plugin: PluginRecord) => {
-    if (plugin.source === 'builtin' && plugin.route) {
+    if (plugin.origin === 'builtin' && plugin.route) {
       navigate(plugin.route as RouteId)
       return
     }
     if (plugin.path) {
       void bridge.app
         .openPath(plugin.path)
-        .then(() => toast(`已打开本地扩展「${plugin.name}」的 manifest`, 'success'))
+        .then(() => toast(`已打开本地插件「${plugin.name}」的 manifest`, 'success'))
         .catch(() => toast(`无法打开「${plugin.name}」`, 'error'))
     } else {
       toast(`已打开「${plugin.name}」`, 'success')
@@ -866,7 +1072,7 @@ export function Plugins() {
       .then((views) => {
         const stamp = new Date().toLocaleTimeString('zh-CN', { hour12: false })
         setLastScan(stamp)
-        toast(`重新扫描完成：发现 ${views.length} 个官方内置插件、${localPlugins.length} 个本地扩展`, 'success')
+        toast(`重新扫描完成：发现 ${views.length} 个预装插件、${localPlugins.length} 个本地插件`, 'success')
       })
       .catch(() => toast('重新扫描失败，请检查插件目录', 'error'))
       .finally(() => setScanning(false))
@@ -875,6 +1081,7 @@ export function Plugins() {
   const closeInstall = () => {
     setInstallOpen(false)
     setInstallError('')
+    setLocalScope('sandbox')
   }
 
   const confirmInstall = () => {
@@ -890,10 +1097,10 @@ export function Plugins() {
       toast('这个本地插件已经安装过了', 'info')
       return
     }
-    const candidate = buildLocalPlugin(path)
+    const candidate = buildLocalPlugin(path, localScope)
     if (localPlugins.some((p) => p.id === candidate.id)) {
-      setInstallError('已经存在同 ID 的本地扩展')
-      toast('已经存在同 ID 的本地扩展', 'info')
+      setInstallError('已经存在同 ID 的本地插件')
+      toast('已经存在同 ID 的本地插件', 'info')
       return
     }
     setLocalPlugins((prev) => [...prev, candidate])
@@ -904,7 +1111,9 @@ export function Plugins() {
     setTab('installed')
     setQuery('')
     setFilter('all')
-    toast(`已安装本地扩展「${candidate.name}」`, 'success')
+    setGroupFilter('all')
+    setLocalScope('sandbox')
+    toast(`已安装本地插件「${candidate.name}」`, 'success')
   }
 
   return (
@@ -912,7 +1121,7 @@ export function Plugins() {
       <PageHeader
         eyebrow="底座与设置 · 插件中心"
         title="插件中心"
-        description="管理已安装的官方内置插件与本地扩展：启用、固定侧栏、查看 manifest 与开发规范。"
+        description="管理 11 个随包预装插件与本地插件：启用、固定侧栏、查看 manifest 与开发规范。"
         actions={
           <Button variant="primary" data-testid="install-plugin-button" onClick={() => setInstallOpen(true)}>
             <PackagePlus className="h-4 w-4" />
@@ -930,9 +1139,26 @@ export function Plugins() {
           value={tab}
           onChange={(id) => setTab(id as PluginTab)}
         />
-        <span className="type-caption font-normal text-muted">
-          {tab === 'installed' ? `共 ${allPlugins.length} 个插件 · 已启用 ${enabledCount} · 已固定侧栏 ${pinnedCount}` : 'v1.1 规范 · 权限白名单 · Host IPC SDK'}
-        </span>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <span className="type-caption font-normal text-muted">
+            {tab === 'installed'
+              ? `共 ${allPlugins.length} 个插件 · 已启用 ${enabledCount} · 已固定侧栏 ${pinnedCount}${blockedCount > 0 ? ` · 策略拦截 ${blockedCount}` : ''}`
+              : 'v1.2 规范 · 权限白名单 · Host IPC SDK'}
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="plugin-trust-status"
+            title={`${PLUGIN_TRUST_MODE_COPY[config.pluginTrustMode].description} 点击前往全局设置切换。`}
+            onClick={() => {
+              toast('已前往全局设置查看插件信任策略', 'info')
+              navigate('settings')
+            }}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            {`信任策略：${PLUGIN_TRUST_MODE_COPY[config.pluginTrustMode].label}`}
+          </Button>
+        </div>
       </div>
 
       {tab === 'installed' ? (
@@ -944,7 +1170,7 @@ export function Plugins() {
                 <Input
                   data-testid="plugin-search"
                   aria-label="搜索插件"
-                  placeholder="搜索插件名称、ID 或描述…"
+                  placeholder="搜索插件名称、ID、描述或关键词…"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   className="bg-canvas pl-9 pr-8"
@@ -998,11 +1224,37 @@ export function Plugins() {
               </Button>
             </div>
 
+            <div className="mt-2.5 flex flex-wrap items-center gap-2" data-testid="plugin-group-filter-row">
+              <span className="type-caption-upper text-muted-soft">挂载分组</span>
+              <div role="group" aria-label="挂载分组筛选" className="flex flex-wrap items-center gap-1">
+                {GROUP_FILTERS.map((g) => {
+                  const active = groupFilter === g.id
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      data-testid={`plugin-group-${g.id}`}
+                      aria-pressed={active}
+                      onClick={() => setGroupFilter(g.id)}
+                      className={cn(
+                        'inline-flex h-7 items-center rounded-pill border px-3 text-[12.5px] font-medium transition-colors',
+                        active
+                          ? 'border-ink bg-surface-cream-strong text-ink'
+                          : 'border-transparent text-muted hover:bg-surface-soft hover:text-ink',
+                      )}
+                    >
+                      {g.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-soft">
               <span>
                 共 {allPlugins.length} 个插件 · 当前显示 {filteredPlugins.length} 个
               </span>
-              <span>{lastScan ? `上次扫描 ${lastScan} · 官方内置 ${BUILTIN_PLUGINS.length} 个` : '扫描来源：plugins-builtin · 本地扩展'}</span>
+              <span>{lastScan ? `上次扫描 ${lastScan} · 预装 ${BUILTIN_PLUGINS.length} 个` : '扫描来源：plugins-builtin · 本地插件'}</span>
             </div>
           </div>
 
@@ -1017,7 +1269,9 @@ export function Plugins() {
                   onPin={() => togglePinned(plugin)}
                   onDetail={() => setDetailId(plugin.id)}
                   onOpen={() => openPlugin(plugin)}
-                  onUninstall={plugin.source === 'local' ? () => uninstallLocal(plugin) : undefined}
+                  onUninstall={plugin.origin === 'local' ? () => uninstallLocal(plugin) : undefined}
+                  blockedReason={blockedReasonOf(plugin)}
+                  strict={config.pluginTrustMode === 'strict'}
                 />
               ))}
             </div>
@@ -1039,8 +1293,8 @@ export function Plugins() {
       )}
 
       <footer className="mt-9 flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft pt-3 text-[12px] text-muted-soft">
-        <span>Plugin API v1.1 · 宿主 0.1.0 · 官方内置插件 3 个 · Phase 1.5</span>
-        <span>{localPlugins.length > 0 ? `本地扩展 ${localPlugins.length} 个` : '扩展目录：plugins-builtin / 本地插件目录'}</span>
+        <span>Plugin API v1.2 · 宿主 0.1.0 · 预装插件 11 个 · Phase 1.6</span>
+        <span>{localPlugins.length > 0 ? `本地插件 ${localPlugins.length} 个` : '插件目录：plugins-builtin / 本地插件目录'}</span>
       </footer>
 
       <ManifestDrawer plugin={detailPlugin} onClose={() => setDetailId(null)} />
@@ -1049,7 +1303,7 @@ export function Plugins() {
         open={installOpen}
         onClose={closeInstall}
         title="安装本地插件"
-        description="从本地 manifest.json 安装外部本地扩展；宿主校验通过后会加入已安装列表。"
+        description="从本地 manifest.json 安装本地插件；宿主校验通过后会加入已安装列表。"
         width={600}
         footer={
           <>
@@ -1096,12 +1350,37 @@ export function Plugins() {
           <span className="text-[12px] text-muted-soft">本地路径 · 不会上传</span>
         </div>
 
+        <Field label="本地插件能力层级（演示）" htmlFor="plugin-install-scope" className="mt-4">
+          <Select
+            id="plugin-install-scope"
+            data-testid="plugin-install-scope"
+            value={localScope}
+            onChange={(e) => setLocalScope(e.target.value as PluginCapabilityScope)}
+          >
+            <option value="sandbox">沙箱 sandbox</option>
+            <option value="native">原生绑定 native</option>
+          </Select>
+        </Field>
+        {localScope === 'native' && (
+          <p data-testid="plugin-install-scope-hint" className="mt-1.5 text-[12.5px] leading-[1.6] text-muted">
+            该本地插件的 nativeBindings 将为 {JSON.stringify(['helper:network'])}，capabilityScope 为 native。
+            {config.pluginTrustMode === 'strict' ? ' 当前为严格隔离模式：确认安装后会被严格隔离策略拦截。' : ''}
+          </p>
+        )}
+        {localScope === 'native' && config.pluginTrustMode === 'strict' && (
+          <p data-testid="plugin-install-policy-hint" className="mt-1.5 text-[12.5px] leading-[1.6] text-error">
+            严格隔离策略拦截：外部插件申请了原生能力（native · helper:network）
+          </p>
+        )}
+
         <Card tone="soft" className="mt-4 p-4">
           <div className="type-caption-upper text-muted">安装前宿主会检查</div>
           <ul className="mt-2 space-y-1.5 text-[13px] text-body">
             {[
               'manifest.json 必需字段齐全（id / name / version / entry / permissions）',
-              'permissions 与 hostApi 都在 v1.1 白名单内',
+              'permissions 与 hostApi 都在 v1.2 白名单内',
+              'sidebar.group 只能是 network / media / files / system / extra，workspace / platform 拒绝',
+              'capabilityScope 默认 sandbox；native 必须声明非空 nativeBindings',
               'http.proxy 必须同时声明非空 allowedHosts',
               'entry 入口文件存在于同一插件目录',
             ].map((line) => (
@@ -1116,7 +1395,7 @@ export function Plugins() {
         <div className="mt-4 flex items-start gap-2 rounded-md border border-hairline-soft px-3 py-2.5 text-[12.5px] leading-[1.6] text-muted">
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
           <span>
-            本地插件是外部本地扩展，不是官方内置插件，也不受官方签名保护。安装前请确认 manifest.json 来自可信来源，并逐项核对 permissions 与 allowedHosts。
+            本地插件是外部来源的插件，不是随包预装插件，也不受预装签名保护。安装前请确认 manifest.json 来自可信来源，并逐项核对 permissions 与 allowedHosts。
           </span>
         </div>
       </Modal>

@@ -19,7 +19,7 @@ async function test(name, fn) {
     console.log(`  ✓ ${name}`)
   } catch (err) {
     failed += 1
-    console.error(`  ✗ ${name}\n    ${String(err).split('\n')[0]}`)
+    console.error(`  ✗ ${name}\n    ${process.env.SMOKE_DEBUG ? String(err.stack || err) : String(err).split('\n')[0]}`)
   }
 }
 
@@ -409,24 +409,39 @@ await test('新版插件中心：双 Tab · 唯一珊瑚橙主按钮 · 无营�
   const text = await bodyText()
   assert.ok(!text.includes('扩展，不割裂'))
   assert.ok(!text.includes('三步接入'))
-  assert.equal(await page.locator('[data-testid^="plugin-row-"]').count(), 3)
+  assert.equal(await page.locator('[data-testid^="plugin-row-"]').count(), 11)
   assert.equal(await page.locator('[data-testid="plugin-open-hash"]').count(), 1)
   assert.equal(await page.locator('[data-testid="plugin-uninstall-hash"]').count(), 0)
+  assert.equal(await page.locator('[data-testid="plugin-row-campus-auth"]').count(), 1)
+  assert.equal(await page.locator('[data-testid="plugin-mount-campus-auth"]').innerText(), '→ 网络中心')
+  assert.equal(await page.locator('[data-testid^="plugin-capability-"]').count(), 7)
 })
 
-await test('插件中心搜索/筛选：关键词 3→1，已固定/已禁用筛选真实生效', async () => {
+await test('插件中心搜索/筛选：关键词命中 11→1，已固定/已禁用与分组组合筛选真实生效', async () => {
   await go('plugins')
   await page.locator('[data-testid="plugin-search"]').fill('二维码')
   await page.waitForTimeout(120)
   assert.equal(await page.locator('[data-testid^="plugin-row-"]').count(), 1)
   assert.equal(await page.locator('[data-testid="plugin-row-qr"]').count(), 1)
+  for (const [keyword, short] of [['drcom', 'campus-auth'], ['死链', 'bookmarks'], ['ncmdump', 'ncm'], ['qrcode', 'qr']]) {
+    await page.locator('[data-testid="plugin-search"]').fill(keyword)
+    await page.waitForTimeout(100)
+    assert.equal(await page.locator('[data-testid^="plugin-row-"]').count(), 1, keyword)
+    assert.equal(await page.locator(`[data-testid="plugin-row-${short}"]`).count(), 1, keyword)
+  }
   await page.locator('[data-testid="plugin-search"]').fill('不存在的插件-xyz')
   await page.waitForTimeout(120)
   assert.equal(await page.locator('[data-testid="plugin-search-empty"]').count(), 1)
   await page.locator('[data-testid="plugin-search"]').fill('')
   await page.waitForTimeout(80)
+  for (const [groupId, count] of [['all', 11], ['network', 2], ['media', 2], ['files', 3], ['system', 1], ['extra', 3]]) {
+    await page.locator(`[data-testid="plugin-group-${groupId}"]`).click()
+    await page.waitForTimeout(70)
+    assert.equal(await page.locator('[data-testid^="plugin-row-"]').count(), count, `group ${groupId}`)
+  }
+  await page.locator('[data-testid="plugin-group-all"]').click()
   await page.locator('[data-testid="plugin-filter-pinned"]').click()
-  assert.equal(await page.locator('[data-testid^="plugin-row-"]').count(), 3)
+  assert.equal(await page.locator('[data-testid^="plugin-row-"]').count(), 11)
   await page.locator('[data-testid="plugin-filter-disabled"]').click()
   assert.equal(await page.locator('[data-testid="plugin-search-empty"]').count(), 1)
   await page.locator('[data-testid="plugin-filter-all"]').click()
@@ -434,10 +449,10 @@ await test('插件中心搜索/筛选：关键词 3→1，已固定/已禁用筛
 
 await test('插件图钉实时联动：取消固定移除侧栏但 Ctrl K 可直达；禁用自动回插件中心；折叠持久化', async () => {
   await go('plugins')
-  assert.equal(await page.locator('[data-plugin-nav]').count(), 3)
+  assert.equal(await page.locator('[data-plugin-nav]').count(), 11)
   await page.locator('[data-testid="plugin-pin-hash"]').click()
   await page.waitForTimeout(120)
-  assert.equal(await page.locator('[data-plugin-nav]').count(), 2)
+  assert.equal(await page.locator('[data-plugin-nav]').count(), 10)
   assert.equal(await page.locator('[data-plugin-nav="plugin-hash"]').count(), 0)
   await page.keyboard.press('Control+K')
   await page.locator('[data-testid="command-input"]').fill('文件哈希校验')
@@ -446,7 +461,7 @@ await test('插件图钉实时联动：取消固定移除侧栏但 Ctrl K 可直
   await page.keyboard.press('Escape')
   await page.locator('[data-testid="plugin-pin-hash"]').click()
   await page.waitForTimeout(120)
-  assert.equal(await page.locator('[data-plugin-nav]').count(), 3)
+  assert.equal(await page.locator('[data-plugin-nav]').count(), 11)
 
   await page.locator('[data-testid="plugin-toggle-lan"]').click()
   await page.waitForTimeout(120)
@@ -459,18 +474,18 @@ await test('插件图钉实时联动：取消固定移除侧栏但 Ctrl K 可直
   assert.equal((await page.locator('h1').first().innerText()).trim(), '插件中心')
   await page.locator('[data-testid="plugin-toggle-lan"]').click()
   await page.waitForTimeout(120)
-  assert.equal(await page.locator('[data-plugin-nav]').count(), 3)
+  assert.equal(await page.locator('[data-plugin-nav]').count(), 11)
 
-  await page.locator('[data-testid="extensions-group-toggle"]').click()
+  await page.locator('[data-testid="nav-group-toggle-extra"]').click()
   await page.waitForTimeout(120)
-  assert.equal(await page.locator('[data-testid="extensions-group-toggle"]').getAttribute('aria-expanded'), 'false')
+  assert.equal(await page.locator('[data-testid="nav-group-toggle-extra"]').getAttribute('aria-expanded'), 'false')
   assert.equal(await page.locator('[data-plugin-nav="plugin-hash"]').count(), 0)
   await page.reload({ waitUntil: 'networkidle' })
   await page.waitForTimeout(350)
-  assert.equal(await page.locator('[data-testid="extensions-group-toggle"]').getAttribute('aria-expanded'), 'false')
-  await page.locator('[data-testid="extensions-group-toggle"]').click()
+  assert.equal(await page.locator('[data-testid="nav-group-toggle-extra"]').getAttribute('aria-expanded'), 'false')
+  await page.locator('[data-testid="nav-group-toggle-extra"]').click()
   await page.waitForTimeout(120)
-  assert.equal(await page.locator('[data-plugin-nav]').count(), 3)
+  assert.equal(await page.locator('[data-plugin-nav]').count(), 11)
 })
 
 await test('插件 Manifest 详情含 defaultPinned；开发与规范 Tab 含六项 v1.1 权限与 allowedHosts', async () => {
@@ -485,7 +500,7 @@ await test('插件 Manifest 详情含 defaultPinned；开发与规范 Tab 含六
   await page.waitForTimeout(150)
   assert.equal(await page.locator('[data-testid="plugin-dev-panel"]').count(), 1)
   const devText = await bodyText()
-  for (const p of ['overlay.window', 'input.global_shortcut', 'input.monitor', 'clipboard.guard', 'vault.fs', 'http.proxy', 'allowedHosts', 'Host IPC SDK']) {
+  for (const p of ['overlay.window', 'input.global_shortcut', 'input.monitor', 'clipboard.guard', 'vault.fs', 'http.proxy', 'allowedHosts', 'Host IPC SDK', 'v1.2', 'sidebar.group', 'capabilityScope', 'nativeBindings', 'keywords', 'PluginPolicy', 'PermissivePersonalPolicy', 'StrictSandboxPolicy', 'pluginTrustMode', 'origin']) {
     assert.ok(devText.includes(p), `dev tab missing ${p}`)
   }
   await page.getByRole('tab', { name: '已安装' }).click()
@@ -619,7 +634,201 @@ await test('内存清理五区域：默认全选，取消后持久化，恢复�
   assert.ok((await bodyText()).includes('已释放 2.4 GB'))
 })
 
-console.log('\n[10] 控制台错误汇总')
+console.log('\n[10] Phase 1.6 模块边界与插件信任策略专项')
+
+await test('侧栏模块边界：5 核常驻置顶 + 11 预装插件归入五业务槽，无独立扩展插件组', async () => {
+  await go('dashboard')
+  const groups = await page.evaluate(() =>
+    [...document.querySelectorAll('[data-nav-group]')].map((group) => [
+      group.getAttribute('data-nav-group'),
+      [...group.querySelectorAll('[data-nav]')].map((item) => item.getAttribute('data-nav')),
+    ]),
+  )
+  assert.deepEqual(groups, [
+    ['workspace', ['dashboard']],
+    ['network', ['proxy', 'campus-auth', 'network-tools']],
+    ['media', ['downloader', 'video', 'ncm']],
+    ['files', ['clipboard', 'cloud', 'converter', 'bookmarks']],
+    ['system', ['memory', 'startup']],
+    ['extra', ['plugin-hash', 'plugin-lan', 'plugin-qr']],
+    ['platform', ['plugins', 'components', 'logs', 'settings']],
+  ])
+  assert.equal(await page.locator('[data-core-nav]').count(), 9)
+  assert.equal(await page.locator('[data-plugin-nav]').count(), 11)
+  assert.equal(await page.locator('[data-testid="extensions-group"]').count(), 0)
+  assert.ok(!(await bodyText()).includes('扩展插件'))
+  await go('plugins')
+  assert.equal(await page.locator('[data-testid^="plugin-mount-"]').count(), 11)
+  assert.equal(await page.locator('[data-testid="plugin-mount-campus-auth"]').innerText(), '→ 网络中心')
+  assert.equal(await page.locator('[data-testid="plugin-mount-cloud"]').innerText(), '→ 文件与效率')
+  assert.equal(await page.locator('[data-testid^="plugin-capability-"]').count(), 7)
+  assert.equal(await page.locator('[data-testid="plugin-capability-bookmarks"]').count(), 0)
+})
+
+await test('五个业务分组标题均可折叠并持久化，重新加载后保持折叠', async () => {
+  await go('dashboard')
+  for (const id of ['network', 'media', 'files', 'system', 'extra']) {
+    const toggle = page.locator(`[data-testid="nav-group-toggle-${id}"]`)
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+    await toggle.click()
+    await page.waitForTimeout(80)
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(await page.locator(`[data-nav-group="${id}"] [data-nav]`).count(), 0, id)
+  }
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(300)
+  for (const id of ['network', 'media', 'files', 'system', 'extra']) {
+    assert.equal(await page.locator(`[data-testid="nav-group-toggle-${id}"]`).getAttribute('aria-expanded'), 'false')
+  }
+  for (const id of ['network', 'media', 'files', 'system', 'extra']) {
+    await page.locator(`[data-testid="nav-group-toggle-${id}"]`).click()
+    await page.waitForTimeout(50)
+  }
+  assert.equal(await page.locator('[data-plugin-nav]').count(), 11)
+})
+
+await test('keywords → Ctrl K 按 drcom 检索并直达；取消固定仍可搜索结果进入插件页', async () => {
+  await go('plugins')
+  await page.locator('[data-testid="plugin-pin-campus-auth"]').click()
+  await page.waitForTimeout(120)
+  assert.equal(await page.locator('[data-plugin-nav="campus-auth"]').count(), 0)
+  await go('dashboard')
+  await page.keyboard.press('Control+K')
+  await page.locator('[data-testid="command-input"]').fill('drcom')
+  await page.waitForTimeout(150)
+  assert.equal(await page.locator('[data-palette-item="campus-auth"]').count(), 1)
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(350)
+  assert.ok(page.url().includes('#/campus-auth'))
+  assert.equal((await page.locator('h1').first().innerText()).trim(), '校园网认证')
+  await go('plugins')
+  await page.locator('[data-testid="plugin-pin-campus-auth"]').click()
+  await page.waitForTimeout(120)
+  assert.equal(await page.locator('[data-plugin-nav="campus-auth"]').count(), 1)
+})
+
+await test('插件信任模式：设置页开关/双模式卡可切换并持久化，状态胶囊直达设置', async () => {
+  await go('settings')
+  assert.equal(await page.locator('[data-testid="plugin-trust-permissive"]').getAttribute('aria-checked'), 'true')
+  assert.ok((await bodyText()).includes('个人宽松模式'))
+  assert.ok((await bodyText()).includes('严格隔离模式'))
+  assert.ok((await bodyText()).includes('PermissivePersonalPolicy'))
+  assert.ok((await bodyText()).includes('StrictSandboxPolicy'))
+  assert.equal(await page.locator('[data-testid="plugin-trust-switch"] [role="switch"]').count(), 1)
+  await page.locator('[data-testid="plugin-trust-switch"] [role="switch"]').click()
+  await page.waitForTimeout(180)
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('ut-config-v1')).pluginTrustMode), 'strict')
+  assert.ok((await bodyText()).includes('已切换为「严格隔离模式」'))
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(300)
+  assert.equal(await page.locator('[data-testid="plugin-trust-strict"]').getAttribute('aria-checked'), 'true')
+  await go('plugins')
+  assert.ok((await page.locator('[data-testid="plugin-trust-status"]').innerText()).includes('严格隔离模式'))
+  assert.equal(await page.locator('[data-testid^="plugin-origin-"]').count(), 11)
+  assert.equal((await page.locator('[data-testid="plugin-origin-campus-auth"]').innerText()).trim(), '预装')
+  assert.ok((await bodyText()).includes('已启用 11'))
+  await page.locator('[data-testid="plugin-trust-status"]').click()
+  await page.waitForTimeout(350)
+  assert.equal((await page.locator('h1').first().innerText()).trim(), '全局设置')
+  await page.locator('[data-testid="plugin-trust-permissive"]').click()
+  await page.waitForTimeout(150)
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('ut-config-v1')).pluginTrustMode), 'permissive')
+  await go('plugins')
+  assert.ok((await page.locator('[data-testid="plugin-trust-status"]').innerText()).includes('个人宽松模式'))
+  assert.equal(await page.locator('[data-testid^="plugin-origin-"]').count(), 0)
+})
+
+await test('严格隔离拦截外部 native 插件并显示原因；切回宽松后放行；本地插件跨导航持久化', async () => {
+  await go('settings')
+  await page.locator('[data-testid="plugin-trust-strict"]').click()
+  await page.waitForTimeout(180)
+  await go('plugins')
+  await page.locator('[data-testid="install-plugin-button"]').click()
+  await page.waitForTimeout(150)
+  await page.locator('[data-testid="plugin-install-path"]').fill('D:/UsefulTool/plugins/evil-native/manifest.json')
+  await page.selectOption('[data-testid="plugin-install-scope"]', 'native')
+  await page.locator('[data-testid="confirm-install-plugin"]').click()
+  await page.waitForTimeout(250)
+  assert.equal(await page.locator('[data-testid="plugin-row-local-evil-native"]').count(), 1)
+  assert.equal(await page.locator('[data-testid="plugin-policy-blocked-local-evil-native"]').count(), 1)
+  assert.ok((await page.locator('[data-testid="plugin-policy-blocked-local-evil-native"]').innerText()).includes('严格隔离'))
+  assert.equal((await page.locator('[data-testid="plugin-origin-local-evil-native"]').innerText()).trim(), '外部')
+  assert.ok((await bodyText()).includes('策略拦截 1'))
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(350)
+  assert.equal(await page.locator('[data-testid="plugin-row-local-evil-native"]').count(), 1)
+  assert.equal(await page.locator('[data-testid="plugin-policy-blocked-local-evil-native"]').count(), 1)
+  await go('settings')
+  await page.locator('[data-testid="plugin-trust-permissive"]').click()
+  await page.waitForTimeout(150)
+  await go('plugins')
+  assert.equal(await page.locator('[data-testid="plugin-policy-blocked-local-evil-native"]').count(), 0)
+  assert.equal(await page.locator('[data-testid^="plugin-origin-"]').count(), 0)
+  assert.ok((await page.locator('[data-testid="plugin-row-local-evil-native"]').innerText()).includes('原生绑定'))
+  await page.locator('[data-testid="plugin-uninstall-local-evil-native"]').click()
+  await page.waitForTimeout(150)
+  assert.equal(await page.locator('[data-testid="plugin-row-local-evil-native"]').count(), 0)
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(250)
+  assert.equal(await page.locator('[data-testid="plugin-row-local-evil-native"]').count(), 0)
+})
+
+await test('跨页联动：禁用校园网/书签插件 → 侧栏+工作台状态卡/书签卡隐藏、组件归属降权、托盘预览隐藏', async () => {
+  await go('plugins')
+  await page.locator('[data-testid="plugin-toggle-campus-auth"]').click()
+  await page.locator('[data-testid="plugin-toggle-bookmarks"]').click()
+  await page.waitForTimeout(150)
+  await go('dashboard')
+  assert.equal(await page.locator('[data-plugin-nav="campus-auth"]').count(), 0)
+  assert.equal(await page.locator('[data-plugin-nav="bookmarks"]').count(), 0)
+  assert.equal(await page.locator('[data-testid="dashboard-status-campus-auth"]').count(), 0)
+  assert.equal(await page.locator('[data-testid="dashboard-bookmark-card"]').count(), 0)
+  assert.ok((await page.locator('[data-testid="dashboard-status-plugins"]').innerText()).includes('9 / 11'))
+  const cols = await page.evaluate(() => getComputedStyle(document.querySelector('[aria-label="全局状态"]')).gridTemplateColumns.split(' ').length)
+  assert.equal(cols, 3)
+  assert.ok((await page.locator('[data-testid="dashboard-clipboard-card"]').getAttribute('class')).includes('col-span-12'))
+  await go('settings')
+  assert.equal(await page.locator('[data-testid="tray-preview-campus"]').count(), 0)
+  await go('plugins')
+  await page.locator('[data-testid="plugin-toggle-campus-auth"]').click()
+  await page.locator('[data-testid="plugin-toggle-bookmarks"]').click()
+  await page.waitForTimeout(150)
+  await go('dashboard')
+  assert.equal(await page.locator('[data-testid="dashboard-status-campus-auth"]').count(), 1)
+  assert.equal(await page.locator('[data-testid="dashboard-bookmark-card"]').count(), 1)
+  await go('settings')
+  assert.equal(await page.locator('[data-testid="tray-preview-campus"]').count(), 1)
+})
+
+await test('组件归属标注：mihomo/aria2c 核心自带，其余 5 个归属预装插件；插件禁用时提示「对应插件未启用」', async () => {
+  await go('components')
+  const expected = {
+    mihomo: '核心自带',
+    aria2c: '核心自带',
+    openlist: 'useful.cloud-drive',
+    ytdlp: 'useful.video-downloader',
+    ncmdump: 'useful.ncm-unlock',
+    ffmpeg: 'useful.file-converter',
+    pandoc: 'useful.file-converter',
+  }
+  for (const [id, owner] of Object.entries(expected)) {
+    const text = await page.locator(`[data-testid="component-owner-${id}"]`).innerText()
+    assert.ok(text.includes(owner), `${id} missing ${owner}`)
+    if (owner !== '核心自带') assert.ok(text.includes('已启用'), `${id} should show enabled`)
+  }
+  await go('plugins')
+  await page.locator('[data-testid="plugin-toggle-cloud"]').click()
+  await page.waitForTimeout(150)
+  await go('components')
+  assert.ok((await page.locator('[data-testid="component-owner-openlist"]').innerText()).includes('未启用'))
+  assert.ok((await page.locator('[data-testid="component-disabled-note-openlist"]').innerText()).includes('对应插件未启用'))
+  assert.ok((await page.locator('[data-testid="component-row-openlist"]').getAttribute('class')).includes('opacity-65'))
+  await go('plugins')
+  await page.locator('[data-testid="plugin-toggle-cloud"]').click()
+  await page.waitForTimeout(150)
+})
+
+console.log('\n[11] 控制台错误汇总')
 await test('无 pageerror / console.error（全程）', async () => {
   assert.deepEqual(consoleErrors, [])
 })

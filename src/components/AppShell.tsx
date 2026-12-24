@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowUpRight,
@@ -19,6 +19,7 @@ import {
 import { useApp } from '../lib/app-context'
 import { bridge, isTauri } from '../lib/bridge'
 import { NAV_GROUPS, PLUGIN_META, PLUGIN_ROUTE_KEYS, ROUTE_META, isRouteId, type RouteId } from '../lib/routes'
+import { isPluginBlocked } from '../lib/plugin-policy'
 import { EngineSettingsDrawer } from './EngineSettingsDrawer'
 import { Kbd, cn } from './ui'
 
@@ -52,21 +53,25 @@ export function BrandWordmark({ compact = false }: { compact?: boolean }) {
    -------------------------------------------------------------------------- */
 function Sidebar() {
   const { route, navigate, config, updateConfig } = useApp()
-  const collapsed = config.sidebarCollapsed.extensions
   const pluginEntries = useMemo(
     () =>
       PLUGIN_ROUTE_KEYS.map((key) => {
         const meta = PLUGIN_META[key]
-        return { key, meta, state: config.pluginStates[meta.id] ?? { enabled: false, pinned: false } }
+        const state = config.pluginStates[meta.id] ?? { enabled: true, pinned: true }
+        const blocked = isPluginBlocked(
+          { origin: 'builtin', capabilityScope: meta.capabilityScope, nativeBindings: meta.nativeBindings },
+          config.pluginTrustMode,
+        )
+        return { key, meta, state, usable: state.enabled && !blocked }
       })
-        .filter((entry) => entry.state.enabled && entry.state.pinned)
-        .sort((a, b) => a.meta.order - b.meta.order),
-    [config.pluginStates],
+        .filter((entry) => entry.usable && entry.state.pinned)
+        .sort((a, b) => a.meta.order - b.meta.order || (a.meta.id < b.meta.id ? -1 : a.meta.id > b.meta.id ? 1 : 0)),
+    [config.pluginStates, config.pluginTrustMode],
   )
-  const toggleExtensions = () =>
+  const toggleGroup = (groupId: string) =>
     updateConfig((prev) => ({
       ...prev,
-      sidebarCollapsed: { ...prev.sidebarCollapsed, extensions: !prev.sidebarCollapsed.extensions },
+      sidebarCollapsed: { ...prev.sidebarCollapsed, [groupId]: !prev.sidebarCollapsed[groupId] },
     }))
   return (
     <aside className="flex w-[248px] shrink-0 flex-col border-r border-hairline bg-canvas">
@@ -76,52 +81,56 @@ function Sidebar() {
       </div>
 
       <nav className="ut-sidebar-scroll min-h-0 flex-1 overflow-y-auto px-3 py-1" aria-label="主导航">
-        {NAV_GROUPS.map((group) => (
-          <Fragment key={group.id}>
-          <div>
-            <div className="px-3 pb-0.5 pt-1 type-caption-upper leading-[1.2] text-muted-soft">{group.label}</div>
-            <div className="flex flex-col">
-              {group.items.map((item) => {
-                const active = route === item.id
-                const Icon = item.icon
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-nav={item.id}
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => navigate(item.id)}
-                    className={cn(
-                      'relative flex h-8 w-full items-center gap-2.5 rounded-md px-3 text-left type-nav transition-colors',
-                      active ? 'bg-surface-card text-ink' : 'text-muted hover:bg-surface-soft hover:text-ink',
-                    )}
-                  >
-                    {active && <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full bg-primary" aria-hidden />}
-                    <Icon className={cn('h-[17px] w-[17px] shrink-0', active ? 'text-ink' : 'text-muted')} strokeWidth={1.8} />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-          {group.id === 'system' && pluginEntries.length > 0 && (
-            <div data-testid="extensions-group">
-              <button
-                type="button"
-                data-testid="extensions-group-toggle"
-                aria-expanded={!collapsed}
-                aria-controls="extensions-nav-items"
-                onClick={toggleExtensions}
-                className="flex w-full items-center justify-between px-3 pb-0.5 pt-1 text-left type-caption-upper leading-[1.2] text-muted-soft transition-colors hover:text-ink"
-              >
-                <span>
-                  扩展插件 <span className="ut-tnum normal-case tracking-normal">· {pluginEntries.length}</span>
-                </span>
-                <ChevronDown className={cn('h-3 w-3 shrink-0 transition-transform', collapsed && '-rotate-90')} strokeWidth={1.8} />
-              </button>
-              {!collapsed && (
-                <div id="extensions-nav-items" className="flex flex-col">
-                  {pluginEntries.map(({ key, meta }) => {
+        {NAV_GROUPS.map((group) => {
+          const pluginItems = pluginEntries.filter((entry) => entry.meta.group === group.id)
+          if (group.id === 'extra' && pluginItems.length === 0) return null
+          const collapsible = Boolean(group.collapsible)
+          const collapsed = config.sidebarCollapsed[group.id] === true
+          const total = group.items.length + pluginItems.length
+          return (
+            <div key={group.id} data-nav-group={group.id}>
+              {collapsible ? (
+                <button
+                  type="button"
+                  data-testid={`nav-group-toggle-${group.id}`}
+                  aria-expanded={!collapsed}
+                  aria-controls={`nav-group-items-${group.id}`}
+                  onClick={() => toggleGroup(group.id)}
+                  className="flex w-full items-center justify-between px-3 pb-0.5 pt-1 text-left type-caption-upper leading-[1.2] text-muted-soft transition-colors hover:text-ink"
+                >
+                  <span>
+                    {group.label} <span className="ut-tnum normal-case tracking-normal">· {total}</span>
+                  </span>
+                  <ChevronDown className={cn('h-3 w-3 shrink-0 transition-transform', collapsed && '-rotate-90')} strokeWidth={1.8} />
+                </button>
+              ) : (
+                <div className="px-3 pb-0.5 pt-1 type-caption-upper leading-[1.2] text-muted-soft">{group.label}</div>
+              )}
+              {(!collapsible || !collapsed) && (
+                <div id={`nav-group-items-${group.id}`} className="flex flex-col">
+                  {group.items.map((item) => {
+                    const active = route === item.id
+                    const Icon = item.icon
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-nav={item.id}
+                        data-core-nav="true"
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => navigate(item.id)}
+                        className={cn(
+                          'relative flex h-8 w-full items-center gap-2.5 rounded-md px-3 text-left type-nav transition-colors',
+                          active ? 'bg-surface-card text-ink' : 'text-muted hover:bg-surface-soft hover:text-ink',
+                        )}
+                      >
+                        {active && <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full bg-primary" aria-hidden />}
+                        <Icon className={cn('h-[17px] w-[17px] shrink-0', active ? 'text-ink' : 'text-muted')} strokeWidth={1.8} />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    )
+                  })}
+                  {pluginItems.map(({ key, meta }) => {
                     const active = route === key
                     const Icon = meta.icon
                     return (
@@ -130,6 +139,7 @@ function Sidebar() {
                         type="button"
                         data-nav={key}
                         data-plugin-nav={key}
+                        data-plugin-group={group.id}
                         aria-current={active ? 'page' : undefined}
                         onClick={() => navigate(key)}
                         className={cn(
@@ -146,9 +156,8 @@ function Sidebar() {
                 </div>
               )}
             </div>
-          )}
-          </Fragment>
-        ))}
+          )
+        })}
       </nav>
 
       <div className="ut-sidebar-footer relative z-10 shrink-0 border-t border-hairline bg-canvas p-4">
@@ -157,13 +166,13 @@ function Sidebar() {
             <span className="type-caption-upper text-on-dark-soft">核心引擎</span>
             <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
               <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" />
-              3 / 3 运行中
+              2 / 2 运行中
             </span>
           </div>
-          <p className="mt-2 font-mono text-[12px] leading-[1.5] text-on-dark-soft">mihomo · aria2 · OpenList</p>
+          <p className="mt-2 font-mono text-[12px] leading-[1.5] text-on-dark-soft">mihomo · aria2</p>
         </div>
         <div className="mt-3 flex items-center justify-between px-1">
-          <span className="text-[11px] text-muted-soft">v0.1.0 · Phase 1.5</span>
+          <span className="text-[11px] text-muted-soft">v0.1.0 · Phase 1.6</span>
           <button type="button" onClick={() => navigate('design-system')} className="text-[11px] text-muted underline-offset-2 hover:text-ink hover:underline">
             设计规范
           </button>
@@ -243,6 +252,7 @@ interface PaletteItem {
   label: string
   hint: string
   icon: LucideIcon
+  keywords?: string
   run: () => void
 }
 
@@ -275,14 +285,26 @@ function CommandPalette() {
     const list: PaletteItem[] = []
     for (const g of NAV_GROUPS) {
       for (const it of g.items) {
-        list.push({ id: it.id, label: it.label, hint: g.label, icon: it.icon, run: () => navigate(it.id) })
+        list.push({ id: it.id, label: it.label, hint: g.label, icon: it.icon, keywords: it.keywords, run: () => navigate(it.id) })
       }
     }
     for (const key of PLUGIN_ROUTE_KEYS) {
       const meta = PLUGIN_META[key]
-      const state = config.pluginStates[meta.id]
-      if (state?.enabled) {
-        list.push({ id: key, label: meta.sidebarLabel, hint: '扩展插件', icon: meta.icon, run: () => navigate(key) })
+      const state = config.pluginStates[meta.id] ?? { enabled: true, pinned: true }
+      const blocked = isPluginBlocked(
+        { origin: 'builtin', capabilityScope: meta.capabilityScope, nativeBindings: meta.nativeBindings },
+        config.pluginTrustMode,
+      )
+      if (state.enabled && !blocked) {
+        const groupLabel = NAV_GROUPS.find((g) => g.id === meta.group)?.label ?? '插件'
+        list.push({
+          id: key,
+          label: meta.sidebarLabel,
+          hint: groupLabel,
+          icon: meta.icon,
+          keywords: [meta.name, meta.id, meta.sidebarLabel, ...meta.keywords].join(' '),
+          run: () => navigate(key),
+        })
       }
     }
     list.push({ id: 'design-system', label: '设计规范', hint: '底座与设置', icon: Search, run: () => navigate('design-system') })
@@ -294,12 +316,12 @@ function CommandPalette() {
       run: () => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'),
     })
     return list
-  }, [navigate, resolvedTheme, setTheme, config.pluginStates])
+  }, [navigate, resolvedTheme, setTheme, config.pluginStates, config.pluginTrustMode])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return items
-    return items.filter((it) => `${it.label} ${it.hint} ${it.id}`.toLowerCase().includes(q))
+    return items.filter((it) => `${it.label} ${it.hint} ${it.id} ${it.keywords ?? ''}`.toLowerCase().includes(q))
   }, [items, query])
 
   useEffect(() => {

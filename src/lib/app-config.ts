@@ -45,9 +45,22 @@ export interface PluginState {
   pinned: boolean
 }
 
-export interface SidebarCollapsed {
-  extensions: boolean
+/** Phase 1.6：插件信任策略（AppConfig 持久化，默认个人宽松）。 */
+export type PluginTrustMode = 'permissive' | 'strict'
+
+/** sidebar.group 五槽位；workspace / platform 为受保护分组，不允许插件声明。 */
+export const PLUGIN_SIDEBAR_GROUPS = ['network', 'media', 'files', 'system', 'extra'] as const
+export type PluginSidebarGroup = (typeof PLUGIN_SIDEBAR_GROUPS)[number]
+export const PLUGIN_GROUP_LABELS: Record<PluginSidebarGroup, string> = {
+  network: '网络中心',
+  media: '传输与媒体',
+  files: '文件与效率',
+  system: '系统维护',
+  extra: '拓展工具',
 }
+
+/** 每个业务分组独立折叠状态；旧 Phase 1.5 的 extensions 键会迁移到 extra。 */
+export type SidebarCollapsed = Record<string, boolean>
 
 export interface ModuleDirs {
   aria2Download: string
@@ -161,7 +174,9 @@ export interface AppConfig {
   moduleDirs: ModuleDirs
   /** 插件启用 / 固定到侧栏状态，key 为插件 id。 */
   pluginStates: Record<string, PluginState>
-  /** 侧栏动态分组折叠状态。 */
+  /** Phase 1.6：个人宽松 permissive / 严格隔离 strict。 */
+  pluginTrustMode: PluginTrustMode
+  /** 侧栏五个业务分组折叠状态（network / media / files / system / extra）。 */
   sidebarCollapsed: SidebarCollapsed
   /** 七个引擎的常用图形化设置。 */
   engineSettings: EngineSettings
@@ -172,6 +187,14 @@ export interface AppConfig {
 }
 
 export const DEFAULT_PLUGIN_STATES: Record<string, PluginState> = {
+  'useful.campus-auth': { enabled: true, pinned: true },
+  'useful.network-tools': { enabled: true, pinned: true },
+  'useful.video-downloader': { enabled: true, pinned: true },
+  'useful.ncm-unlock': { enabled: true, pinned: true },
+  'useful.cloud-drive': { enabled: true, pinned: true },
+  'useful.file-converter': { enabled: true, pinned: true },
+  'useful.bookmarks': { enabled: true, pinned: true },
+  'useful.startup-manager': { enabled: true, pinned: true },
   'useful.hash-check': { enabled: true, pinned: true },
   'useful.lan-share': { enabled: true, pinned: true },
   'useful.qr-kit': { enabled: true, pinned: true },
@@ -201,7 +224,8 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     converterOutput: 'D:\\UsefulTool\\output',
   },
   pluginStates: DEFAULT_PLUGIN_STATES,
-  sidebarCollapsed: { extensions: false },
+  pluginTrustMode: 'permissive',
+  sidebarCollapsed: { network: false, media: false, files: false, system: false, extra: false },
   engineSettings: {
     mihomo: {
       mixedPort: 7890,
@@ -367,6 +391,15 @@ export function normalizeAppConfig(raw: unknown): AppConfig {
   if (!(ZOOM_LEVELS as readonly number[]).includes(merged.zoomPercent)) merged.zoomPercent = 100
   if (!merged.componentRoot.trim()) merged.componentRoot = 'bin'
   merged.pluginStates = { ...DEFAULT_PLUGIN_STATES, ...merged.pluginStates }
+  if (merged.pluginTrustMode !== 'permissive' && merged.pluginTrustMode !== 'strict') {
+    merged.pluginTrustMode = 'permissive'
+  }
+  const collapsed = merged.sidebarCollapsed as Record<string, unknown>
+  if (typeof collapsed.extensions === 'boolean') {
+    if (collapsed.extensions) collapsed.extra = true
+    delete collapsed.extensions
+  }
+  for (const group of PLUGIN_SIDEBAR_GROUPS) collapsed[group] = Boolean(collapsed[group])
   for (const id of ENGINE_IDS) {
     const settings = merged.engineSettings as unknown as Record<string, unknown>
     const advanced = merged.engineAdvanced as Record<string, unknown>

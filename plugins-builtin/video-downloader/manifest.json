@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "useful.video-downloader",
+  "name": "网页视频",
+  "version": "1.0.0",
+  "description": "yt-dlp 驱动的网页视频解析、清晰度选择与批量下载。",
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "sidebar": { "label": "网页视频", "icon": "clapperboard", "order": 10, "defaultPinned": true, "group": "media" },
+  "capabilityScope": "native",
+  "nativeBindings": ["sidecar:yt-dlp"],
+  "permissions": ["fs.write", "process.exec"],
+  "hostApi": ["theme.tokens"],
+  "keywords": ["yt-dlp", "视频下载", "网页视频", "bilibili", "字幕", "video"]
+}

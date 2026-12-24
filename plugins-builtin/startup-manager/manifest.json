@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "useful.startup-manager",
+  "name": "开机自启",
+  "version": "1.0.0",
+  "description": "查看与管理 Windows 启动项、注册表 Run 项与启动文件夹。",
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "sidebar": { "label": "开机自启", "icon": "rocket", "order": 10, "defaultPinned": true, "group": "system" },
+  "capabilityScope": "native",
+  "nativeBindings": ["registry:startup", "helper:autostart"],
+  "permissions": ["storage.kv"],
+  "hostApi": ["theme.tokens"],
+  "keywords": ["启动项", "注册表", "开机", "自启", "startup"]
+}

@@ -21,6 +21,8 @@ import {
   Wifi,
   Wrench,
 } from 'lucide-react'
+import type { PluginSidebarGroup } from './app-config'
+import type { PluginCapabilityScope } from './plugin-policy'
 
 export type RouteId =
   | 'dashboard'
@@ -52,59 +54,57 @@ export interface NavItem {
   keywords?: string
 }
 
+export type NavGroupId = 'workspace' | 'network' | 'media' | 'files' | 'system' | 'extra' | 'platform'
+
 export interface NavGroup {
-  id: string
+  id: NavGroupId
   label: string
   items: NavItem[]
+  /** Phase 1.6：仅五个业务分组可折叠；workspace / platform 常驻置顶。 */
+  collapsible?: boolean
 }
 
+/**
+ * Phase 1.6 模块边界：只保留「5 个业务核心 + 4 个平台底座」为常驻自带核心。
+ * 其余 8 个原业务页面与 3 个示例插件全部由 plugins-builtin/<name>/manifest.json 的 sidebar.group 动态挂载：
+ * 网络中心 / 传输与媒体 / 文件与效率 / 系统维护 / 拓展工具。
+ */
 export const NAV_GROUPS: NavGroup[] = [
   {
-    id: 'home',
+    id: 'workspace',
     label: '工作台',
     items: [{ id: 'dashboard', label: '工作台', icon: LayoutDashboard, keywords: '概览 首页 总览 dashboard' }],
   },
   {
     id: 'network',
     label: '网络中心',
-    items: [
-      { id: 'campus-auth', label: '校园网认证', icon: Wifi, keywords: 'drcom 电信 心跳 认证' },
-      { id: 'proxy', label: '系统代理', icon: Globe2, keywords: 'mihomo clash 规则 节点 TUN' },
-      { id: 'network-tools', label: '网络工具', icon: Wrench, keywords: '端口 hosts 修复 dns winsock' },
-    ],
+    collapsible: true,
+    items: [{ id: 'proxy', label: '系统代理', icon: Globe2, keywords: 'mihomo clash 规则 节点 TUN' }],
   },
   {
     id: 'media',
     label: '传输与媒体',
-    items: [
-      { id: 'downloader', label: '下载器', icon: Download, keywords: 'aria2 下载 磁力 BT' },
-      { id: 'video', label: '网页视频', icon: Clapperboard, keywords: 'yt-dlp 视频 解析 字幕' },
-      { id: 'ncm', label: '音乐解锁', icon: Music2, keywords: 'ncmdump ncm 网易云 音乐' },
-    ],
+    collapsible: true,
+    items: [{ id: 'downloader', label: '下载器', icon: Download, keywords: 'aria2 下载 磁力 BT cURL' }],
   },
   {
-    id: 'file',
+    id: 'files',
     label: '文件与效率',
-    items: [
-      { id: 'cloud', label: '多网盘', icon: Cloud, keywords: 'openlist webdav 网盘 挂载' },
-      { id: 'converter', label: '格式转换', icon: FileOutput, keywords: 'ffmpeg pandoc 图片 音视频 文档' },
-      { id: 'bookmarks', label: '书签管理', icon: Bookmark, keywords: '书签 死链 重复 chrome edge firefox' },
-      { id: 'clipboard', label: '剪贴板', icon: ClipboardList, keywords: 'clipboard 剪贴板 历史 片段' },
-    ],
+    collapsible: true,
+    items: [{ id: 'clipboard', label: '剪贴板', icon: ClipboardList, keywords: 'clipboard 剪贴板 历史 片段' }],
   },
   {
     id: 'system',
     label: '系统维护',
-    items: [
-      { id: 'memory', label: '内存清理', icon: MemoryStick, keywords: '内存 工作集 释放 清理' },
-      { id: 'startup', label: '开机自启', icon: Rocket, keywords: '启动项 注册表 开机 自启' },
-    ],
+    collapsible: true,
+    items: [{ id: 'memory', label: '内存清理', icon: MemoryStick, keywords: '内存 工作集 释放 清理' }],
   },
+  { id: 'extra', label: '拓展工具', collapsible: true, items: [] },
   {
     id: 'platform',
     label: '底座与设置',
     items: [
-      { id: 'plugins', label: '插件中心', icon: Puzzle, keywords: '插件 扩展 manifest' },
+      { id: 'plugins', label: '插件中心', icon: Puzzle, keywords: '插件 扩展 manifest 信任策略' },
       { id: 'components', label: '组件管理', icon: Package, keywords: '组件 内核 bin 下载 更新 ffmpeg' },
       { id: 'logs', label: '日志中心', icon: ScrollText, keywords: '日志 log 实时' },
       { id: 'settings', label: '全局设置', icon: Settings, keywords: '设置 主题 外观 快捷键 托盘' },
@@ -134,9 +134,9 @@ export const ROUTE_META: Record<RouteId, RouteMeta> = {
   memory: { label: '内存清理', group: '系统维护' },
   startup: { label: '开机自启', group: '系统维护' },
   plugins: { label: '插件中心', group: '底座与设置' },
-  'plugin-hash': { label: '文件哈希校验', group: '插件中心', breadcrumb: ['插件中心', '文件哈希校验'] },
-  'plugin-lan': { label: '局域网文件互传', group: '插件中心', breadcrumb: ['插件中心', '局域网文件互传'] },
-  'plugin-qr': { label: '二维码工具', group: '插件中心', breadcrumb: ['插件中心', '二维码工具'] },
+  'plugin-hash': { label: '文件哈希校验', group: '拓展工具' },
+  'plugin-lan': { label: '局域网文件互传', group: '拓展工具' },
+  'plugin-qr': { label: '二维码工具', group: '拓展工具' },
   components: { label: '组件管理', group: '底座与设置' },
   logs: { label: '日志中心', group: '底座与设置' },
   settings: { label: '全局设置', group: '底座与设置' },
@@ -150,11 +150,171 @@ export interface PluginMeta {
   description: string
   icon: LucideIcon
   sidebarLabel: string
+  sidebarIcon: string
+  group: PluginSidebarGroup
   order: number
   defaultPinned: boolean
+  capabilityScope: PluginCapabilityScope
+  nativeBindings?: string[]
+  keywords: string[]
+  permissions: string[]
+  hostApi: string[]
+  allowedHosts?: string[]
 }
 
-export const PLUGIN_META: Record<'plugin-hash' | 'plugin-lan' | 'plugin-qr', PluginMeta> = {
+export type PluginRouteId =
+  | 'campus-auth'
+  | 'network-tools'
+  | 'video'
+  | 'ncm'
+  | 'cloud'
+  | 'converter'
+  | 'bookmarks'
+  | 'startup'
+  | 'plugin-hash'
+  | 'plugin-lan'
+  | 'plugin-qr'
+
+/**
+ * Phase 1.6 随包预装 11 个插件的静态镜像（与 plugins-builtin/<name>/manifest.json 一一对应）。
+ * 左侧栏、Ctrl K 与管理台都由本目录的 sidebar.group / keywords / capabilityScope 驱动。
+ */
+export const PLUGIN_META: Record<PluginRouteId, PluginMeta> = {
+  'campus-auth': {
+    name: '校园网认证',
+    id: 'useful.campus-auth',
+    version: '1.0.0',
+    description: 'Dr.COM 校园网自动登录、心跳保持与断线重连。',
+    icon: Wifi,
+    sidebarLabel: '校园网认证',
+    sidebarIcon: 'wifi',
+    group: 'network',
+    order: 10,
+    defaultPinned: true,
+    capabilityScope: 'native',
+    nativeBindings: ['dpapi:campus-auth', 'helper:network'],
+    keywords: ['drcom', '校园网', '自动登录', '心跳', '认证', 'campus'],
+    permissions: ['network.local', 'storage.kv'],
+    hostApi: ['theme.tokens', 'tray.notify'],
+  },
+  'network-tools': {
+    name: '网络工具',
+    id: 'useful.network-tools',
+    version: '1.0.0',
+    description: '端口占用查看、Hosts 方案与网络修复工具集。',
+    icon: Wrench,
+    sidebarLabel: '网络工具',
+    sidebarIcon: 'wrench',
+    group: 'network',
+    order: 20,
+    defaultPinned: true,
+    capabilityScope: 'native',
+    nativeBindings: ['helper:network', 'helper:hosts'],
+    keywords: ['端口', 'hosts', 'dns', 'winsock', '网络修复', '网络工具', 'network'],
+    permissions: ['network.local', 'storage.kv'],
+    hostApi: ['theme.tokens'],
+  },
+  video: {
+    name: '网页视频',
+    id: 'useful.video-downloader',
+    version: '1.0.0',
+    description: 'yt-dlp 驱动的网页视频解析、清晰度选择与批量下载。',
+    icon: Clapperboard,
+    sidebarLabel: '网页视频',
+    sidebarIcon: 'clapperboard',
+    group: 'media',
+    order: 10,
+    defaultPinned: true,
+    capabilityScope: 'native',
+    nativeBindings: ['sidecar:yt-dlp'],
+    keywords: ['yt-dlp', '视频下载', '网页视频', 'bilibili', '字幕', 'video'],
+    permissions: ['fs.write', 'process.exec'],
+    hostApi: ['theme.tokens'],
+  },
+  ncm: {
+    name: '音乐解锁',
+    id: 'useful.ncm-unlock',
+    version: '1.0.0',
+    description: '网易云音乐 .ncm 加密文件一键还原为 FLAC / MP3。',
+    icon: Music2,
+    sidebarLabel: '音乐解锁',
+    sidebarIcon: 'music',
+    group: 'media',
+    order: 20,
+    defaultPinned: true,
+    capabilityScope: 'native',
+    nativeBindings: ['sidecar:ncmdump'],
+    keywords: ['ncmdump', 'ncm', '网易云', '音乐解锁', '音乐', 'ncm-unlock'],
+    permissions: ['fs.read', 'fs.write', 'process.exec'],
+    hostApi: ['theme.tokens'],
+  },
+  cloud: {
+    name: '多网盘',
+    id: 'useful.cloud-drive',
+    version: '1.0.0',
+    description: '阿里云盘、百度网盘、OneDrive 与本地目录的统一聚合挂载。',
+    icon: Cloud,
+    sidebarLabel: '多网盘',
+    sidebarIcon: 'cloud',
+    group: 'files',
+    order: 10,
+    defaultPinned: true,
+    capabilityScope: 'native',
+    nativeBindings: ['sidecar:openlist'],
+    keywords: ['openlist', 'webdav', '网盘', '云盘', '挂载', 'cloud'],
+    permissions: ['fs.read', 'fs.write', 'network.local'],
+    hostApi: ['theme.tokens'],
+  },
+  converter: {
+    name: '格式转换',
+    id: 'useful.file-converter',
+    version: '1.0.0',
+    description: '图片、音频、视频与文档的本地格式转换。',
+    icon: FileOutput,
+    sidebarLabel: '格式转换',
+    sidebarIcon: 'file-output',
+    group: 'files',
+    order: 20,
+    defaultPinned: true,
+    capabilityScope: 'native',
+    nativeBindings: ['sidecar:ffmpeg', 'sidecar:pandoc'],
+    keywords: ['ffmpeg', 'pandoc', '格式转换', '转码', '音视频', 'converter'],
+    permissions: ['fs.read', 'fs.write', 'process.exec'],
+    hostApi: ['theme.tokens'],
+  },
+  bookmarks: {
+    name: '书签管理',
+    id: 'useful.bookmarks',
+    version: '1.0.0',
+    description: '读取浏览器书签，扫描失效链接与重复项并分类整理。',
+    icon: Bookmark,
+    sidebarLabel: '书签管理',
+    sidebarIcon: 'bookmark',
+    group: 'files',
+    order: 30,
+    defaultPinned: true,
+    capabilityScope: 'sandbox',
+    keywords: ['书签', '死链', '重复', 'chrome', 'edge', 'firefox', 'bookmark'],
+    permissions: ['fs.read', 'storage.kv'],
+    hostApi: ['theme.tokens'],
+  },
+  startup: {
+    name: '开机自启',
+    id: 'useful.startup-manager',
+    version: '1.0.0',
+    description: '查看与管理 Windows 启动项、注册表 Run 项与启动文件夹。',
+    icon: Rocket,
+    sidebarLabel: '开机自启',
+    sidebarIcon: 'rocket',
+    group: 'system',
+    order: 10,
+    defaultPinned: true,
+    capabilityScope: 'native',
+    nativeBindings: ['registry:startup', 'helper:autostart'],
+    keywords: ['启动项', '注册表', '开机', '自启', 'startup'],
+    permissions: ['storage.kv'],
+    hostApi: ['theme.tokens'],
+  },
   'plugin-hash': {
     name: '文件哈希校验',
     id: 'useful.hash-check',
@@ -162,8 +322,14 @@ export const PLUGIN_META: Record<'plugin-hash' | 'plugin-lan' | 'plugin-qr', Plu
     description: '拖入文件，一次算出 MD5 / SHA1 / SHA256。',
     icon: Fingerprint,
     sidebarLabel: '文件哈希校验',
+    sidebarIcon: 'fingerprint',
+    group: 'extra',
     order: 10,
     defaultPinned: true,
+    capabilityScope: 'sandbox',
+    keywords: ['哈希', 'md5', 'sha1', 'sha256', '校验', 'hash'],
+    permissions: ['fs.read', 'clipboard.write'],
+    hostApi: ['theme.tokens'],
   },
   'plugin-lan': {
     name: '局域网文件互传',
@@ -172,8 +338,14 @@ export const PLUGIN_META: Record<'plugin-hash' | 'plugin-lan' | 'plugin-qr', Plu
     description: '同局域网设备之间直接收发文件，不经过云端。',
     icon: Send,
     sidebarLabel: '局域网文件互传',
+    sidebarIcon: 'send',
+    group: 'extra',
     order: 20,
     defaultPinned: true,
+    capabilityScope: 'sandbox',
+    keywords: ['局域网', '文件互传', '局域网传输', 'lan', 'send'],
+    permissions: ['network.local', 'fs.write'],
+    hostApi: ['theme.tokens', 'tray.notify'],
   },
   'plugin-qr': {
     name: '二维码工具',
@@ -182,13 +354,28 @@ export const PLUGIN_META: Record<'plugin-hash' | 'plugin-lan' | 'plugin-qr', Plu
     description: '文本 / 链接一键生成二维码，也能从图片识别。',
     icon: QrCode,
     sidebarLabel: '二维码工具',
+    sidebarIcon: 'qrcode',
+    group: 'extra',
     order: 30,
     defaultPinned: true,
+    capabilityScope: 'sandbox',
+    keywords: ['二维码', 'qrcode', 'qr', '扫码', '生成'],
+    permissions: ['clipboard.read', 'fs.write'],
+    hostApi: ['theme.tokens'],
   },
 }
 
-export type PluginRouteId = keyof typeof PLUGIN_META
 export const PLUGIN_ROUTE_KEYS = Object.keys(PLUGIN_META) as PluginRouteId[]
+export const PLUGIN_INDEX_BY_ID: Record<string, PluginMeta> = Object.fromEntries(
+  PLUGIN_ROUTE_KEYS.map((key) => [PLUGIN_META[key].id, PLUGIN_META[key]]),
+)
+export const PLUGIN_ROUTE_BY_ID: Record<string, PluginRouteId> = Object.fromEntries(
+  PLUGIN_ROUTE_KEYS.map((key) => [PLUGIN_META[key].id, key]),
+) as Record<string, PluginRouteId>
+
+export function isPluginRoute(route: string): route is PluginRouteId {
+  return Object.prototype.hasOwnProperty.call(PLUGIN_META, route)
+}
 
 export const ALL_ROUTES = Object.keys(ROUTE_META) as RouteId[]
 

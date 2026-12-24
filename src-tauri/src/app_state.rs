@@ -42,18 +42,6 @@ impl Default for PluginState {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
-pub struct SidebarCollapsed {
-    pub extensions: bool,
-}
-
-impl Default for SidebarCollapsed {
-    fn default() -> Self {
-        Self { extensions: false }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
 pub struct ModuleDirs {
     pub aria2_download: String,
     pub ytdlp_download: String,
@@ -322,36 +310,45 @@ pub struct AppConfig {
     pub component_paths: HashMap<String, String>,
     pub module_dirs: ModuleDirs,
     pub plugin_states: HashMap<String, PluginState>,
-    pub sidebar_collapsed: SidebarCollapsed,
+    pub plugin_trust_mode: String,
+    pub sidebar_collapsed: HashMap<String, bool>,
     pub engine_settings: EngineSettings,
     pub engine_advanced: HashMap<String, EngineAdvanced>,
     pub memory_clean: MemoryCleanConfig,
 }
 
 pub fn default_plugin_states() -> HashMap<String, PluginState> {
-    HashMap::from([
+    [
+        "useful.campus-auth",
+        "useful.network-tools",
+        "useful.video-downloader",
+        "useful.ncm-unlock",
+        "useful.cloud-drive",
+        "useful.file-converter",
+        "useful.bookmarks",
+        "useful.startup-manager",
+        "useful.hash-check",
+        "useful.lan-share",
+        "useful.qr-kit",
+    ]
+    .into_iter()
+    .map(|id| {
         (
-            "useful.hash-check".to_string(),
+            id.to_string(),
             PluginState {
                 enabled: true,
                 pinned: true,
             },
-        ),
-        (
-            "useful.lan-share".to_string(),
-            PluginState {
-                enabled: true,
-                pinned: true,
-            },
-        ),
-        (
-            "useful.qr-kit".to_string(),
-            PluginState {
-                enabled: true,
-                pinned: true,
-            },
-        ),
-    ])
+        )
+    })
+    .collect()
+}
+
+pub fn default_sidebar_collapsed() -> HashMap<String, bool> {
+    ["network", "media", "files", "system", "extra"]
+        .into_iter()
+        .map(|id| (id.to_string(), false))
+        .collect()
 }
 
 fn default_engine_advanced() -> HashMap<String, EngineAdvanced> {
@@ -416,7 +413,8 @@ impl Default for AppConfig {
             component_paths: HashMap::new(),
             module_dirs: ModuleDirs::default(),
             plugin_states: default_plugin_states(),
-            sidebar_collapsed: SidebarCollapsed::default(),
+            plugin_trust_mode: "permissive".into(),
+            sidebar_collapsed: default_sidebar_collapsed(),
             engine_settings: EngineSettings::default(),
             engine_advanced: default_engine_advanced(),
             memory_clean: MemoryCleanConfig::default(),
@@ -435,6 +433,17 @@ impl AppConfig {
         }
         for (id, state) in default_plugin_states() {
             self.plugin_states.entry(id).or_insert(state);
+        }
+        if self.plugin_trust_mode != "permissive" && self.plugin_trust_mode != "strict" {
+            self.plugin_trust_mode = "permissive".into();
+        }
+        if let Some(old_extension_collapsed) = self.sidebar_collapsed.remove("extensions") {
+            if old_extension_collapsed {
+                self.sidebar_collapsed.insert("extra".into(), true);
+            }
+        }
+        for group in ["network", "media", "files", "system", "extra"] {
+            self.sidebar_collapsed.entry(group.into()).or_insert(false);
         }
         let allowed = MEMORY_AREA_IDS;
         let mut seen = Vec::new();
@@ -609,11 +618,18 @@ mod tests {
         let c = AppConfig::default();
         assert_eq!(c.zoom_percent, 100);
         assert_eq!(c.component_root, "bin");
-        assert_eq!(c.plugin_states.len(), 3);
+        assert_eq!(c.plugin_states.len(), 11);
         for state in c.plugin_states.values() {
             assert!(state.enabled && state.pinned);
         }
-        assert!(!c.sidebar_collapsed.extensions);
+        assert_eq!(c.plugin_trust_mode, "permissive");
+        for group in ["network", "media", "files", "system", "extra"] {
+            assert_eq!(c.sidebar_collapsed.get(group), Some(&false));
+        }
+        assert_eq!(
+            c.plugin_states.get("useful.campus-auth").unwrap().pinned,
+            true
+        );
         assert_eq!(c.engine_settings.mihomo.mixed_port, 7890);
         assert_eq!(c.engine_settings.aria2c.mode, "managed");
         assert_eq!(c.memory_clean.areas.len(), 5);
@@ -641,7 +657,8 @@ mod tests {
                 pinned: false,
             },
         );
-        config.sidebar_collapsed.extensions = true;
+        config.plugin_trust_mode = "strict".into();
+        config.sidebar_collapsed.insert("network".into(), true);
         config.engine_settings.mihomo.mixed_port = 7899;
         config.engine_settings.aria2c.tracker_subscriptions = vec!["https://t.example/list".into()];
         config.memory_clean.areas = vec!["working_set".into(), "standby_list".into()];
@@ -663,7 +680,8 @@ mod tests {
                 .unwrap()
                 .pinned
         );
-        assert!(loaded.sidebar_collapsed.extensions);
+        assert_eq!(loaded.plugin_trust_mode, "strict");
+        assert_eq!(loaded.sidebar_collapsed.get("network"), Some(&true));
         assert_eq!(loaded.engine_settings.mihomo.mixed_port, 7899);
         assert_eq!(loaded.engine_settings.aria2c.tracker_subscriptions.len(), 1);
         assert_eq!(
@@ -675,11 +693,15 @@ mod tests {
 
     #[test]
     fn old_config_without_phase15_fields_falls_back_to_defaults() {
-        let cfg: AppConfig =
-            serde_json::from_str(r#"{"theme":"dark","windowWidth":1500}"#).unwrap();
+        let cfg: AppConfig = serde_json::from_str(
+            r#"{"theme":"dark","windowWidth":1500,"sidebarCollapsed":{"extensions":true}}"#,
+        )
+        .unwrap();
         assert_eq!(cfg.zoom_percent, 100);
         assert_eq!(cfg.component_root, "bin");
-        assert_eq!(cfg.plugin_states.len(), 3);
+        assert_eq!(cfg.plugin_states.len(), 11);
+        assert_eq!(cfg.plugin_trust_mode, "permissive");
+        assert_eq!(cfg.sidebar_collapsed.get("extensions"), Some(&true));
         assert_eq!(cfg.engine_settings.mihomo.dns_mode, "fake-ip");
         assert_eq!(cfg.memory_clean.areas.len(), 5);
         assert_eq!(cfg.window_width, 1500);
@@ -693,5 +715,47 @@ mod tests {
         let normalized = cfg.normalize();
         assert_eq!(normalized.zoom_percent, 100);
         assert_eq!(normalized.memory_clean.areas, vec!["working_set"]);
+    }
+
+    #[test]
+    fn phase16_plugin_trust_mode_persists_and_invalid_falls_back() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.plugin_trust_mode, "permissive");
+        cfg.plugin_trust_mode = "strict".into();
+        let normalized = cfg.normalize();
+        assert_eq!(normalized.plugin_trust_mode, "strict");
+        let dir = std::env::temp_dir().join(format!(
+            "useful-tool-appstate-trust-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = AppState::from_data_dir(dir.clone(), true);
+        state.save(&normalized).unwrap();
+        assert_eq!(
+            AppState::from_data_dir(dir.clone(), true)
+                .snapshot()
+                .config
+                .plugin_trust_mode,
+            "strict"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+        let mut bad = AppConfig::default();
+        bad.plugin_trust_mode = "allow-everything".into();
+        assert_eq!(bad.normalize().plugin_trust_mode, "permissive");
+        assert_eq!(
+            AppConfig::default()
+                .normalize()
+                .sidebar_collapsed
+                .get("extra"),
+            Some(&false)
+        );
+    }
+
+    #[test]
+    fn phase16_normalize_migrates_legacy_extensions_collapse_to_extra() {
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_collapsed.insert("extensions".into(), true);
+        let normalized = cfg.normalize();
+        assert_eq!(normalized.sidebar_collapsed.get("extra"), Some(&true));
+        assert!(!normalized.sidebar_collapsed.contains_key("extensions"));
     }
 }

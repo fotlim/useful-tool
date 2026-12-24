@@ -30,6 +30,21 @@ pub const PERMISSIONS: &[&str] = &[
     "vault.fs",
     "http.proxy",
 ];
+pub const SIDEBAR_GROUPS: &[&str] = &["network", "media", "files", "system", "extra"];
+pub const PROTECTED_SIDEBAR_GROUPS: &[&str] = &["workspace", "platform"];
+pub const CAPABILITY_SCOPES: &[&str] = &["sandbox", "native"];
+pub const NATIVE_BINDINGS: &[&str] = &[
+    "dpapi:campus-auth",
+    "helper:network",
+    "helper:hosts",
+    "helper:autostart",
+    "registry:startup",
+    "sidecar:yt-dlp",
+    "sidecar:ncmdump",
+    "sidecar:openlist",
+    "sidecar:ffmpeg",
+    "sidecar:pandoc",
+];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +56,8 @@ pub struct PluginSidebar {
     pub order: Option<i32>,
     #[serde(default)]
     pub default_pinned: Option<bool>,
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -57,6 +74,12 @@ pub struct PluginManifest {
     pub icon: Option<String>,
     #[serde(default)]
     pub sidebar: Option<PluginSidebar>,
+    #[serde(default)]
+    pub capability_scope: Option<String>,
+    #[serde(default)]
+    pub native_bindings: Vec<String>,
+    #[serde(default)]
+    pub keywords: Option<Vec<String>>,
     #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(default)]
@@ -83,6 +106,112 @@ pub struct PluginView {
     pub valid: bool,
     pub errors: Vec<String>,
     pub dir: String,
+    pub origin: PluginOrigin,
+    pub capability_scope: String,
+    pub native_bindings: Vec<String>,
+    pub keywords: Vec<String>,
+    pub policy_blocked: bool,
+    pub policy_errors: Vec<String>,
+}
+
+/// Where a plugin was discovered. `origin` is hard physical directory metadata assigned by
+/// the scanner from the root it was read from — never read from, or trusted from, a manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginOrigin {
+    Builtin,
+    Local,
+}
+
+impl PluginOrigin {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PluginOrigin::Builtin => "builtin",
+            PluginOrigin::Local => "local",
+        }
+    }
+}
+
+/// Result of a `PluginPolicy` evaluation for one scanned plugin.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct PolicyDecision {
+    pub allowed: bool,
+    pub errors: Vec<String>,
+}
+
+/// A trust policy evaluated after manifest validation. It can block an otherwise valid
+/// manifest through `PluginView.policy_blocked` / `policy_errors`.
+pub trait PluginPolicy: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn evaluate(&self, plugin: &PluginView) -> PolicyDecision;
+}
+
+/// Default personal trust mode: every plugin is allowed, builtin or local, native or sandbox.
+pub struct PermissivePersonalPolicy;
+
+impl PluginPolicy for PermissivePersonalPolicy {
+    fn name(&self) -> &'static str {
+        "PermissivePersonalPolicy"
+    }
+
+    fn evaluate(&self, _plugin: &PluginView) -> PolicyDecision {
+        PolicyDecision {
+            allowed: true,
+            errors: Vec::new(),
+        }
+    }
+}
+
+/// Strict sandbox mode: local plugins may not request native capability; builtin plugins
+/// remain trusted and local sandbox plugins stay allowed.
+pub struct StrictSandboxPolicy;
+
+impl PluginPolicy for StrictSandboxPolicy {
+    fn name(&self) -> &'static str {
+        "StrictSandboxPolicy"
+    }
+
+    fn evaluate(&self, plugin: &PluginView) -> PolicyDecision {
+        if plugin.origin == PluginOrigin::Local
+            && (plugin.capability_scope == "native" || !plugin.native_bindings.is_empty())
+        {
+            PolicyDecision {
+                allowed: false,
+                errors: vec![format!(
+                    "StrictSandboxPolicy: local plugin {} cannot use native capabilities (capabilityScope={}, nativeBindings={:?})",
+                    plugin.id, plugin.capability_scope, plugin.native_bindings
+                )],
+            }
+        } else {
+            PolicyDecision {
+                allowed: true,
+                errors: Vec::new(),
+            }
+        }
+    }
+}
+
+/// Resolve the configured trust mode. `"strict"` → StrictSandboxPolicy; `"permissive"`
+/// (the default) and any unknown value → PermissivePersonalPolicy.
+pub fn policy_for_mode(mode: &str) -> Box<dyn PluginPolicy> {
+    if mode == "strict" {
+        Box::new(StrictSandboxPolicy)
+    } else {
+        Box::new(PermissivePersonalPolicy)
+    }
+}
+
+/// Apply a policy in place. The decision is never dropped: `policy_errors` receives the
+/// full error list and `policy_blocked` mirrors `!allowed`.
+pub fn apply_policy(policy: &dyn PluginPolicy, plugin: &mut PluginView) {
+    let decision = policy.evaluate(plugin);
+    plugin.policy_errors = decision.errors;
+    plugin.policy_blocked = !decision.allowed;
+}
+
+/// Effective sidebar group for a sidebar block: omitted group (or no sidebar) → `extra`.
+pub fn effective_sidebar_group(side: Option<&PluginSidebar>) -> &str {
+    side.and_then(|s| s.group.as_deref()).unwrap_or("extra")
 }
 
 fn is_safe_relative(rel: &str) -> bool {
@@ -197,6 +326,13 @@ pub fn validate_manifest(manifest: &PluginManifest, dir: &Path) -> Vec<String> {
         if side.label.trim().is_empty() {
             e.push("sidebar.label is required when sidebar is present".into());
         }
+        if let Some(group) = side.group.as_deref() {
+            if PROTECTED_SIDEBAR_GROUPS.contains(&group) {
+                e.push(format!("protected sidebar.group: {group}"));
+            } else if !SIDEBAR_GROUPS.contains(&group) {
+                e.push(format!("invalid sidebar.group: {group}"));
+            }
+        }
     }
     for p in &manifest.permissions {
         if !PERMISSIONS.contains(&p.as_str()) {
@@ -218,6 +354,64 @@ pub fn validate_manifest(manifest: &PluginManifest, dir: &Path) -> Vec<String> {
             e.push(format!("duplicate allowedHosts entry: {host}"));
         }
     }
+    let capability_scope = manifest.capability_scope.as_deref().unwrap_or("sandbox");
+    if let Some(scope) = manifest.capability_scope.as_deref() {
+        if !CAPABILITY_SCOPES.contains(&scope) {
+            e.push(format!("invalid capabilityScope: {scope}"));
+        }
+    }
+    match capability_scope {
+        "native" => {
+            if manifest.native_bindings.is_empty() {
+                e.push("capabilityScope native requires non-empty nativeBindings".into());
+            } else {
+                let mut seen_bindings = std::collections::HashSet::new();
+                for binding in &manifest.native_bindings {
+                    if !NATIVE_BINDINGS.contains(&binding.as_str()) {
+                        e.push(format!("unknown nativeBinding: {binding}"));
+                    } else if !seen_bindings.insert(binding.as_str()) {
+                        e.push(format!("duplicate nativeBinding: {binding}"));
+                    }
+                }
+            }
+        }
+        "sandbox" => {
+            if !manifest.native_bindings.is_empty() {
+                e.push("nativeBindings are forbidden for capabilityScope sandbox".into());
+            }
+        }
+        _ => {}
+    }
+    if let Some(keywords) = &manifest.keywords {
+        if keywords.is_empty() {
+            e.push("keywords must not be empty".into());
+        }
+        if keywords.len() > 24 {
+            e.push(format!(
+                "keywords must have at most 24 entries (got {})",
+                keywords.len()
+            ));
+        }
+        let mut seen_keywords = std::collections::HashSet::new();
+        for keyword in keywords {
+            if keyword.trim().is_empty() {
+                e.push("keywords entries must not be blank".into());
+            }
+            if keyword.chars().any(|c| c.is_control()) {
+                e.push(format!(
+                    "keywords entry must not contain control characters: {keyword:?}"
+                ));
+            }
+            if keyword.chars().count() > 32 {
+                e.push(format!(
+                    "keywords entry is longer than 32 characters: {keyword}"
+                ));
+            }
+            if !seen_keywords.insert(keyword.to_lowercase()) {
+                e.push(format!("duplicate keywords entry: {keyword}"));
+            }
+        }
+    }
     for api in &manifest.host_api {
         if !HOST_API.contains(&api.as_str()) {
             e.push(format!("unknown hostApi: {api}"));
@@ -231,7 +425,14 @@ pub fn validate_manifest(manifest: &PluginManifest, dir: &Path) -> Vec<String> {
     e
 }
 
+/// Backwards-compatible builtin scan: same as `scan_plugins_with_origin(root, PluginOrigin::Builtin)`.
 pub fn scan_plugins(root: &Path) -> Vec<PluginView> {
+    scan_plugins_with_origin(root, PluginOrigin::Builtin)
+}
+
+/// Scan `root` and mark every row (success and parse-error alike) with the hard physical
+/// directory metadata `origin`. `origin` is never read from the manifest.
+pub fn scan_plugins_with_origin(root: &Path, origin: PluginOrigin) -> Vec<PluginView> {
     let read = match std::fs::read_dir(root) {
         Ok(r) => r,
         Err(_) => return Vec::new(),
@@ -264,6 +465,16 @@ pub fn scan_plugins(root: &Path) -> Vec<PluginView> {
                     valid: errors.is_empty(),
                     errors,
                     dir: dir.to_string_lossy().into_owned(),
+                    origin,
+                    capability_scope: m
+                        .capability_scope
+                        .as_deref()
+                        .unwrap_or("sandbox")
+                        .to_string(),
+                    native_bindings: m.native_bindings.clone(),
+                    keywords: m.keywords.clone().unwrap_or_default(),
+                    policy_blocked: false,
+                    policy_errors: vec![],
                 });
             }
             Err(err) => out.push(PluginView {
@@ -284,10 +495,29 @@ pub fn scan_plugins(root: &Path) -> Vec<PluginView> {
                 valid: false,
                 errors: vec![format!("manifest parse error: {err}")],
                 dir: dir.to_string_lossy().into_owned(),
+                origin,
+                capability_scope: "sandbox".into(),
+                native_bindings: vec![],
+                keywords: vec![],
+                policy_blocked: false,
+                policy_errors: vec![],
             }),
         }
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+/// Scan and immediately evaluate a `PluginPolicy` against every row.
+pub fn scan_plugins_with_policy(
+    root: &Path,
+    origin: PluginOrigin,
+    policy: &dyn PluginPolicy,
+) -> Vec<PluginView> {
+    let mut out = scan_plugins_with_origin(root, origin);
+    for plugin in &mut out {
+        apply_policy(policy, plugin);
+    }
     out
 }
 
@@ -304,10 +534,49 @@ pub fn default_plugins_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins-builtin")
 }
 
+/// Root of user-installed local plugins: `USEFUL_TOOL_PLUGINS_LOCAL_DIR` or `<dataDir>/plugins`.
+pub fn local_plugins_root() -> PathBuf {
+    if let Some(custom) = std::env::var_os("USEFUL_TOOL_PLUGINS_LOCAL_DIR") {
+        return PathBuf::from(custom);
+    }
+    crate::app_state::default_data_dir().join("plugins")
+}
+
 #[tauri::command]
-pub fn plugins_list(root: Option<String>) -> Vec<PluginView> {
-    let dir = root.map(PathBuf::from).unwrap_or_else(default_plugins_root);
-    scan_plugins(&dir)
+pub fn plugins_list(
+    state: tauri::State<'_, crate::app_state::AppState>,
+    root: Option<String>,
+) -> Vec<PluginView> {
+    let mode = state.snapshot().config.plugin_trust_mode;
+    if let Some(root) = root {
+        let policy = policy_for_mode(&mode);
+        return scan_plugins_with_policy(
+            &PathBuf::from(root),
+            PluginOrigin::Builtin,
+            policy.as_ref(),
+        );
+    }
+    plugins_list_with_roots(&default_plugins_root(), &local_plugins_root(), &mode)
+}
+
+/// Scan both physical roots, stamp their origin from the directory, then evaluate the
+/// configured trust policy so blocked rows are never silently allowed.
+pub fn plugins_list_with_roots(
+    builtin_root: &Path,
+    local_root: &Path,
+    trust_mode: &str,
+) -> Vec<PluginView> {
+    let policy = policy_for_mode(trust_mode);
+    let mut list = scan_plugins_with_policy(builtin_root, PluginOrigin::Builtin, policy.as_ref());
+    if local_root.is_dir() {
+        list.extend(scan_plugins_with_policy(
+            local_root,
+            PluginOrigin::Local,
+            policy.as_ref(),
+        ));
+    }
+    list.sort_by(|a, b| a.id.cmp(&b.id));
+    list
 }
 
 #[tauri::command]
@@ -323,21 +592,97 @@ mod tests {
     fn builtin_manifests_are_all_valid() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins-builtin");
         let list = scan_plugins(&root);
-        assert_eq!(list.len(), 3, "expected 3 builtin plugins: {list:?}");
+        assert_eq!(list.len(), 11, "expected 11 builtin plugins: {list:?}");
         for p in &list {
             assert!(p.valid, "{} -> {:?}", p.id, p.errors);
+            assert_eq!(p.origin, PluginOrigin::Builtin, "{}", p.id);
             assert_eq!(
                 p.sidebar.as_ref().and_then(|s| s.default_pinned),
                 Some(true),
                 "{} must opt into sidebar.defaultPinned",
                 p.id
             );
+            assert!(!p.keywords.is_empty(), "{} needs search keywords", p.id);
+            assert!(!p.policy_blocked);
+            assert!(p.policy_errors.is_empty());
             assert!(p.allowed_hosts.is_empty());
         }
-        let ids: Vec<_> = list.iter().map(|p| p.id.as_str()).collect();
-        assert!(ids.contains(&"useful.hash-check"));
-        assert!(ids.contains(&"useful.lan-share"));
-        assert!(ids.contains(&"useful.qr-kit"));
+        let expected: [(&str, &str, i32, &str, &[&str]); 11] = [
+            (
+                "useful.campus-auth",
+                "network",
+                10,
+                "native",
+                &["dpapi:campus-auth", "helper:network"],
+            ),
+            (
+                "useful.network-tools",
+                "network",
+                20,
+                "native",
+                &["helper:network", "helper:hosts"],
+            ),
+            (
+                "useful.video-downloader",
+                "media",
+                10,
+                "native",
+                &["sidecar:yt-dlp"],
+            ),
+            (
+                "useful.ncm-unlock",
+                "media",
+                20,
+                "native",
+                &["sidecar:ncmdump"],
+            ),
+            (
+                "useful.cloud-drive",
+                "files",
+                10,
+                "native",
+                &["sidecar:openlist"],
+            ),
+            (
+                "useful.file-converter",
+                "files",
+                20,
+                "native",
+                &["sidecar:ffmpeg", "sidecar:pandoc"],
+            ),
+            ("useful.bookmarks", "files", 30, "sandbox", &[]),
+            (
+                "useful.startup-manager",
+                "system",
+                10,
+                "native",
+                &["registry:startup", "helper:autostart"],
+            ),
+            ("useful.hash-check", "extra", 10, "sandbox", &[]),
+            ("useful.lan-share", "extra", 20, "sandbox", &[]),
+            ("useful.qr-kit", "extra", 30, "sandbox", &[]),
+        ];
+        for (id, group, order, scope, bindings) in expected {
+            let p = list
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap_or_else(|| panic!("missing builtin: {id}"));
+            assert_eq!(
+                p.sidebar.as_ref().and_then(|s| s.group.as_deref()),
+                Some(group),
+                "{id} group"
+            );
+            assert_eq!(p.sidebar.as_ref().and_then(|s| s.order), Some(order));
+            assert_eq!(p.capability_scope, scope, "{id} scope");
+            assert_eq!(
+                p.native_bindings,
+                bindings
+                    .iter()
+                    .map(|b| (*b).to_string())
+                    .collect::<Vec<_>>(),
+                "{id} bindings"
+            );
+        }
     }
 
     #[test]
@@ -351,6 +696,9 @@ mod tests {
             entry: "../evil.html".into(),
             icon: None,
             sidebar: None,
+            capability_scope: None,
+            native_bindings: vec![],
+            keywords: None,
             permissions: vec!["root.all".into()],
             host_api: vec!["nope".into()],
             allowed_hosts: vec![],
@@ -381,6 +729,9 @@ mod tests {
             entry: "ui/index.html".into(),
             icon: None,
             sidebar: None,
+            capability_scope: None,
+            native_bindings: vec![],
+            keywords: None,
             permissions: permissions.iter().map(|p| (*p).to_string()).collect(),
             host_api: vec![],
             allowed_hosts: allowed_hosts.iter().map(|h| (*h).to_string()).collect(),
@@ -530,5 +881,402 @@ mod tests {
         let m: PluginManifest = serde_json::from_str(raw).unwrap();
         assert_eq!(m.sidebar.unwrap().default_pinned, Some(true));
         assert_eq!(m.allowed_hosts, vec!["api.open-meteo.com".to_string()]);
+    }
+
+    fn manifest_with_sidebar_group(group: Option<&str>) -> PluginManifest {
+        let mut m = manifest_with(&[], &[]);
+        m.sidebar = Some(PluginSidebar {
+            label: "Test".into(),
+            icon: None,
+            order: None,
+            default_pinned: None,
+            group: group.map(str::to_string),
+        });
+        m
+    }
+
+    fn manifest_with_capability(scope: Option<&str>, bindings: &[&str]) -> PluginManifest {
+        let mut m = manifest_with(&[], &[]);
+        m.capability_scope = scope.map(str::to_string);
+        m.native_bindings = bindings.iter().map(|b| (*b).to_string()).collect();
+        m
+    }
+
+    fn manifest_with_keywords(keywords: Option<Vec<String>>) -> PluginManifest {
+        let mut m = manifest_with(&[], &[]);
+        m.keywords = keywords;
+        m
+    }
+
+    fn write_manifest(dir: &Path, manifest: &PluginManifest) {
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            serde_json::to_string_pretty(manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn temp_plugins_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "useful-tool-plugins-scan-test-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn plugin_dir_in(root: &Path, name: &str) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(dir.join("ui")).unwrap();
+        std::fs::write(dir.join("ui").join("index.html"), "<html></html>").unwrap();
+        dir
+    }
+
+    fn policy_view(
+        origin: PluginOrigin,
+        capability_scope: &str,
+        native_bindings: &[&str],
+    ) -> PluginView {
+        PluginView {
+            id: "useful.policy-test".into(),
+            name: "Policy Test".into(),
+            version: "1.0.0".into(),
+            description: "test".into(),
+            entry: "ui/index.html".into(),
+            permissions: vec![],
+            host_api: vec![],
+            sidebar: None,
+            allowed_hosts: vec![],
+            enabled: true,
+            valid: true,
+            errors: vec![],
+            dir: ".".into(),
+            origin,
+            capability_scope: capability_scope.into(),
+            native_bindings: native_bindings.iter().map(|b| (*b).to_string()).collect(),
+            keywords: vec![],
+            policy_blocked: false,
+            policy_errors: vec![],
+        }
+    }
+
+    #[test]
+    fn sidebar_group_accepts_five_business_groups_and_defaults_to_extra() {
+        let dir = temp_plugin_dir("sidebar-group-ok");
+        for group in SIDEBAR_GROUPS {
+            let m = manifest_with_sidebar_group(Some(group));
+            let errs = validate_manifest(&m, &dir);
+            assert!(errs.is_empty(), "{group} -> {errs:?}");
+            assert_eq!(effective_sidebar_group(m.sidebar.as_ref()), *group);
+        }
+        let m = manifest_with_sidebar_group(None);
+        assert!(validate_manifest(&m, &dir).is_empty());
+        assert_eq!(effective_sidebar_group(m.sidebar.as_ref()), "extra");
+        assert_eq!(effective_sidebar_group(None), "extra");
+        assert_eq!(SIDEBAR_GROUPS.len(), 5);
+        assert_eq!(PROTECTED_SIDEBAR_GROUPS, &["workspace", "platform"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sidebar_group_rejects_protected_and_unknown_groups() {
+        let dir = temp_plugin_dir("sidebar-group-bad");
+        for group in PROTECTED_SIDEBAR_GROUPS {
+            let m = manifest_with_sidebar_group(Some(group));
+            let errs = validate_manifest(&m, &dir);
+            assert!(
+                errs.iter()
+                    .any(|e| e.contains("protected sidebar.group") && e.contains(group)),
+                "{group}: {errs:?}"
+            );
+        }
+        let errs = validate_manifest(&manifest_with_sidebar_group(Some("marketing")), &dir);
+        assert!(
+            errs.iter().any(|e| e == "invalid sidebar.group: marketing"),
+            "{errs:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capability_scope_defaults_to_sandbox_and_forbids_native_bindings() {
+        let dir = temp_plugin_dir("capability-sandbox");
+        let plain = manifest_with(&[], &[]);
+        assert_eq!(plain.capability_scope, None);
+        assert!(validate_manifest(&plain, &dir).is_empty());
+        assert_eq!(CAPABILITY_SCOPES, &["sandbox", "native"]);
+
+        for scope in [None, Some("sandbox")] {
+            let m = manifest_with_capability(scope, &["helper:network"]);
+            let errs = validate_manifest(&m, &dir);
+            assert!(
+                errs.iter()
+                    .any(|e| e == "nativeBindings are forbidden for capabilityScope sandbox"),
+                "{scope:?}: {errs:?}"
+            );
+        }
+        let explicit = manifest_with_capability(Some("sandbox"), &[]);
+        assert!(validate_manifest(&explicit, &dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capability_scope_native_requires_whitelisted_unique_nonempty_bindings() {
+        let dir = temp_plugin_dir("capability-native");
+        let empty = manifest_with_capability(Some("native"), &[]);
+        let errs = validate_manifest(&empty, &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "capabilityScope native requires non-empty nativeBindings"),
+            "{errs:?}"
+        );
+
+        let valid = manifest_with_capability(Some("native"), &["helper:network", "sidecar:yt-dlp"]);
+        assert!(validate_manifest(&valid, &dir).is_empty());
+        for binding in NATIVE_BINDINGS.iter().copied() {
+            let m = manifest_with_capability(Some("native"), &[binding]);
+            let errs = validate_manifest(&m, &dir);
+            assert!(errs.is_empty(), "{binding}: {errs:?}");
+        }
+        assert_eq!(NATIVE_BINDINGS.len(), 10);
+
+        let unknown = manifest_with_capability(Some("native"), &["helper:network", "magic:portal"]);
+        assert!(validate_manifest(&unknown, &dir)
+            .iter()
+            .any(|e| e == "unknown nativeBinding: magic:portal"));
+        let duplicate =
+            manifest_with_capability(Some("native"), &["helper:network", "helper:network"]);
+        assert!(validate_manifest(&duplicate, &dir)
+            .iter()
+            .any(|e| e.contains("duplicate nativeBinding")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_capability_scope_value_is_rejected() {
+        let dir = temp_plugin_dir("capability-invalid");
+        let m = manifest_with_capability(Some("godmode"), &[]);
+        let errs = validate_manifest(&m, &dir);
+        assert!(
+            errs.iter().any(|e| e == "invalid capabilityScope: godmode"),
+            "{errs:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keywords_none_and_clean_lists_are_accepted() {
+        let dir = temp_plugin_dir("keywords-ok");
+        assert!(validate_manifest(&manifest_with(&[], &[]), &dir).is_empty());
+        let clean = manifest_with_keywords(Some(vec!["哈希".into(), "md5".into(), "SHA1".into()]));
+        assert!(validate_manifest(&clean, &dir).is_empty());
+        let maxed =
+            manifest_with_keywords(Some((0..24).map(|i| format!("keyword-{i:02}")).collect()));
+        assert!(validate_manifest(&maxed, &dir).is_empty());
+        let boundary = manifest_with_keywords(Some(vec!["x".repeat(32)]));
+        assert!(validate_manifest(&boundary, &dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keywords_validation_rejects_bad_lists() {
+        let dir = temp_plugin_dir("keywords-bad");
+        let empty = manifest_with_keywords(Some(vec![]));
+        assert!(validate_manifest(&empty, &dir)
+            .iter()
+            .any(|e| e.contains("keywords")));
+
+        let too_many =
+            manifest_with_keywords(Some((0..25).map(|i| format!("keyword-{i:02}")).collect()));
+        assert!(validate_manifest(&too_many, &dir)
+            .iter()
+            .any(|e| e.contains("keywords")));
+
+        for keyword in ["   ".to_string(), "line\nbreak".to_string(), "x".repeat(33)] {
+            let m = manifest_with_keywords(Some(vec![keyword.clone()]));
+            let errs = validate_manifest(&m, &dir);
+            assert!(
+                errs.iter().any(|e| e.contains("keywords")),
+                "{keyword:?}: {errs:?}"
+            );
+        }
+        let duplicate = manifest_with_keywords(Some(vec!["Hash".into(), "hash".into()]));
+        assert!(
+            validate_manifest(&duplicate, &dir)
+                .iter()
+                .any(|e| e.contains("keywords") && e.contains("duplicate")),
+            "case-insensitive duplicate keywords must fail"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn permissive_personal_policy_allows_local_native_plugin() {
+        let policy = PermissivePersonalPolicy;
+        assert_eq!(policy.name(), "PermissivePersonalPolicy");
+        let mut plugin = policy_view(PluginOrigin::Local, "native", &["helper:network"]);
+        let decision = policy.evaluate(&plugin);
+        assert!(decision.allowed);
+        assert!(decision.errors.is_empty());
+        apply_policy(&policy, &mut plugin);
+        assert!(!plugin.policy_blocked);
+        assert!(plugin.policy_errors.is_empty());
+    }
+
+    #[test]
+    fn strict_sandbox_policy_blocks_local_native_but_allows_builtin_native_and_local_sandbox() {
+        let policy = StrictSandboxPolicy;
+        let mut local_native = policy_view(PluginOrigin::Local, "native", &["helper:network"]);
+        let decision = policy.evaluate(&local_native);
+        assert!(!decision.allowed);
+        assert!(!decision.errors.is_empty());
+        assert!(decision
+            .errors
+            .iter()
+            .any(|e| e.contains("StrictSandboxPolicy")));
+        apply_policy(&policy, &mut local_native);
+        assert!(local_native.policy_blocked);
+        assert_eq!(local_native.policy_errors, decision.errors);
+
+        for allowed in [
+            policy_view(PluginOrigin::Builtin, "native", &["sidecar:yt-dlp"]),
+            policy_view(PluginOrigin::Local, "sandbox", &[]),
+        ] {
+            let d = policy.evaluate(&allowed);
+            assert!(d.allowed, "{:?}", allowed.native_bindings);
+            assert!(d.errors.is_empty());
+        }
+        assert!(
+            !policy
+                .evaluate(&policy_view(
+                    PluginOrigin::Local,
+                    "sandbox",
+                    &["helper:network"]
+                ))
+                .allowed
+        );
+        assert!(
+            !policy
+                .evaluate(&policy_view(PluginOrigin::Local, "native", &[]))
+                .allowed
+        );
+    }
+
+    #[test]
+    fn policy_for_mode_resolves_strict_permissive_and_unknown_default() {
+        assert_eq!(policy_for_mode("strict").name(), "StrictSandboxPolicy");
+        assert_eq!(
+            policy_for_mode("permissive").name(),
+            "PermissivePersonalPolicy"
+        );
+        assert_eq!(
+            policy_for_mode("anything-else").name(),
+            "PermissivePersonalPolicy"
+        );
+        let local_native = policy_view(PluginOrigin::Local, "native", &[]);
+        assert!(!policy_for_mode("strict").evaluate(&local_native).allowed);
+        assert!(
+            policy_for_mode("permissive")
+                .evaluate(&local_native)
+                .allowed
+        );
+    }
+
+    #[test]
+    fn scan_plugins_with_origin_marks_builtin_and_local_rows() {
+        assert_eq!(PluginOrigin::Builtin.as_str(), "builtin");
+        assert_eq!(PluginOrigin::Local.as_str(), "local");
+        let builtin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins-builtin");
+        let builtin_list = scan_plugins_with_origin(&builtin_root, PluginOrigin::Builtin);
+        assert_eq!(builtin_list.len(), 11);
+        assert!(builtin_list
+            .iter()
+            .all(|p| p.origin == PluginOrigin::Builtin));
+        assert!(scan_plugins(&builtin_root)
+            .iter()
+            .all(|p| p.origin == PluginOrigin::Builtin));
+
+        let root = temp_plugins_root("origin-local");
+        let dir = plugin_dir_in(&root, "local-plugin");
+        write_manifest(&dir, &manifest_with(&[], &[]));
+        let local = scan_plugins_with_origin(&root, PluginOrigin::Local);
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].origin, PluginOrigin::Local);
+        assert!(local[0].valid, "{:?}", local[0].errors);
+        assert_eq!(local[0].capability_scope, "sandbox");
+        assert!(local[0].native_bindings.is_empty());
+        assert!(local[0].keywords.is_empty());
+        assert!(!local[0].policy_blocked);
+        assert!(local[0].policy_errors.is_empty());
+        let as_builtin = scan_plugins_with_origin(&root, PluginOrigin::Builtin);
+        assert_eq!(as_builtin[0].origin, PluginOrigin::Builtin);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_plugins_with_origin_marks_parse_error_rows() {
+        let root = temp_plugins_root("origin-parse-error");
+        let dir = plugin_dir_in(&root, "broken-plugin");
+        std::fs::write(dir.join(MANIFEST_FILE), "{ not json").unwrap();
+        let list = scan_plugins_with_origin(&root, PluginOrigin::Local);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].origin, PluginOrigin::Local);
+        assert!(!list[0].valid);
+        assert_eq!(list[0].capability_scope, "sandbox");
+        assert!(list[0].native_bindings.is_empty());
+        assert!(list[0].keywords.is_empty());
+        assert!(!list[0].policy_blocked);
+        assert!(list[0].policy_errors.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_plugins_with_policy_applies_policy_to_each_row() {
+        let root = temp_plugins_root("policy-scan");
+        let dir = plugin_dir_in(&root, "policy-plugin");
+        write_manifest(
+            &dir,
+            &manifest_with_capability(Some("native"), &["helper:network"]),
+        );
+        let blocked = scan_plugins_with_policy(&root, PluginOrigin::Local, &StrictSandboxPolicy);
+        assert_eq!(blocked.len(), 1);
+        assert!(blocked[0].valid);
+        assert!(blocked[0].policy_blocked);
+        assert!(!blocked[0].policy_errors.is_empty());
+        let allowed =
+            scan_plugins_with_policy(&root, PluginOrigin::Local, &PermissivePersonalPolicy);
+        assert!(!allowed[0].policy_blocked);
+        assert!(allowed[0].policy_errors.is_empty());
+
+        let builtin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins-builtin");
+        let builtin =
+            scan_plugins_with_policy(&builtin_root, PluginOrigin::Builtin, &StrictSandboxPolicy);
+        assert_eq!(builtin.len(), 11);
+        assert!(builtin.iter().all(|p| !p.policy_blocked));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deserializes_v16_manifest_fields_in_camel_case() {
+        let raw = r#"{
+            "id": "useful.test-plugin",
+            "name": "Test",
+            "version": "1.0.0",
+            "description": "test",
+            "entry": "ui/index.html",
+            "sidebar": { "label": "Test", "group": "network" },
+            "capabilityScope": "native",
+            "nativeBindings": ["helper:network"],
+            "keywords": ["测试", "test"]
+        }"#;
+        let m: PluginManifest = serde_json::from_str(raw).unwrap();
+        assert_eq!(m.sidebar.unwrap().group.as_deref(), Some("network"));
+        assert_eq!(m.capability_scope.as_deref(), Some("native"));
+        assert_eq!(m.native_bindings, vec!["helper:network".to_string()]);
+        assert_eq!(
+            m.keywords,
+            Some(vec!["测试".to_string(), "test".to_string()])
+        );
     }
 }

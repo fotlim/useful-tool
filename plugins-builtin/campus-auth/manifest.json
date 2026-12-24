@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "useful.campus-auth",
+  "name": "校园网认证",
+  "version": "1.0.0",
+  "description": "Dr.COM 校园网自动登录、心跳保持与断线重连。",
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "sidebar": { "label": "校园网认证", "icon": "wifi", "order": 10, "defaultPinned": true, "group": "network" },
+  "capabilityScope": "native",
+  "nativeBindings": ["dpapi:campus-auth", "helper:network"],
+  "permissions": ["network.local", "storage.kv"],
+  "hostApi": ["theme.tokens", "tray.notify"],
+  "keywords": ["drcom", "校园网", "自动登录", "心跳", "认证", "campus"]
+}

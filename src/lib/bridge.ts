@@ -9,6 +9,7 @@
  */
 
 import { DEFAULT_APP_CONFIG, normalizeAppConfig, type AppConfig } from './app-config'
+import { PLUGIN_META, PLUGIN_ROUTE_KEYS } from './routes'
 
 export type { AppConfig } from './app-config'
 
@@ -59,8 +60,15 @@ export interface PluginView {
     icon?: string | null
     order?: number | null
     defaultPinned?: boolean
+    group?: string | null
   } | null
   allowedHosts?: string[]
+  origin: 'builtin' | 'local'
+  capabilityScope: 'sandbox' | 'native'
+  nativeBindings: string[]
+  keywords: string[]
+  policyBlocked: boolean
+  policyErrors: string[]
 }
 
 export interface SidecarStatus {
@@ -117,11 +125,36 @@ const memoryComponents = [
   sha256: null,
 }))
 
-const memoryPlugins: PluginView[] = [
-  { id: 'useful.hash-check', name: '文件哈希校验', version: '1.2.0', description: '拖入文件，一次算出 MD5 / SHA1 / SHA256。', entry: 'ui/index.html', permissions: ['fs.read', 'clipboard.write'], hostApi: ['theme.tokens'], enabled: true, valid: true, errors: [], dir: 'plugins-builtin/hash-check', sidebar: { label: '文件哈希校验', icon: 'fingerprint', order: 10, defaultPinned: true } },
-  { id: 'useful.lan-share', name: '局域网文件互传', version: '1.0.3', description: '同局域网设备之间直接收发文件，不经过云端。', entry: 'ui/index.html', permissions: ['network.local', 'fs.write'], hostApi: ['theme.tokens', 'tray.notify'], enabled: true, valid: true, errors: [], dir: 'plugins-builtin/lan-share', sidebar: { label: '局域网文件互传', icon: 'send', order: 20, defaultPinned: true } },
-  { id: 'useful.qr-kit', name: '二维码工具', version: '1.1.0', description: '文本 / 链接一键生成二维码，也能从图片识别。', entry: 'ui/index.html', permissions: ['clipboard.read', 'fs.write'], hostApi: ['theme.tokens'], enabled: true, valid: true, errors: [], dir: 'plugins-builtin/qr-kit', sidebar: { label: '二维码工具', icon: 'qrcode', order: 30, defaultPinned: true } },
-]
+const memoryPlugins: PluginView[] = PLUGIN_ROUTE_KEYS.map((key) => {
+  const meta = PLUGIN_META[key]
+  return {
+    id: meta.id,
+    name: meta.name,
+    version: meta.version,
+    description: meta.description,
+    entry: 'ui/index.html',
+    permissions: meta.permissions,
+    hostApi: meta.hostApi,
+    enabled: true,
+    valid: true,
+    errors: [],
+    dir: `plugins-builtin/${meta.id.split('.')[1] ?? key}`,
+    sidebar: {
+      label: meta.sidebarLabel,
+      icon: meta.sidebarIcon,
+      order: meta.order,
+      defaultPinned: meta.defaultPinned,
+      group: meta.group,
+    },
+    allowedHosts: meta.allowedHosts ?? [],
+    origin: 'builtin',
+    capabilityScope: meta.capabilityScope,
+    nativeBindings: meta.nativeBindings ?? [],
+    keywords: meta.keywords,
+    policyBlocked: false,
+    policyErrors: [],
+  }
+})
 
 const mockListeners = new Map<string, Set<(payload: unknown) => void>>()
 
@@ -143,6 +176,8 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
       return String(args?.defaultPath || 'D:\\UsefulTool\\components')
     case 'app_open_path':
       return true
+    case 'tray_refresh':
+      return null
     case 'logs_query':
       return memoryLogs
     case 'logs_clear':
@@ -215,6 +250,7 @@ export const bridge = {
       return Array.isArray(picked) ? (picked[0] ?? null) : picked
     },
     openPath: (path: string) => invoke<boolean>('app_open_path', { path }),
+    refreshTray: () => invoke<void>('tray_refresh'),
   },
   logs: {
     query: (opts?: { limit?: number; module?: string; level?: string }) =>

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "useful.bookmarks",
+  "name": "书签管理",
+  "version": "1.0.0",
+  "description": "读取浏览器书签，扫描失效链接与重复项并分类整理。",
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "sidebar": { "label": "书签管理", "icon": "bookmark", "order": 30, "defaultPinned": true, "group": "files" },
+  "capabilityScope": "sandbox",
+  "permissions": ["fs.read", "storage.kv"],
+  "hostApi": ["theme.tokens"],
+  "keywords": ["书签", "死链", "重复", "chrome", "edge", "firefox", "bookmark"]
+}

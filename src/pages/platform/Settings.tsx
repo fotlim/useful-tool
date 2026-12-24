@@ -24,7 +24,7 @@ import {
 import { Badge, Button, Card, IconTile, Input, Kbd, PageHeader, SectionHeading, Switch, cn } from '../../components/ui'
 import { PathField } from '../../components/PathField'
 import { DEFAULT_GREETING, useApp, type ThemeSetting } from '../../lib/app-context'
-import { ZOOM_LEVELS } from '../../lib/app-config'
+import { ZOOM_LEVELS, type PluginTrustMode } from '../../lib/app-config'
 import { SpikeMark } from '../../components/AppShell'
 
 const DEFAULT_DATA_DIR = 'D:\\UsefulTool\\data'
@@ -38,6 +38,31 @@ const THEME_OPTIONS: Array<{
   { id: 'light', label: '浅色', description: '奶油画布，日间默认', icon: Sun },
   { id: 'dark', label: '深色', description: '深色表面，夜间更护眼', icon: Moon },
   { id: 'system', label: '跟随系统', description: '随 Windows 设置自动切换', icon: Monitor },
+]
+
+const PLUGIN_TRUST_OPTIONS: Array<{
+  id: PluginTrustMode
+  label: string
+  summary: string
+  description: string
+  policy: string
+}> = [
+  {
+    id: 'permissive',
+    label: '个人宽松模式',
+    summary: '个人自用',
+    description:
+      '所有通过格式与权限白名单校验的插件一视同仁，本地插件也可以使用 capabilityScope native / nativeBindings。适合个人自用、信任本机插件。',
+    policy: 'PermissivePersonalPolicy',
+  },
+  {
+    id: 'strict',
+    label: '严格隔离模式',
+    summary: '公开分享',
+    description:
+      '仅 builtin / 预装插件可使用 capabilityScope native / nativeBindings；外部 local 插件申请 native / nativeBindings 会被拦截并标记为策略错误。适合公开分享、安装未知插件。',
+    policy: 'StrictSandboxPolicy',
+  },
 ]
 
 const SHORTCUTS = [
@@ -155,6 +180,16 @@ export function Settings() {
     toast(`已切换为「${label}」主题`, 'success')
   }
 
+  const setPluginTrustMode = (mode: PluginTrustMode) => {
+    if (config.pluginTrustMode === mode) return
+    updateConfig((prev) => ({ ...prev, pluginTrustMode: mode }))
+    toast(`已切换为「${mode === 'strict' ? '严格隔离模式' : '个人宽松模式'}」`, 'success')
+  }
+
+  const toggleStrictIsolation = (strict: boolean) => {
+    setPluginTrustMode(strict ? 'strict' : 'permissive')
+  }
+
   const resetDefaults = () => {
     setTheme('light')
     setGreeting(DEFAULT_GREETING)
@@ -167,6 +202,7 @@ export function Settings() {
       closeToTray: true,
       trayIcon: true,
       portableMode: false,
+      pluginTrustMode: 'permissive',
     }))
     setTrayOpen(true)
     setTrayProxy(true)
@@ -322,6 +358,69 @@ export function Settings() {
           </p>
         </Panel>
 
+        {/* ---- plugin trust policy ---- */}
+        <Panel
+          className="col-span-12"
+          title="插件与安全"
+          description="插件信任策略决定本地插件能否使用原生能力，也是分享插件包时的安全边界。"
+          action={<ShieldCheck className="h-4 w-4 text-muted" strokeWidth={1.7} />}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-hairline-soft bg-surface-soft px-4 py-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="type-title-sm text-ink" data-testid="plugin-trust-current">
+                  当前：{config.pluginTrustMode === 'strict' ? '严格隔离模式' : '个人宽松模式'}
+                </span>
+                <Badge tone={config.pluginTrustMode === 'strict' ? 'warning' : 'success'} dot>
+                  {config.pluginTrustMode === 'strict' ? '严格隔离' : '个人宽松'}
+                </Badge>
+              </div>
+              <p className="mt-0.5 text-[12px] leading-[1.55] text-muted">
+                当前策略保存在 AppConfig.pluginTrustMode（config.json），修改立即生效并随配置持久化。
+              </p>
+            </div>
+            <span data-testid="plugin-trust-switch" className="flex shrink-0 items-center gap-2.5">
+              <span className="text-[12.5px] font-medium text-ink">启用严格隔离模式</span>
+              <Switch checked={config.pluginTrustMode === 'strict'} onChange={toggleStrictIsolation} label="启用严格隔离模式" />
+            </span>
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-3" role="radiogroup" aria-label="插件信任模式">
+            {PLUGIN_TRUST_OPTIONS.map((option) => {
+              const active = config.pluginTrustMode === option.id
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  data-testid={`plugin-trust-${option.id}`}
+                  onClick={() => setPluginTrustMode(option.id)}
+                  className={cn(
+                    'rounded-lg border-2 p-4 text-left transition-colors',
+                    active ? 'border-primary bg-surface-soft' : 'border-hairline bg-canvas hover:border-muted-soft',
+                  )}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="type-title-sm text-ink">{option.label}</span>
+                    <Badge tone={option.id === 'strict' ? 'warning' : 'success'}>{option.summary}</Badge>
+                    {active && (
+                      <span className="ml-auto inline-flex h-5 w-5 items-center justify-center rounded-full bg-primary text-on-primary">
+                        <Check className="h-3 w-3" strokeWidth={3} />
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1.5 text-[12.5px] leading-[1.55] text-muted">{option.description}</p>
+                  <p className="mt-2 font-mono text-[11px] text-muted-soft">PluginPolicy · {option.policy}</p>
+                </button>
+              )
+            })}
+          </div>
+          <p className="mt-3 text-[11.5px] leading-[1.6] text-muted-soft">
+            对应 Rust PluginPolicy：PermissivePersonalPolicy / StrictSandboxPolicy。个人宽松模式适合个人自用；严格隔离模式仅允许 builtin 预装插件使用 native / nativeBindings，适合分享给他人。
+          </p>
+        </Panel>
+
         {/* ---- startup & tray switches ---- */}
         <Panel
           className="col-span-7"
@@ -403,15 +502,18 @@ export function Settings() {
                     <span className="flex-1">一键释放内存</span>
                     <span className="text-[12px] text-on-dark-soft">2.4 GB</span>
                   </button>
-                  <button
-                    type="button"
-                    className={TRAY_ITEM_CLASS}
-                    onClick={() => toast('校园网：已认证 · 心跳正常', 'info')}
-                  >
-                    <Wifi className="h-4 w-4 text-on-dark-soft" strokeWidth={1.8} />
-                    <span className="flex-1">校园网</span>
-                    <span className="text-[12px] text-accent-teal">已认证</span>
-                  </button>
+                  {(config.pluginStates['useful.campus-auth']?.enabled ?? true) && (
+                    <button
+                      type="button"
+                      data-testid="tray-preview-campus"
+                      className={TRAY_ITEM_CLASS}
+                      onClick={() => toast('校园网：已认证 · 心跳正常', 'info')}
+                    >
+                      <Wifi className="h-4 w-4 text-on-dark-soft" strokeWidth={1.8} />
+                      <span className="flex-1">校园网</span>
+                      <span className="text-[12px] text-accent-teal">已认证</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={TRAY_ITEM_CLASS}
@@ -589,9 +691,9 @@ export function Settings() {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <span className="type-title-md text-ink">Useful Tool</span>
-                <Badge tone="coral">Phase 1.5</Badge>
+                <Badge tone="coral">Phase 1.6</Badge>
               </div>
-              <p className="mt-0.5 text-[12px] text-muted">v0.1.0 · Phase 1.5</p>
+              <p className="mt-0.5 text-[12px] text-muted">v0.1.0 · Phase 1.6</p>
             </div>
           </div>
           <p className="mt-3 text-[13px] text-body">把复杂留给底层，把简单留给桌面。</p>
@@ -611,7 +713,7 @@ export function Settings() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => toast('当前已是最新版本 v0.1.0（Phase 1.5）', 'success')}
+              onClick={() => toast('当前已是最新版本 v0.1.0（Phase 1.6）', 'success')}
             >
               <RefreshCw className="h-3.5 w-3.5" />
               检查更新
