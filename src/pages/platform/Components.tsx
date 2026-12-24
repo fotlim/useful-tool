@@ -7,6 +7,7 @@ import {
   Download,
   FileText,
   Film,
+  FolderOpen,
   Globe2,
   HardDrive,
   HeartPulse,
@@ -16,8 +17,11 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react'
-import { Badge, Button, Card, IconTile, PageHeader, Progress, SectionHeading, Switch, cn } from '../../components/ui'
+import { Badge, Button, Card, IconTile, Input, PageHeader, Progress, SectionHeading, Switch, cn } from '../../components/ui'
+import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
+import { PathField } from '../../components/PathField'
 import { useApp } from '../../lib/app-context'
+import type { EngineId } from '../../lib/app-config'
 
 type CompId = 'mihomo' | 'aria2c' | 'openlist' | 'ytdlp' | 'ncmdump' | 'ffmpeg' | 'pandoc'
 
@@ -142,12 +146,37 @@ interface DownloadTask {
 
 const TICK_MS = 350
 
+/* Phase 1.5：组件表列宽 —— 1440 与 125% 缩放下都能完整落在内容区内。 */
+const ROW_GRID =
+  'grid grid-cols-[minmax(0,1.5fr)_84px_92px_minmax(0,1.15fr)_60px_188px] items-center gap-x-2'
+
+/** 把 componentRoot 显示为路径前缀：默认值 bin → ./bin，其余原样显示。 */
+function formatComponentRoot(root: string): string {
+  const trimmed = root.trim()
+  if (!trimmed) return './bin'
+  const bare = trimmed.replace(/[\\/]+$/, '') || trimmed
+  if (bare.startsWith('./') || bare.startsWith('.\\')) return bare
+  if (/^[A-Za-z]:/.test(bare) || bare.startsWith('\\\\') || bare.startsWith('/')) return bare
+  return `./${bare}`
+}
+
+/** 托管路径 = 当前组件仓库目录 + 可执行文件名。 */
+function managedExePath(rootLabel: string, fallbackPath: string): string {
+  const file = fallbackPath.split(/[\\/]/).pop() || fallbackPath
+  const base = rootLabel.replace(/[\\/]+$/, '')
+  return base.includes('\\') ? `${base}\\${file}` : `${base}/${file}`
+}
+
 export function Components() {
-  const { toast } = useApp()
+  const { toast, config, updateConfig } = useApp()
   const [components, setComponents] = useState<ComponentState[]>(() => INITIAL_COMPONENTS.map((c) => ({ ...c })))
   const [tasks, setTasks] = useState<DownloadTask[]>([])
   const [checking, setChecking] = useState(false)
   const announcedRef = useRef<Set<string>>(new Set())
+
+  const rootLabel = formatComponentRoot(config.componentRoot)
+  const componentPathOf = (c: ComponentState) =>
+    (config.componentPaths[c.id] ?? '').trim() || managedExePath(rootLabel, c.path)
 
   const installedCount = components.filter((c) => c.installed).length
   const runningCount = components.filter((c) => c.running).length
@@ -194,7 +223,7 @@ export function Components() {
             {
               id: c.id,
               name: c.name,
-              path: c.path,
+              path: componentPathOf(c),
               totalMB: c.sizeMB,
               pct: 0,
               speed: Number((c.sizeMB / 7).toFixed(1)),
@@ -203,6 +232,28 @@ export function Components() {
           ],
     )
     toast(`开始下载 ${c.name} · ${c.sizeMB} MB`, 'info')
+  }
+
+  const updateComponentRoot = (value: string) => {
+    updateConfig((prev) => ({ ...prev, componentRoot: value }))
+  }
+
+  const updateComponentPath = (id: CompId, value: string) => {
+    updateConfig((prev) => {
+      const next = { ...prev.componentPaths }
+      if (value.trim()) next[id] = value
+      else delete next[id]
+      return { ...prev, componentPaths: next }
+    })
+  }
+
+  const restoreComponentPath = (c: ComponentState) => {
+    updateConfig((prev) => {
+      const next = { ...prev.componentPaths }
+      delete next[c.id]
+      return { ...prev, componentPaths: next }
+    })
+    toast(`已恢复 ${c.name} 的托管路径`, 'success')
   }
 
   const cancelDownload = (id: CompId) => {
@@ -248,7 +299,7 @@ export function Components() {
       <PageHeader
         eyebrow="底座与设置 · COMPONENTS"
         title="组件管理"
-        description="7 个核心组件，按需下载、随用随启。所有二进制都在程序目录的 ./bin 下，离线可用。"
+        description="7 个核心组件，按需下载、随用随启。默认从可配置的全局组件仓库加载（默认 bin/），也支持为单个组件指定本机 .exe 路径。"
         actions={
           <>
             <Button variant="secondary" onClick={checkUpdates} data-testid="check-updates">
@@ -263,8 +314,34 @@ export function Components() {
         }
       />
 
+      {/* ---- global component repository ---- */}
+      <Card className="mb-4 p-5" data-testid="component-root-card">
+        <div className="flex items-start gap-3">
+          <IconTile tone="card">
+            <FolderOpen className="h-[18px] w-[18px]" strokeWidth={1.7} />
+          </IconTile>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="type-title-md text-ink">全局组件仓库目录</h2>
+              <Badge tone="outline">托管目录</Badge>
+            </div>
+            <p className="mt-0.5 text-[12.5px] leading-[1.55] text-muted">
+              所有托管二进制都下载到这里；默认 <span className="font-mono text-ink">bin/</span>（相对程序目录），也可填写绝对路径。
+              单个组件可在下方「本机程序」中另填本机 .exe 路径。
+            </p>
+            <PathField
+              className="mt-2.5"
+              value={config.componentRoot}
+              onChange={updateComponentRoot}
+              testId="component-root-input"
+              placeholder="bin"
+            />
+          </div>
+        </div>
+      </Card>
+
       {/* ---- summary strip ---- */}
-      <section className="grid grid-cols-4 gap-4" aria-label="组件摘要">
+      <section className="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-4" aria-label="组件摘要">
         <Card className="flex items-center gap-4 p-4">
           <IconTile tone="card">
             <Package className="h-[18px] w-[18px]" strokeWidth={1.7} />
@@ -272,7 +349,7 @@ export function Components() {
           <div className="min-w-0">
             <div className="type-caption-upper text-muted">已安装 {installedCount}/7</div>
             <div className="ut-tnum type-display-sm text-ink">{installedCount}/7</div>
-            <div className="text-[12px] text-muted">{7 - installedCount} 个待下载 · ./bin</div>
+            <div className="truncate text-[12px] text-muted">{7 - installedCount} 个待下载 · {rootLabel}</div>
           </div>
         </Card>
         <Card tone="dark" className="flex items-center gap-4 p-4">
@@ -305,7 +382,7 @@ export function Components() {
           <div className="min-w-0">
             <div className="type-caption-upper text-muted">已安装占用</div>
             <div className="ut-tnum type-display-sm text-ink">{installedSize.toFixed(1)} MB</div>
-            <div className="text-[12px] text-muted">二进制目录 ./bin</div>
+            <div className="truncate text-[12px] text-muted">二进制目录 {rootLabel}</div>
           </div>
         </Card>
       </section>
@@ -323,7 +400,7 @@ export function Components() {
           </div>
         </div>
 
-        <div className="grid grid-cols-[minmax(220px,1.3fr)_104px_150px_158px_70px_150px] items-center gap-3 border-b border-hairline-soft bg-surface-soft px-5 py-2 type-caption-upper text-muted">
+        <div className={cn(ROW_GRID, 'border-b border-hairline-soft bg-surface-soft px-5 py-2 type-caption-upper text-muted')}>
           <span>组件</span>
           <span>版本</span>
           <span>状态</span>
@@ -336,101 +413,139 @@ export function Components() {
           const task = tasks.find((t) => t.id === c.id)
           const isDownloading = task?.status === 'downloading'
           const Icon = c.icon
+          const overridePath = (config.componentPaths[c.id] ?? '').trim()
+          const hasOverride = overridePath.length > 0
+          const displayPath = hasOverride ? overridePath : managedExePath(rootLabel, c.path)
 
           return (
             <div
               key={c.id}
               data-testid={`component-row-${c.id}`}
               className={cn(
-                'grid grid-cols-[minmax(220px,1.3fr)_104px_150px_158px_70px_150px] items-center gap-3 border-b border-hairline-soft px-5 py-3 transition-colors last:border-b-0',
+                'border-b border-hairline-soft px-5 py-3 transition-colors last:border-b-0',
                 isDownloading ? 'bg-surface-soft' : 'hover:bg-surface-soft',
               )}
             >
-              <div className="flex min-w-0 items-center gap-3">
-                <IconTile tone={c.running ? 'strong' : 'card'}>
-                  <Icon className="h-[18px] w-[18px]" strokeWidth={1.7} />
-                </IconTile>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[14px] font-medium text-ink">{c.name}</span>
-                    {c.heavy && <Badge tone="amber">重型</Badge>}
-                  </div>
-                  <div className="mt-0.5 truncate text-[12px] text-muted">
-                    {c.description}
-                    {typeof c.port === 'number' && ` · 端口 ${c.port}`}
-                  </div>
-                  {isDownloading && task && (
-                    <div className="mt-1.5 flex max-w-[230px] items-center gap-2">
-                      <Progress value={task.pct} className="flex-1" height={4} />
-                      <span className="ut-tnum w-9 shrink-0 text-right font-mono text-[11px] text-muted">
-                        {Math.round(task.pct)}%
-                      </span>
+              <div className={ROW_GRID}>
+                <div className="flex min-w-0 items-center gap-3">
+                  <IconTile tone={c.running ? 'strong' : 'card'}>
+                    <Icon className="h-[18px] w-[18px]" strokeWidth={1.7} />
+                  </IconTile>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[14px] font-medium text-ink">{c.name}</span>
+                      {c.heavy && <Badge tone="amber">重型</Badge>}
                     </div>
+                    <div className="mt-0.5 truncate text-[12px] text-muted">
+                      {c.description}
+                      {typeof c.port === 'number' && ` · 端口 ${c.port}`}
+                    </div>
+                    {isDownloading && task && (
+                      <div className="mt-1.5 flex max-w-[230px] items-center gap-2">
+                        <Progress value={task.pct} className="flex-1" height={4} />
+                        <span className="ut-tnum w-9 shrink-0 text-right font-mono text-[11px] text-muted">
+                          {Math.round(task.pct)}%
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="ut-tnum font-mono text-[12px] text-ink">{c.version}</span>
+                  {c.updatable && c.latest && <div className="mt-0.5 text-[11px] text-muted">最新 {c.latest}</div>}
+                </div>
+
+                <div>
+                  {isDownloading ? (
+                    <Badge tone="warning">下载中</Badge>
+                  ) : c.running ? (
+                    <Badge tone="success" dot>
+                      运行中
+                    </Badge>
+                  ) : !c.installed ? (
+                    <Badge tone="outline">未安装</Badge>
+                  ) : c.updatable ? (
+                    <span className="flex flex-wrap items-center gap-1">
+                      <Badge>已安装</Badge>
+                      <Badge tone="warning">可更新</Badge>
+                    </span>
+                  ) : c.port !== undefined ? (
+                    <Badge>已停止</Badge>
+                  ) : (
+                    <Badge>已安装</Badge>
+                  )}
+                </div>
+
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={cn('ut-codepath break-all', hasOverride ? 'text-ink' : 'text-body')}>{displayPath}</span>
+                    {hasOverride && <Badge tone="teal">本机路径</Badge>}
+                  </div>
+                  {hasOverride && <div className="mt-0.5 text-[11px] text-muted">使用本机程序</div>}
+                </div>
+
+                <span className="ut-tnum whitespace-nowrap text-right font-mono text-[12px] text-body">{c.sizeMB} MB</span>
+
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <EngineSettingsButton
+                    engine={c.id as EngineId}
+                    label="配置"
+                    testId={`component-config-${c.id}`}
+                    className="h-8! px-3! text-[13px]!"
+                  />
+                  {c.installed && c.port !== undefined && (
+                    <span className="flex items-center gap-2" data-testid={`component-toggle-${c.id}`}>
+                      <span className="text-[11px] text-muted">{c.running ? '运行中' : '已停止'}</span>
+                      <Switch checked={c.running} onChange={() => toggleService(c)} label={`启动或停止 ${c.name}`} />
+                    </span>
+                  )}
+                  {c.installed && c.updatable && (
+                    <Button size="sm" variant="secondary" onClick={() => applyUpdate(c)}>
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      更新
+                    </Button>
+                  )}
+                  {!c.installed && !isDownloading && (
+                    <Button size="sm" variant="primary" onClick={() => startDownload(c)} data-testid={`component-download-${c.id}`}>
+                      <Download className="h-3.5 w-3.5" />
+                      下载
+                    </Button>
+                  )}
+                  {isDownloading && (
+                    <Button size="sm" variant="ghost" onClick={() => cancelDownload(c.id)}>
+                      <X className="h-3.5 w-3.5" />
+                      取消
+                    </Button>
+                  )}
+                  {c.installed && !c.updatable && c.port === undefined && !isDownloading && (
+                    <span className="inline-flex items-center gap-1 text-[12px] text-muted">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      已就绪
+                    </span>
                   )}
                 </div>
               </div>
 
-              <div>
-                <span className="ut-tnum font-mono text-[12px] text-ink">{c.version}</span>
-                {c.updatable && c.latest && <div className="mt-0.5 text-[11px] text-muted">最新 {c.latest}</div>}
-              </div>
-
-              <div>
-                {isDownloading ? (
-                  <Badge tone="warning">下载中</Badge>
-                ) : c.running ? (
-                  <Badge tone="success" dot>
-                    运行中
-                  </Badge>
-                ) : !c.installed ? (
-                  <Badge tone="outline">未安装</Badge>
-                ) : c.updatable ? (
-                  <span className="flex flex-wrap items-center gap-1">
-                    <Badge>已安装</Badge>
-                    <Badge tone="warning">可更新</Badge>
-                  </span>
-                ) : c.port !== undefined ? (
-                  <Badge>已停止</Badge>
-                ) : (
-                  <Badge>已安装</Badge>
-                )}
-              </div>
-
-              <span className="whitespace-nowrap font-mono text-[12px] text-body">{c.path}</span>
-
-              <span className="ut-tnum text-right font-mono text-[12px] text-body">{c.sizeMB} MB</span>
-
-              <div className="flex justify-end gap-2">
-                {c.installed && c.port !== undefined && (
-                  <span className="flex items-center gap-2" data-testid={`component-toggle-${c.id}`}>
-                    <span className="text-[11px] text-muted">{c.running ? '运行中' : '已停止'}</span>
-                    <Switch checked={c.running} onChange={() => toggleService(c)} label={`启动或停止 ${c.name}`} />
-                  </span>
-                )}
-                {c.installed && c.updatable && (
-                  <Button size="sm" variant="secondary" onClick={() => applyUpdate(c)}>
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    更新
-                  </Button>
-                )}
-                {!c.installed && !isDownloading && (
-                  <Button size="sm" variant="primary" onClick={() => startDownload(c)} data-testid={`component-download-${c.id}`}>
-                    <Download className="h-3.5 w-3.5" />
-                    下载
-                  </Button>
-                )}
-                {isDownloading && (
-                  <Button size="sm" variant="ghost" onClick={() => cancelDownload(c.id)}>
-                    <X className="h-3.5 w-3.5" />
-                    取消
-                  </Button>
-                )}
-                {c.installed && !c.updatable && c.port === undefined && !isDownloading && (
-                  <span className="inline-flex items-center gap-1 text-[12px] text-muted">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    已就绪
-                  </span>
-                )}
+              <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-hairline-soft pt-2">
+                <span className="shrink-0 text-[11.5px] text-muted">本机程序</span>
+                <Input
+                  aria-label={`${c.name} 本机程序路径`}
+                  data-testid={`component-path-${c.id}`}
+                  value={config.componentPaths[c.id] ?? ''}
+                  onChange={(e) => updateComponentPath(c.id, e.target.value)}
+                  placeholder="留空使用托管路径"
+                  className="h-8 min-w-[180px] flex-1 px-2.5 font-mono text-[12px]"
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid={`component-restore-${c.id}`}
+                  disabled={!hasOverride}
+                  onClick={() => restoreComponentPath(c)}
+                >
+                  恢复托管路径
+                </Button>
               </div>
             </div>
           )

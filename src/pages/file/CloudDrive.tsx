@@ -34,6 +34,7 @@ import {
   cn,
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
+import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
 
 type MountProvider = 'aliyun' | 'baidu' | 'onedrive' | 'local' | 'webdav'
 type MountStatus = 'online' | 'syncing'
@@ -286,10 +287,13 @@ export function CloudDrive() {
         title="多网盘聚合"
         description="阿里云盘、百度网盘、OneDrive 与本地目录统一挂载、统一浏览，还能开一个本机 WebDAV 服务。"
         actions={
-          <Button variant="primary" onClick={() => setAddOpen(true)}>
-            <Plus className="h-4 w-4" />
-            添加挂载
-          </Button>
+          <>
+            <EngineSettingsButton engine="openlist" />
+            <Button variant="primary" onClick={() => setAddOpen(true)}>
+              <Plus className="h-4 w-4" />
+              添加挂载
+            </Button>
+          </>
         }
       />
 

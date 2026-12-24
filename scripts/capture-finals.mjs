@@ -1,10 +1,11 @@
 import { chromium } from 'playwright-core'
 import path from 'node:path'
 import { mkdirSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 const BASE = process.env.SMOKE_BASE || 'http://127.0.0.1:4173'
 const EDGE = process.env.EDGE_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
-const OUT = path.resolve('..', 'screenshots')
+const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'screenshots')
 mkdirSync(OUT, { recursive: true })
 
 const browser = await chromium.launch({ executablePath: EDGE, headless: true })
@@ -123,6 +124,63 @@ for (const [name, route, ctx] of ROUTES) {
   await page.getByRole('button', { name: '一键释放内存' }).first().click()
   await page.waitForTimeout(1400)
   await shot(page, '33-memory-released.png')
+}
+
+// Phase 1.5 key-upgrade shots
+{
+  const page = await open(light, 'plugins')
+  await page.screenshot({ path: path.join(OUT, '38-phase15-plugins-management.png') })
+  console.log('saved', '38-phase15-plugins-management.png')
+  await page.getByRole('tab', { name: '开发与规范' }).click()
+  await page.waitForTimeout(250)
+  await shot(page, '42-phase15-plugin-dev-spec.png')
+}
+{
+  const page = await open(light, 'dashboard')
+  await page.evaluate(() => {
+    const nav = document.querySelector('aside nav')
+    nav.style.scrollBehavior = 'auto'
+    document.querySelector('[data-testid="extensions-group-toggle"]')?.scrollIntoView({ block: 'center' })
+  })
+  await page.waitForTimeout(200)
+  await shot(page, '39-phase15-extensions-sidebar.png')
+}
+{
+  const page = await open(light, 'components')
+  await page.locator('[data-testid="component-config-aria2c"]').click()
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: path.join(OUT, '40-phase15-engine-settings-drawer.png') })
+  console.log('saved', '40-phase15-engine-settings-drawer.png')
+  await page.close()
+}
+{
+  const page = await open(light, 'settings')
+  await page.locator('[data-testid="zoom-125"]').click()
+  await page.waitForTimeout(250)
+  await page.screenshot({ path: path.join(OUT, '41-phase15-zoom-125.png') })
+  console.log('saved', '41-phase15-zoom-125.png')
+  await page.locator('[data-testid="zoom-100"]').click()
+  await page.waitForTimeout(150)
+  await page.close()
+}
+{
+  const page = await open(light, 'downloader')
+  await page.getByRole('button', { name: '新建任务' }).first().click()
+  await page.waitForTimeout(200)
+  await page.locator('[data-testid="curl-input"]').fill(
+    "curl 'https://example.com/files/archive.zip' -H 'Referer: https://example.com/page' -H 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -H 'Authorization: Bearer demo-token' -b 'sid=abc123; theme=light'",
+  )
+  await page.locator('[data-testid="curl-parse-button"]').click()
+  await page.waitForTimeout(250)
+  await page.screenshot({ path: path.join(OUT, '43-phase15-curl-preview.png') })
+  console.log('saved', '43-phase15-curl-preview.png')
+  await page.close()
+}
+{
+  const page = await open(light, 'memory')
+  await page.screenshot({ path: path.join(OUT, '44-phase15-memory-areas.png') })
+  console.log('saved', '44-phase15-memory-areas.png')
+  await page.close()
 }
 
 await browser.close()

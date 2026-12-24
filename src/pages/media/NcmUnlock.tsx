@@ -29,6 +29,7 @@ import {
   cn,
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
+import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
 
 /* --------------------------------------------------------------------------
    Data
@@ -221,6 +222,7 @@ export function NcmUnlock() {
         description="网易云音乐 .ncm 加密文件一键还原为 FLAC / MP3。ncmdump 在本机离线运行，文件不会离开这台电脑。"
         actions={
           <>
+            <EngineSettingsButton engine="ncmdump" />
             <span className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted">
               <ShieldCheck className="h-3.5 w-3.5 text-success" /> ncmdump 1.9.3 · 本地引擎
             </span>

@@ -58,7 +58,8 @@ body {
   background: var(--c-bg);
   color: var(--c-fg);
   font-family: var(--ut-font-sans);
-  font-size: 14px;
+  /* Phase 1.5：桌面高分屏阅读舒适度微调（原 14px → 15px，字体族与字重不变）。 */
+  font-size: 15px;
   line-height: 1.55;
   font-variant-numeric: lining-nums tabular-nums;
   -webkit-font-smoothing: antialiased;
@@ -161,17 +162,17 @@ button:disabled {
   line-height: 1.55;
 }
 .type-body-sm {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 400;
   line-height: 1.55;
 }
 .type-caption {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
   line-height: 1.4;
 }
 .type-caption-upper {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   line-height: 1.4;
   letter-spacing: 1.5px;
@@ -179,17 +180,17 @@ button:disabled {
 }
 .type-code {
   font-family: var(--ut-font-mono);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 400;
   line-height: 1.6;
 }
 .type-button {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
   line-height: 1;
 }
 .type-nav {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
   line-height: 1.4;
 }
@@ -323,7 +324,43 @@ button:disabled {
 /* Prevent long paths from breaking table layout */
 .ut-codepath {
   font-family: var(--ut-font-mono);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.6;
   word-break: break-all;
+}
+
+/* Phase 1.5：次级说明文字与控件字号下限（仅抬高最小号，设计 Token 的色彩、字重、层级不动）。 */
+.text-\[11px\],
+.text-\[11\.5px\] {
+  font-size: 12px;
+}
+.text-\[12px\] {
+  font-size: 12.5px;
+}
+.text-\[12\.5px\] {
+  font-size: 13px;
+}
+
+/* Phase 1.5：侧栏极细暖灰滚动条（导航内部平滑滚动，底部核心引擎卡不受影响）。 */
+.ut-sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--c-muted-soft) 55%, transparent) transparent;
+  scroll-behavior: smooth;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.ut-sidebar-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.ut-sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ut-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--c-muted-soft) 55%, transparent);
+  border: 0;
+  border-radius: 9999px;
+}
+.ut-sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--c-muted);
 }

@@ -8,17 +8,9 @@
  * 页面组件不得直接 import @tauri-apps/api —— 只有本模块可以做这件事。
  */
 
-export interface AppConfig {
-  theme: 'light' | 'dark' | 'system'
-  greeting: string
-  closeToTray: boolean
-  launchAtLogin: boolean
-  silentAutostart: boolean
-  trayIcon: boolean
-  portableMode: boolean
-  windowWidth: number
-  windowHeight: number
-}
+import { DEFAULT_APP_CONFIG, normalizeAppConfig, type AppConfig } from './app-config'
+
+export type { AppConfig } from './app-config'
 
 export interface AppSnapshot {
   version: string
@@ -62,6 +54,13 @@ export interface PluginView {
   valid: boolean
   errors: string[]
   dir: string
+  sidebar?: {
+    label: string
+    icon?: string | null
+    order?: number | null
+    defaultPinned?: boolean
+  } | null
+  allowedHosts?: string[]
 }
 
 export interface SidecarStatus {
@@ -85,19 +84,7 @@ export function isTauri(): boolean {
 /* Browser fallback: in-memory demo data (the original 41 UI smoke relies on)  */
 /* -------------------------------------------------------------------------- */
 
-const defaultConfig: AppConfig = {
-  theme: 'light',
-  greeting: '你好，欢迎回来。',
-  closeToTray: true,
-  launchAtLogin: false,
-  silentAutostart: true,
-  trayIcon: true,
-  portableMode: false,
-  windowWidth: 1440,
-  windowHeight: 900,
-}
-
-let memoryConfig: AppConfig = { ...defaultConfig }
+let memoryConfig: AppConfig = normalizeAppConfig(DEFAULT_APP_CONFIG)
 let memoryLogs: LogEntry[] = [
   { seq: 1, timestamp: Date.now(), level: 'INFO', module: 'app', message: 'Useful Tool 已就绪（浏览器演示模式）' },
 ]
@@ -131,9 +118,9 @@ const memoryComponents = [
 }))
 
 const memoryPlugins: PluginView[] = [
-  { id: 'useful.hash-check', name: '文件哈希校验', version: '1.2.0', description: '拖入文件，一次算出 MD5 / SHA1 / SHA256。', entry: 'ui/index.html', permissions: ['fs.read', 'clipboard.write'], hostApi: ['theme.tokens'], enabled: true, valid: true, errors: [], dir: 'plugins-builtin/hash-check' },
-  { id: 'useful.lan-share', name: '局域网文件互传', version: '1.0.3', description: '同局域网设备之间直接收发文件，不经过云端。', entry: 'ui/index.html', permissions: ['network.local', 'fs.write'], hostApi: ['theme.tokens', 'tray.notify'], enabled: true, valid: true, errors: [], dir: 'plugins-builtin/lan-share' },
-  { id: 'useful.qr-kit', name: '二维码工具', version: '1.1.0', description: '文本 / 链接一键生成二维码，也能从图片识别。', entry: 'ui/index.html', permissions: ['clipboard.read', 'fs.write'], hostApi: ['theme.tokens'], enabled: true, valid: true, errors: [], dir: 'plugins-builtin/qr-kit' },
+  { id: 'useful.hash-check', name: '文件哈希校验', version: '1.2.0', description: '拖入文件，一次算出 MD5 / SHA1 / SHA256。', entry: 'ui/index.html', permissions: ['fs.read', 'clipboard.write'], hostApi: ['theme.tokens'], enabled: true, valid: true, errors: [], dir: 'plugins-builtin/hash-check', sidebar: { label: '文件哈希校验', icon: 'fingerprint', order: 10, defaultPinned: true } },
+  { id: 'useful.lan-share', name: '局域网文件互传', version: '1.0.3', description: '同局域网设备之间直接收发文件，不经过云端。', entry: 'ui/index.html', permissions: ['network.local', 'fs.write'], hostApi: ['theme.tokens', 'tray.notify'], enabled: true, valid: true, errors: [], dir: 'plugins-builtin/lan-share', sidebar: { label: '局域网文件互传', icon: 'send', order: 20, defaultPinned: true } },
+  { id: 'useful.qr-kit', name: '二维码工具', version: '1.1.0', description: '文本 / 链接一键生成二维码，也能从图片识别。', entry: 'ui/index.html', permissions: ['clipboard.read', 'fs.write'], hostApi: ['theme.tokens'], enabled: true, valid: true, errors: [], dir: 'plugins-builtin/qr-kit', sidebar: { label: '二维码工具', icon: 'qrcode', order: 30, defaultPinned: true } },
 ]
 
 const mockListeners = new Map<string, Set<(payload: unknown) => void>>()
@@ -147,11 +134,15 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
     case 'app_get_snapshot':
       return { version: '0.1.0', config: memoryConfig, dataDir: 'D:\\UsefulTool\\data', portable: false } satisfies AppSnapshot
     case 'app_set_config':
-      if (args?.config) memoryConfig = args.config as AppConfig
+      if (args?.config) memoryConfig = normalizeAppConfig(args.config)
       return { version: '0.1.0', config: memoryConfig, dataDir: 'D:\\UsefulTool\\data', portable: false } satisfies AppSnapshot
     case 'app_reset_config':
-      memoryConfig = { ...defaultConfig }
+      memoryConfig = normalizeAppConfig(DEFAULT_APP_CONFIG)
       return { version: '0.1.0', config: memoryConfig, dataDir: 'D:\\UsefulTool\\data', portable: false } satisfies AppSnapshot
+    case 'app_pick_directory':
+      return String(args?.defaultPath || 'D:\\UsefulTool\\components')
+    case 'app_open_path':
+      return true
     case 'logs_query':
       return memoryLogs
     case 'logs_clear':
@@ -173,7 +164,7 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
     case 'plugin_validate_json':
       return JSON.parse(String(args?.raw ?? '{}'))
     case 'helper_actions':
-      return ['memory.trim_working_set', 'net.flush_dns', 'net.reset_winsock', 'net.reset_tcpip', 'net.reset_network_adapter', 'net.reset_proxy', 'hosts.apply', 'hosts.restore', 'autostart.set_hklm', 'proxy.tun_enable', 'proxy.tun_disable']
+      return ['memory.trim_working_set', 'memory.clean', 'net.flush_dns', 'net.reset_winsock', 'net.reset_tcpip', 'net.reset_network_adapter', 'net.reset_proxy', 'hosts.apply', 'hosts.restore', 'autostart.set_hklm', 'proxy.tun_enable', 'proxy.tun_disable']
     case 'helper_available':
       return false
     case 'helper_call':
@@ -211,6 +202,19 @@ export const bridge = {
     getSnapshot: () => invoke<AppSnapshot>('app_get_snapshot'),
     setConfig: (config: AppConfig) => invoke<AppSnapshot>('app_set_config', { config }),
     resetConfig: () => invoke<AppSnapshot>('app_reset_config'),
+    pickDirectory: async (defaultPath?: string): Promise<string | null> => {
+      if (!isTauri()) return defaultPath || 'D:\\UsefulTool\\components'
+      const picked = await invoke<string | string[] | null>('plugin:dialog|open', {
+        options: {
+          directory: true,
+          multiple: false,
+          title: '选择目录',
+          ...(defaultPath ? { defaultPath } : {}),
+        },
+      })
+      return Array.isArray(picked) ? (picked[0] ?? null) : picked
+    },
+    openPath: (path: string) => invoke<boolean>('app_open_path', { path }),
   },
   logs: {
     query: (opts?: { limit?: number; module?: string; level?: string }) =>
@@ -237,6 +241,13 @@ export const bridge = {
     call: (action: string, params?: unknown) => invoke<unknown>('helper_call', { action, params }),
   },
   window: {
+    setZoom: async (zoomPercent: number) => {
+      if (isTauri()) {
+        await invoke<void>('window_set_zoom', { zoomPercent })
+      } else {
+        document.documentElement.style.setProperty('zoom', String(zoomPercent / 100))
+      }
+    },
     minimize: async () => {
       if (!isTauri()) return
       const { getCurrentWindow } = await import('@tauri-apps/api/window')

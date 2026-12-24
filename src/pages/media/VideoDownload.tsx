@@ -36,6 +36,7 @@ import {
   cn,
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
+import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
 
 /* --------------------------------------------------------------------------
    Data
@@ -375,6 +376,7 @@ export function VideoDownload() {
         description="粘贴视频链接，yt-dlp 负责解析。支持清晰度选择、音视频分离提取与字幕下载，挑好即可加入批量队列。"
         actions={
           <>
+            <EngineSettingsButton engine="ytdlp" />
             <span className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted">
               <StatusDot color="teal" pulse /> yt-dlp 2026.11.18 · 已就绪
             </span>

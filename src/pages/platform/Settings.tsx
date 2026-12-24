@@ -22,7 +22,9 @@ import {
   Wifi,
 } from 'lucide-react'
 import { Badge, Button, Card, IconTile, Input, Kbd, PageHeader, SectionHeading, Switch, cn } from '../../components/ui'
+import { PathField } from '../../components/PathField'
 import { DEFAULT_GREETING, useApp, type ThemeSetting } from '../../lib/app-context'
+import { ZOOM_LEVELS } from '../../lib/app-config'
 import { SpikeMark } from '../../components/AppShell'
 
 const DEFAULT_DATA_DIR = 'D:\\UsefulTool\\data'
@@ -141,13 +143,9 @@ function ToggleRow({
 }
 
 export function Settings() {
-  const { theme, resolvedTheme, setTheme, greeting, setGreeting, toast, navigate } = useApp()
-  const [bootSilent, setBootSilent] = useState(true)
-  const [closeToTray, setCloseToTray] = useState(true)
-  const [trayIcon, setTrayIcon] = useState(true)
+  const { theme, resolvedTheme, setTheme, greeting, setGreeting, toast, navigate, config, updateConfig, setZoomPercent } = useApp()
   const [trayOpen, setTrayOpen] = useState(true)
   const [trayProxy, setTrayProxy] = useState(true)
-  const [portable, setPortable] = useState(false)
   const [dataDir, setDataDir] = useState(DEFAULT_DATA_DIR)
 
   const pickTheme = (next: ThemeSetting) => {
@@ -160,12 +158,18 @@ export function Settings() {
   const resetDefaults = () => {
     setTheme('light')
     setGreeting(DEFAULT_GREETING)
-    setBootSilent(true)
-    setCloseToTray(true)
-    setTrayIcon(true)
+    updateConfig((prev) => ({
+      ...prev,
+      zoomPercent: 100,
+      componentRoot: 'bin',
+      componentPaths: {},
+      silentAutostart: true,
+      closeToTray: true,
+      trayIcon: true,
+      portableMode: false,
+    }))
     setTrayOpen(true)
     setTrayProxy(true)
-    setPortable(false)
     setDataDir(DEFAULT_DATA_DIR)
     toast('已恢复默认设置（主题：浅色）', 'success')
   }
@@ -244,6 +248,40 @@ export function Settings() {
               )
             })}
           </div>
+          <div className="mt-4 border-t border-hairline-soft pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="type-caption text-ink">界面缩放</div>
+                <p className="mt-0.5 text-[12px] text-muted">
+                  调整整个界面的显示比例；快捷键：<span className="font-mono">Ctrl + = / Ctrl + - / Ctrl + 0 复位</span>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="界面缩放">
+                {ZOOM_LEVELS.map((level) => {
+                  const active = config.zoomPercent === level
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      aria-pressed={active}
+                      data-testid={`zoom-${level}`}
+                      onClick={() => setZoomPercent(level)}
+                      className={cn(
+                        'ut-tnum h-9 min-w-[58px] rounded-md border px-2 text-[13px] font-medium transition-colors',
+                        active
+                          ? 'border-primary bg-primary text-on-primary'
+                          : 'border-hairline bg-canvas text-body hover:bg-surface-soft',
+                      )}
+                    >
+                      {level}%
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
           <div className="mt-4 flex flex-wrap items-end justify-between gap-4 border-t border-hairline-soft pt-4">
             <div className="min-w-0">
               <label htmlFor="dashboard-greeting" className="type-caption text-ink">
@@ -266,6 +304,24 @@ export function Settings() {
           </div>
         </Panel>
 
+        {/* ---- global component repository ---- */}
+        <Panel
+          className="col-span-12"
+          title="全局组件仓库目录"
+          description="所有托管组件的二进制都下载到这里，默认 bin/（相对程序目录），也可以填写绝对路径。"
+          action={<FolderOpen className="h-4 w-4 text-muted" strokeWidth={1.7} />}
+        >
+          <PathField
+            value={config.componentRoot}
+            onChange={(value) => updateConfig((prev) => ({ ...prev, componentRoot: value }))}
+            testId="settings-component-root-input"
+            placeholder="bin"
+          />
+          <p className="mt-2 text-[12px] leading-[1.55] text-muted-soft">
+            默认 <span className="font-mono text-ink">bin/</span>（相对程序目录），所有托管二进制都放在这个目录；单个组件的本机 .exe 路径可在「组件管理」中设置。
+          </p>
+        </Panel>
+
         {/* ---- startup & tray switches ---- */}
         <Panel
           className="col-span-7"
@@ -276,20 +332,20 @@ export function Settings() {
             <ToggleRow
               title="开机静默自启"
               description="登录 Windows 后在后台启动，不弹窗、不抢焦点。"
-              checked={bootSilent}
-              onChange={setBootSilent}
+              checked={config.silentAutostart}
+              onChange={(value) => updateConfig((prev) => ({ ...prev, silentAutostart: value }))}
             />
             <ToggleRow
               title="关闭主窗口时最小化到托盘"
               description="关闭后程序继续在托盘运行，点托盘图标可随时呼出。"
-              checked={closeToTray}
-              onChange={setCloseToTray}
+              checked={config.closeToTray}
+              onChange={(value) => updateConfig((prev) => ({ ...prev, closeToTray: value }))}
             />
             <ToggleRow
               title="托盘图标"
               description="在通知区域显示 Useful Tool 图标。"
-              checked={trayIcon}
-              onChange={setTrayIcon}
+              checked={config.trayIcon}
+              onChange={(value) => updateConfig((prev) => ({ ...prev, trayIcon: value }))}
             />
           </div>
           <div className="mt-3 flex items-center justify-between gap-3 border-t border-hairline-soft pt-3.5">
@@ -391,8 +447,8 @@ export function Settings() {
             <ToggleRow
               title="便携模式"
               description="所有数据保存在程序目录，拷贝整个文件夹即可迁移。"
-              checked={portable}
-              onChange={setPortable}
+              checked={config.portableMode}
+              onChange={(value) => updateConfig((prev) => ({ ...prev, portableMode: value }))}
             />
           </div>
           <div className="mt-3 border-t border-hairline-soft pt-3.5">
@@ -533,9 +589,9 @@ export function Settings() {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <span className="type-title-md text-ink">Useful Tool</span>
-                <Badge tone="coral">Phase 0 原型</Badge>
+                <Badge tone="coral">Phase 1.5</Badge>
               </div>
-              <p className="mt-0.5 text-[12px] text-muted">v0.1.0 · Phase 0 原型</p>
+              <p className="mt-0.5 text-[12px] text-muted">v0.1.0 · Phase 1.5</p>
             </div>
           </div>
           <p className="mt-3 text-[13px] text-body">把复杂留给底层，把简单留给桌面。</p>
@@ -555,7 +611,7 @@ export function Settings() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => toast('当前已是最新版本 v0.1.0（Phase 0 原型）', 'success')}
+              onClick={() => toast('当前已是最新版本 v0.1.0（Phase 1.5）', 'success')}
             >
               <RefreshCw className="h-3.5 w-3.5" />
               检查更新

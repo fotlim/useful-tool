@@ -39,7 +39,7 @@ const buttonVariants: Record<ButtonVariant, string> = {
 }
 
 const buttonSizes: Record<ButtonSize, string> = {
-  sm: 'h-8 px-3 text-[13px] rounded-md gap-1.5',
+  sm: 'h-8 px-3 text-[14px] rounded-md gap-1.5',
   md: 'h-10 px-5 rounded-md gap-2',
   lg: 'h-11 px-5 rounded-md gap-2 text-[15px]',
   icon: 'h-9 w-9 rounded-full px-0 justify-center',
@@ -187,7 +187,7 @@ export function Field({
 }
 
 const inputBase =
-  'w-full rounded-md border border-hairline bg-canvas px-3.5 text-[14px] text-ink placeholder:text-muted-soft transition-colors focus:border-primary focus:outline-none focus:shadow-[0_0_0_3px_rgba(204,120,92,0.16)] disabled:opacity-50'
+  'w-full rounded-md border border-hairline bg-canvas px-3.5 text-[15px] text-ink placeholder:text-muted-soft transition-colors focus:border-primary focus:outline-none focus:shadow-[0_0_0_3px_rgba(204,120,92,0.16)] disabled:opacity-50'
 
 export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
   return <input className={cn(inputBase, 'h-10', className)} {...rest} />
@@ -467,6 +467,7 @@ export function Drawer({
   children,
   footer,
   width = 480,
+  testId,
 }: {
   open: boolean
   onClose: () => void
@@ -475,6 +476,7 @@ export function Drawer({
   children: ReactNode
   footer?: ReactNode
   width?: number
+  testId?: string
 }) {
   useEscape(open, onClose)
   if (!open) return null
@@ -487,6 +489,7 @@ export function Drawer({
       }}
     >
       <aside
+        data-testid={testId}
         className="ut-fade-up flex h-full flex-col border-l border-hairline bg-canvas"
         style={{ width, maxWidth: '92vw' }}
       >

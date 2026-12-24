@@ -1,0 +1,380 @@
+/**
+ * Useful Tool — Phase 1.5 全局配置模型（TS 端与 src-tauri/src/app_state.rs 一一对应）。
+ *
+ * 所有持久化设置都收口到 AppConfig；页面不各自造持久化状态。
+ * 新增字段必须同时：1) 升级 normalizeAppConfig 的默认合并；2) 更新 Rust AppConfig；
+ * 3) 增加 Rust roundtrip 测试。
+ */
+
+export const ZOOM_LEVELS = [90, 100, 110, 115, 125] as const
+export type ZoomPercent = (typeof ZOOM_LEVELS)[number]
+export const DEFAULT_GREETING = '你好，欢迎回来。'
+
+export const MEMORY_AREA_IDS = [
+  'working_set',
+  'system_file_cache',
+  'standby_list',
+  'low_priority_standby_list',
+  'modified_page_list',
+] as const
+export type MemoryAreaId = (typeof MEMORY_AREA_IDS)[number]
+
+export const MEMORY_AREA_LABELS: Record<MemoryAreaId, { label: string; description: string }> = {
+  working_set: { label: '工作集 Working Set', description: '回收各进程的闲置工作集页，不结束进程。' },
+  system_file_cache: { label: '系统文件缓存 System File Cache', description: '文件缓存与元数据缓冲区，可按需回填。' },
+  standby_list: { label: '待机列表 Standby List', description: '优先级最低、随时可回收的缓存页。' },
+  low_priority_standby_list: { label: '低优先级待机列表', description: '低优先级 Standby List 的缓存页。' },
+  modified_page_list: { label: '修改页列表 Modified Page List', description: '先写回磁盘再回收的修改页。' },
+}
+
+export const ENGINE_IDS = ['mihomo', 'aria2c', 'openlist', 'ytdlp', 'ncmdump', 'ffmpeg', 'pandoc'] as const
+export type EngineId = (typeof ENGINE_IDS)[number]
+
+export const ENGINE_LABELS: Record<EngineId, string> = {
+  mihomo: 'Mihomo',
+  aria2c: 'Aria2',
+  openlist: 'OpenList',
+  ytdlp: 'yt-dlp',
+  ncmdump: 'ncmdump',
+  ffmpeg: 'FFmpeg',
+  pandoc: 'Pandoc',
+}
+
+export interface PluginState {
+  enabled: boolean
+  pinned: boolean
+}
+
+export interface SidebarCollapsed {
+  extensions: boolean
+}
+
+export interface ModuleDirs {
+  aria2Download: string
+  ytdlpDownload: string
+  ncmOutput: string
+  ncmSameSource: boolean
+  openlistData: string
+  converterOutput: string
+}
+
+export interface MihomoConfig {
+  mixedPort: number
+  httpPort: number
+  socksPort: number
+  externalControllerPort: number
+  secret: string
+  allowLan: boolean
+  ipv6: boolean
+  dnsMode: 'fake-ip' | 'redir-host'
+  tunStack: 'system' | 'gvisor' | 'mixed'
+  geoipUrl: string
+  geositeUrl: string
+}
+
+export interface Aria2Config {
+  mode: 'managed' | 'external'
+  rpcUrl: string
+  rpcPort: number
+  rpcSecret: string
+  maxConcurrentDownloads: number
+  split: number
+  maxConnections: number
+  globalDownloadLimitKbps: number
+  globalUploadLimitKbps: number
+  trackerSubscriptions: string[]
+  loadedTrackerCount: number
+  userAgent: string
+  portConflictPolicy: 'auto-shift' | 'prompt' | 'fail'
+}
+
+export interface OpenListConfig {
+  listenPort: number
+  allowLan: boolean
+  webdavEnabled: boolean
+  webdavPath: string
+  adminPasswordInitialized: boolean
+}
+
+export interface YtDlpConfig {
+  filenameTemplate: string
+  proxyMode: 'mihomo' | 'system' | 'none'
+  cookiesFromBrowser: 'chrome' | 'edge' | 'firefox' | 'none'
+  format: 'mp4' | 'mkv' | 'webm' | 'best'
+  embedSubs: boolean
+  embedThumbnail: boolean
+  embedMetadata: boolean
+}
+
+export interface NcmDumpConfig {
+  conflictPolicy: 'skip' | 'overwrite' | 'rename'
+  keepMetadata: boolean
+  keepCover: boolean
+  threads: number
+}
+
+export interface FormatEngineConfig {
+  hardwareAcceleration: 'auto' | 'none' | 'nvenc' | 'qsv' | 'amf'
+  threadLimit: number
+  qualityPreset: 'high' | 'balanced' | 'fast'
+}
+
+export interface EngineSettings {
+  mihomo: MihomoConfig
+  aria2c: Aria2Config
+  openlist: OpenListConfig
+  ytdlp: YtDlpConfig
+  ncmdump: NcmDumpConfig
+  ffmpeg: FormatEngineConfig
+  pandoc: FormatEngineConfig
+}
+
+export interface EngineAdvanced {
+  rawConfig: string
+  extraArgs: string
+}
+
+export interface MemoryCleanConfig {
+  areas: MemoryAreaId[]
+  autoClean: boolean
+  threshold: number
+  schedule: string
+}
+
+export interface AppConfig {
+  theme: 'light' | 'dark' | 'system'
+  greeting: string
+  closeToTray: boolean
+  launchAtLogin: boolean
+  silentAutostart: boolean
+  trayIcon: boolean
+  portableMode: boolean
+  windowWidth: number
+  windowHeight: number
+  /** 全局界面缩放百分比，档位固定为 ZOOM_LEVELS，默认 100。 */
+  zoomPercent: ZoomPercent
+  /** 全局组件仓库目录（相对程序目录默认 bin/，也允许绝对路径）。 */
+  componentRoot: string
+  /** 单组件本机 .exe 路径覆盖：命中后优先使用，免重复下载。 */
+  componentPaths: Record<string, string>
+  /** 业务模块默认数据/输出目录。 */
+  moduleDirs: ModuleDirs
+  /** 插件启用 / 固定到侧栏状态，key 为插件 id。 */
+  pluginStates: Record<string, PluginState>
+  /** 侧栏动态分组折叠状态。 */
+  sidebarCollapsed: SidebarCollapsed
+  /** 七个引擎的常用图形化设置。 */
+  engineSettings: EngineSettings
+  /** 七个引擎的高级原生配置片段与 Extra CLI Args。 */
+  engineAdvanced: Record<EngineId, EngineAdvanced>
+  /** MemReduct 对齐的 Win32 可清理区域与自动清理规则。 */
+  memoryClean: MemoryCleanConfig
+}
+
+export const DEFAULT_PLUGIN_STATES: Record<string, PluginState> = {
+  'useful.hash-check': { enabled: true, pinned: true },
+  'useful.lan-share': { enabled: true, pinned: true },
+  'useful.qr-kit': { enabled: true, pinned: true },
+}
+
+export const DEFAULT_MEMORY_AREAS: MemoryAreaId[] = [...MEMORY_AREA_IDS]
+
+export const DEFAULT_APP_CONFIG: AppConfig = {
+  theme: 'light',
+  greeting: DEFAULT_GREETING,
+  closeToTray: true,
+  launchAtLogin: false,
+  silentAutostart: true,
+  trayIcon: true,
+  portableMode: false,
+  windowWidth: 1440,
+  windowHeight: 900,
+  zoomPercent: 100,
+  componentRoot: 'bin',
+  componentPaths: {},
+  moduleDirs: {
+    aria2Download: 'D:\\Downloads',
+    ytdlpDownload: 'D:\\Videos\\Downloads',
+    ncmOutput: 'D:\\Music\\Unlocked',
+    ncmSameSource: true,
+    openlistData: 'D:\\UsefulTool\\data\\openlist',
+    converterOutput: 'D:\\UsefulTool\\output',
+  },
+  pluginStates: DEFAULT_PLUGIN_STATES,
+  sidebarCollapsed: { extensions: false },
+  engineSettings: {
+    mihomo: {
+      mixedPort: 7890,
+      httpPort: 7891,
+      socksPort: 7892,
+      externalControllerPort: 9090,
+      secret: '',
+      allowLan: false,
+      ipv6: false,
+      dnsMode: 'fake-ip',
+      tunStack: 'mixed',
+      geoipUrl: 'https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.dat',
+      geositeUrl: 'https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat',
+    },
+    aria2c: {
+      mode: 'managed',
+      rpcUrl: 'http://127.0.0.1:6800/jsonrpc',
+      rpcPort: 6800,
+      rpcSecret: '',
+      maxConcurrentDownloads: 5,
+      split: 16,
+      maxConnections: 16,
+      globalDownloadLimitKbps: 0,
+      globalUploadLimitKbps: 0,
+      trackerSubscriptions: [
+        'https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt',
+        'https://raw.githubusercontent.com/XIU2/TrackersListCollection/master/best.txt',
+      ],
+      loadedTrackerCount: 0,
+      userAgent: 'UsefulTool/1.5 (Windows NT 10.0; Win64; x64)',
+      portConflictPolicy: 'auto-shift',
+    },
+    openlist: {
+      listenPort: 5244,
+      allowLan: false,
+      webdavEnabled: true,
+      webdavPath: '/dav',
+      adminPasswordInitialized: false,
+    },
+    ytdlp: {
+      filenameTemplate: '%(title)s.%(ext)s',
+      proxyMode: 'mihomo',
+      cookiesFromBrowser: 'edge',
+      format: 'mp4',
+      embedSubs: true,
+      embedThumbnail: true,
+      embedMetadata: true,
+    },
+    ncmdump: {
+      conflictPolicy: 'rename',
+      keepMetadata: true,
+      keepCover: true,
+      threads: 4,
+    },
+    ffmpeg: { hardwareAcceleration: 'auto', threadLimit: 0, qualityPreset: 'balanced' },
+    pandoc: { hardwareAcceleration: 'auto', threadLimit: 0, qualityPreset: 'balanced' },
+  },
+  engineAdvanced: {
+    mihomo: {
+      rawConfig: [
+        '# mihomo 覆盖片段（config.yaml）',
+        'mixed-port: 7890',
+        'allow-lan: false',
+        'mode: rule',
+        'log-level: info',
+        'external-controller: 127.0.0.1:9090',
+        'dns:',
+        '  enable: true',
+        '  enhanced-mode: fake-ip',
+      ].join('\n'),
+      extraArgs: '',
+    },
+    aria2c: {
+      rawConfig: [
+        'enable-rpc=true',
+        'rpc-listen-all=false',
+        'continue=true',
+        'file-allocation=prealloc',
+        'bt-save-metadata=true',
+        'max-concurrent-downloads=5',
+        'split=16',
+      ].join('\n'),
+      extraArgs: '',
+    },
+    openlist: {
+      rawConfig: [
+        '{',
+        '  "scheme": { "address": "127.0.0.1", "port": 5244 },',
+        '  "tls": { "enable": false },',
+        '  "temp_dir": ""',
+        '}',
+      ].join('\n'),
+      extraArgs: '',
+    },
+    ytdlp: {
+      rawConfig: [
+        '# yt-dlp 默认行为覆盖片段',
+        '--no-playlist',
+        '--write-subs',
+        '--write-thumbnail',
+        '--embed-metadata',
+      ].join('\n'),
+      extraArgs: '',
+    },
+    ncmdump: {
+      rawConfig: [
+        '# ncmdump 行为覆盖片段',
+        '--recursive',
+        '--keep-metadata',
+        '--keep-cover',
+      ].join('\n'),
+      extraArgs: '',
+    },
+    ffmpeg: {
+      rawConfig: [
+        '# FFmpeg 默认参数覆盖片段',
+        '-hide_banner',
+        '-y',
+        '-movflags +faststart',
+      ].join('\n'),
+      extraArgs: '',
+    },
+    pandoc: {
+      rawConfig: [
+        '# Pandoc 默认参数覆盖片段',
+        '--standalone',
+        '--wrap=preserve',
+      ].join('\n'),
+      extraArgs: '',
+    },
+  },
+  memoryClean: {
+    areas: DEFAULT_MEMORY_AREAS,
+    autoClean: true,
+    threshold: 85,
+    schedule: 'off',
+  },
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function mergeKnown(base: unknown, incoming: unknown): unknown {
+  if (Array.isArray(base)) return Array.isArray(incoming) ? incoming : [...base]
+  if (!isPlainObject(base)) return incoming === undefined ? base : incoming
+  if (!isPlainObject(incoming)) return base
+  const out: Record<string, unknown> = { ...base }
+  for (const [key, val] of Object.entries(incoming)) {
+    // map-like fields (componentPaths / pluginStates / engineAdvanced) start empty — keep user keys.
+    if (!(key in out)) {
+      out[key] = val
+      continue
+    }
+    out[key] = mergeKnown(out[key], val)
+  }
+  return out
+}
+
+/** 兼容旧 config.json：只接受已知字段，并自动补全 Phase 1.5 新增默认值。 */
+export function normalizeAppConfig(raw: unknown): AppConfig {
+  const merged = mergeKnown(structuredClone(DEFAULT_APP_CONFIG), raw) as AppConfig
+  if (!(ZOOM_LEVELS as readonly number[]).includes(merged.zoomPercent)) merged.zoomPercent = 100
+  if (!merged.componentRoot.trim()) merged.componentRoot = 'bin'
+  merged.pluginStates = { ...DEFAULT_PLUGIN_STATES, ...merged.pluginStates }
+  for (const id of ENGINE_IDS) {
+    const settings = merged.engineSettings as unknown as Record<string, unknown>
+    const advanced = merged.engineAdvanced as Record<string, unknown>
+    if (!settings[id]) settings[id] = structuredClone(DEFAULT_APP_CONFIG.engineSettings[id])
+    if (!advanced[id]) advanced[id] = structuredClone(DEFAULT_APP_CONFIG.engineAdvanced[id])
+  }
+  const allowed = new Set<string>(MEMORY_AREA_IDS)
+  merged.memoryClean.areas = Array.from(new Set(merged.memoryClean.areas.filter((a): a is MemoryAreaId => allowed.has(a))))
+  if (merged.memoryClean.areas.length === 0) merged.memoryClean.areas = [...DEFAULT_MEMORY_AREAS]
+  return merged
+}

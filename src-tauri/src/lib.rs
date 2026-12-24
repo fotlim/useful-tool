@@ -1,5 +1,5 @@
 //! Useful Tool — Tauri v2 application entry and module wiring.
-//! Phase 1: engineering base only. Business modules (Dr.COM, Mihomo, aria2, ...) stay in Phase 2.
+//! Phase 1.5: interaction/experience foundation. Business engines stay in Phase 2.
 
 pub mod app_state;
 pub mod components;
@@ -8,6 +8,7 @@ pub mod logger;
 pub mod plugins;
 pub mod sidecar;
 pub mod tray;
+pub mod window_commands;
 
 use tauri::Manager;
 
@@ -29,6 +30,7 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--silent".into()]),
         ))
+        .plugin(tauri_plugin_dialog::init())
         .manage(app_state::AppState::new())
         .manage(sidecar::SidecarManager::new())
         .invoke_handler(tauri::generate_handler![
@@ -46,13 +48,15 @@ pub fn run() {
             helper_client::helper_actions,
             helper_client::helper_available,
             helper_client::helper_call,
+            window_commands::window_set_zoom,
+            window_commands::app_open_path,
         ])
         .setup(|app| {
             logger::log_with_app(
                 app.handle(),
                 "INFO",
                 "app",
-                "Useful Tool 启动 · Phase 1 底座",
+                "Useful Tool 启动 · Phase 1.5 体验底座",
             );
             if let Err(err) = tray::setup_tray(app) {
                 logger::log_with_app(

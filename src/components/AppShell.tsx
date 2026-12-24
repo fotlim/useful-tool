@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   CircleAlert,
   Info,
@@ -17,7 +18,8 @@ import {
 } from 'lucide-react'
 import { useApp } from '../lib/app-context'
 import { bridge, isTauri } from '../lib/bridge'
-import { NAV_GROUPS, ROUTE_META, isRouteId, type RouteId } from '../lib/routes'
+import { NAV_GROUPS, PLUGIN_META, PLUGIN_ROUTE_KEYS, ROUTE_META, isRouteId, type RouteId } from '../lib/routes'
+import { EngineSettingsDrawer } from './EngineSettingsDrawer'
 import { Kbd, cn } from './ui'
 
 /* --------------------------------------------------------------------------
@@ -49,7 +51,23 @@ export function BrandWordmark({ compact = false }: { compact?: boolean }) {
    Sidebar
    -------------------------------------------------------------------------- */
 function Sidebar() {
-  const { route, navigate } = useApp()
+  const { route, navigate, config, updateConfig } = useApp()
+  const collapsed = config.sidebarCollapsed.extensions
+  const pluginEntries = useMemo(
+    () =>
+      PLUGIN_ROUTE_KEYS.map((key) => {
+        const meta = PLUGIN_META[key]
+        return { key, meta, state: config.pluginStates[meta.id] ?? { enabled: false, pinned: false } }
+      })
+        .filter((entry) => entry.state.enabled && entry.state.pinned)
+        .sort((a, b) => a.meta.order - b.meta.order),
+    [config.pluginStates],
+  )
+  const toggleExtensions = () =>
+    updateConfig((prev) => ({
+      ...prev,
+      sidebarCollapsed: { ...prev.sidebarCollapsed, extensions: !prev.sidebarCollapsed.extensions },
+    }))
   return (
     <aside className="flex w-[248px] shrink-0 flex-col border-r border-hairline bg-canvas">
       <div className="flex h-16 shrink-0 items-center justify-between border-b border-hairline px-5">
@@ -57,9 +75,10 @@ function Sidebar() {
         <span className="rounded-pill bg-primary px-2 py-[3px] text-[9px] font-semibold uppercase tracking-[1.2px] text-on-primary">Web</span>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-1" aria-label="主导航">
+      <nav className="ut-sidebar-scroll min-h-0 flex-1 overflow-y-auto px-3 py-1" aria-label="主导航">
         {NAV_GROUPS.map((group) => (
-          <div key={group.id}>
+          <Fragment key={group.id}>
+          <div>
             <div className="px-3 pb-0.5 pt-1 type-caption-upper leading-[1.2] text-muted-soft">{group.label}</div>
             <div className="flex flex-col">
               {group.items.map((item) => {
@@ -85,11 +104,55 @@ function Sidebar() {
               })}
             </div>
           </div>
+          {group.id === 'system' && pluginEntries.length > 0 && (
+            <div data-testid="extensions-group">
+              <button
+                type="button"
+                data-testid="extensions-group-toggle"
+                aria-expanded={!collapsed}
+                aria-controls="extensions-nav-items"
+                onClick={toggleExtensions}
+                className="flex w-full items-center justify-between px-3 pb-0.5 pt-1 text-left type-caption-upper leading-[1.2] text-muted-soft transition-colors hover:text-ink"
+              >
+                <span>
+                  扩展插件 <span className="ut-tnum normal-case tracking-normal">· {pluginEntries.length}</span>
+                </span>
+                <ChevronDown className={cn('h-3 w-3 shrink-0 transition-transform', collapsed && '-rotate-90')} strokeWidth={1.8} />
+              </button>
+              {!collapsed && (
+                <div id="extensions-nav-items" className="flex flex-col">
+                  {pluginEntries.map(({ key, meta }) => {
+                    const active = route === key
+                    const Icon = meta.icon
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        data-nav={key}
+                        data-plugin-nav={key}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => navigate(key)}
+                        className={cn(
+                          'relative flex h-8 w-full items-center gap-2.5 rounded-md px-3 text-left type-nav transition-colors',
+                          active ? 'bg-surface-card text-ink' : 'text-muted hover:bg-surface-soft hover:text-ink',
+                        )}
+                      >
+                        {active && <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full bg-primary" aria-hidden />}
+                        <Icon className={cn('h-[17px] w-[17px] shrink-0', active ? 'text-ink' : 'text-muted')} strokeWidth={1.8} />
+                        <span className="truncate">{meta.sidebarLabel}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+          </Fragment>
         ))}
       </nav>
 
-      <div className="shrink-0 border-t border-hairline p-4">
-        <div className="rounded-lg bg-surface-dark p-4 text-on-dark" data-surface="dark">
+      <div className="ut-sidebar-footer relative z-10 shrink-0 border-t border-hairline bg-canvas p-4">
+        <div className="rounded-lg bg-surface-dark p-4 text-on-dark" data-surface="dark" data-testid="core-engine-card">
           <div className="flex items-center justify-between">
             <span className="type-caption-upper text-on-dark-soft">核心引擎</span>
             <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
@@ -100,7 +163,7 @@ function Sidebar() {
           <p className="mt-2 font-mono text-[12px] leading-[1.5] text-on-dark-soft">mihomo · aria2 · OpenList</p>
         </div>
         <div className="mt-3 flex items-center justify-between px-1">
-          <span className="text-[11px] text-muted-soft">v0.1.0 · Phase 0 原型</span>
+          <span className="text-[11px] text-muted-soft">v0.1.0 · Phase 1.5</span>
           <button type="button" onClick={() => navigate('design-system')} className="text-[11px] text-muted underline-offset-2 hover:text-ink hover:underline">
             设计规范
           </button>
@@ -184,7 +247,7 @@ interface PaletteItem {
 }
 
 function CommandPalette() {
-  const { commandOpen, setCommandOpen, navigate, setTheme, resolvedTheme } = useApp()
+  const { commandOpen, setCommandOpen, navigate, setTheme, resolvedTheme, config } = useApp()
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -215,6 +278,13 @@ function CommandPalette() {
         list.push({ id: it.id, label: it.label, hint: g.label, icon: it.icon, run: () => navigate(it.id) })
       }
     }
+    for (const key of PLUGIN_ROUTE_KEYS) {
+      const meta = PLUGIN_META[key]
+      const state = config.pluginStates[meta.id]
+      if (state?.enabled) {
+        list.push({ id: key, label: meta.sidebarLabel, hint: '扩展插件', icon: meta.icon, run: () => navigate(key) })
+      }
+    }
     list.push({ id: 'design-system', label: '设计规范', hint: '底座与设置', icon: Search, run: () => navigate('design-system') })
     list.push({
       id: 'toggle-theme',
@@ -224,7 +294,7 @@ function CommandPalette() {
       run: () => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'),
     })
     return list
-  }, [navigate, resolvedTheme, setTheme])
+  }, [navigate, resolvedTheme, setTheme, config.pluginStates])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -365,7 +435,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [toast])
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-canvas font-sans text-ink antialiased">
+    <div className="flex h-full w-full overflow-hidden bg-canvas font-sans text-ink antialiased">
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
@@ -377,6 +447,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
       <CommandPalette />
       <ToastHost />
+      <EngineSettingsDrawer />
     </div>
   )
 }

@@ -1,15 +1,45 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { isRouteId, type RouteId } from './routes'
+import {
+  DEFAULT_GREETING as CONFIG_DEFAULT_GREETING,
+  ZOOM_LEVELS,
+  normalizeAppConfig,
+  type AppConfig,
+  type EngineId,
+  type PluginState,
+  type ZoomPercent,
+} from './app-config'
+import { bridge, isTauri } from './bridge'
 
 export type ThemeSetting = 'light' | 'dark' | 'system'
 export type ToastKind = 'success' | 'info' | 'warning' | 'error'
+export type EngineSettingsTab = 'basic' | 'advanced'
 export const DEFAULT_GREETING = '你好，欢迎回来。'
+
+const CONFIG_STORAGE_KEY = 'ut-config-v1'
+const ZOOM_STORAGE_KEY = 'ut-zoom'
 
 export interface ToastItem {
   id: number
   message: string
   kind: ToastKind
 }
+
+export interface EngineDrawerState {
+  engine: EngineId
+  tab: EngineSettingsTab
+}
+
+type ConfigUpdater = Partial<AppConfig> | ((prev: AppConfig) => AppConfig)
 
 interface AppContextValue {
   route: RouteId
@@ -19,6 +49,15 @@ interface AppContextValue {
   setTheme: (theme: ThemeSetting) => void
   greeting: string
   setGreeting: (greeting: string) => void
+  /** Phase 1.5：统一 AppConfig，所有页面共享同一份持久化设置。 */
+  config: AppConfig
+  updateConfig: (updater: ConfigUpdater) => void
+  setPluginState: (pluginId: string, patch: Partial<PluginState>) => void
+  setZoomPercent: (zoom: ZoomPercent) => void
+  engineDrawer: EngineDrawerState | null
+  openEngineSettings: (engine: EngineId, tab?: EngineSettingsTab) => void
+  closeEngineSettings: () => void
+  setEngineDrawerTab: (tab: EngineSettingsTab) => void
   toast: (message: string, kind?: ToastKind) => void
   toasts: ToastItem[]
   dismissToast: (id: number) => void
@@ -28,14 +67,26 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null)
 
-function readTheme(): ThemeSetting {
+function readCachedConfig(): AppConfig {
+  let raw: unknown = null
   try {
-    const raw = localStorage.getItem('ut-theme')
-    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw
+    const stored = localStorage.getItem(CONFIG_STORAGE_KEY)
+    if (stored) raw = JSON.parse(stored)
+  } catch {
+    raw = null
+  }
+  const config = normalizeAppConfig(raw)
+  try {
+    const theme = localStorage.getItem('ut-theme')
+    if (theme === 'light' || theme === 'dark' || theme === 'system') config.theme = theme
+    const greeting = localStorage.getItem('ut-greeting')
+    config.greeting = greeting ?? CONFIG_DEFAULT_GREETING
+    const zoom = Number(localStorage.getItem(ZOOM_STORAGE_KEY))
+    if ((ZOOM_LEVELS as readonly number[]).includes(zoom)) config.zoomPercent = zoom as ZoomPercent
   } catch {
     /* localStorage unavailable */
   }
-  return 'light'
+  return config
 }
 
 function readRoute(): RouteId {
@@ -44,29 +95,172 @@ function readRoute(): RouteId {
   return 'dashboard'
 }
 
-function readGreeting(): string {
-  try {
-    return localStorage.getItem('ut-greeting') ?? DEFAULT_GREETING
-  } catch {
-    return DEFAULT_GREETING
-  }
-}
-
 function getSystemPrefersDark(): boolean {
   return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [route, setRouteState] = useState<RouteId>(readRoute)
-  const [theme, setThemeState] = useState<ThemeSetting>(readTheme)
-  const [greeting, setGreetingState] = useState<string>(readGreeting)
+  const [config, setConfigState] = useState<AppConfig>(readCachedConfig)
+  const [hydrated, setHydrated] = useState(() => !isTauri())
   const [systemDark, setSystemDark] = useState(getSystemPrefersDark)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [commandOpen, setCommandOpen] = useState(false)
+  const [engineDrawer, setEngineDrawer] = useState<EngineDrawerState | null>(null)
   const idRef = useRef(0)
   const timersRef = useRef<number[]>([])
 
+  const theme = config.theme
   const resolvedTheme: 'light' | 'dark' = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id))
+  }, [])
+
+  const toast = useCallback((message: string, kind: ToastKind = 'success') => {
+    const id = ++idRef.current
+    setToasts((prev) => [...prev.slice(-3), { id, message, kind }])
+    const timer = window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id))
+    }, 2800)
+    timersRef.current.push(timer)
+  }, [])
+
+  const updateConfig = useCallback((updater: ConfigUpdater) => {
+    setConfigState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater }
+      return normalizeAppConfig(next)
+    })
+  }, [])
+
+  const setTheme = useCallback(
+    (next: ThemeSetting) => {
+      updateConfig((prev) => ({ ...prev, theme: next }))
+      try {
+        localStorage.setItem('ut-theme', next)
+      } catch {
+        /* ignore */
+      }
+    },
+    [updateConfig],
+  )
+
+  const setGreeting = useCallback(
+    (next: string) => {
+      updateConfig((prev) => ({ ...prev, greeting: next }))
+      try {
+        localStorage.setItem('ut-greeting', next)
+      } catch {
+        /* ignore */
+      }
+    },
+    [updateConfig],
+  )
+
+  const setPluginState = useCallback(
+    (pluginId: string, patch: Partial<PluginState>) => {
+      updateConfig((prev) => {
+        const cur = prev.pluginStates[pluginId] ?? { enabled: true, pinned: false }
+        return {
+          ...prev,
+          pluginStates: { ...prev.pluginStates, [pluginId]: { ...cur, ...patch } },
+        }
+      })
+    },
+    [updateConfig],
+  )
+
+  const setZoomPercent = useCallback(
+    (next: ZoomPercent) => {
+      updateConfig((prev) => ({ ...prev, zoomPercent: next }))
+      try {
+        localStorage.setItem(ZOOM_STORAGE_KEY, String(next))
+      } catch {
+        /* ignore */
+      }
+      toast(`界面缩放：${next}%`, 'info')
+    },
+    [toast, updateConfig],
+  )
+
+  const openEngineSettings = useCallback((engine: EngineId, tab: EngineSettingsTab = 'basic') => {
+    setEngineDrawer({ engine, tab })
+  }, [])
+
+  const closeEngineSettings = useCallback(() => setEngineDrawer(null), [])
+  const setEngineDrawerTab = useCallback((tab: EngineSettingsTab) => {
+    setEngineDrawer((prev) => (prev ? { ...prev, tab } : prev))
+  }, [])
+
+  /* ---- Tauri desktop: config.json is the source of truth; web: localStorage ---- */
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    void bridge.app
+      .getSnapshot()
+      .then((snapshot) => {
+        if (cancelled) return
+        setConfigState(normalizeAppConfig(snapshot.config))
+        setHydrated(true)
+      })
+      .catch(() => {
+        if (!cancelled) setHydrated(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config))
+      localStorage.setItem('ut-theme', config.theme)
+      localStorage.setItem('ut-greeting', config.greeting)
+      localStorage.setItem(ZOOM_STORAGE_KEY, String(config.zoomPercent))
+    } catch {
+      /* localStorage unavailable */
+    }
+  }, [config])
+
+  const saveTimer = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (!isTauri() || !hydrated) return
+    if (saveTimer.current) window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => {
+      void bridge.app.setConfig(config).catch(() => undefined)
+    }, 180)
+    return () => {
+      if (saveTimer.current) window.clearTimeout(saveTimer.current)
+    }
+  }, [config, hydrated])
+
+  /* ---- Apply zoom: native WebView2 zoom in Tauri, root CSS zoom in browser ---- */
+  useEffect(() => {
+    if (!hydrated) return
+    void bridge.window.setZoom(config.zoomPercent).catch(() => undefined)
+  }, [config.zoomPercent, hydrated])
+
+  /* ---- Desktop standard zoom shortcuts: Ctrl + = / Ctrl + - / Ctrl + 0 ---- */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      const key = e.key.toLowerCase()
+      const isPlus = key === '=' || key === '+' || e.code === 'Equal'
+      const isMinus = key === '-' || key === '_' || e.code === 'Minus'
+      const isReset = key === '0' || e.code === 'Digit0' || e.code === 'Numpad0'
+      if (!isPlus && !isMinus && !isReset) return
+      e.preventDefault()
+      if (isReset) {
+        setZoomPercent(100)
+        return
+      }
+      const currentIndex = (ZOOM_LEVELS as readonly number[]).indexOf(config.zoomPercent)
+      const nextIndex = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, currentIndex + (isPlus ? 1 : -1)))
+      setZoomPercent(ZOOM_LEVELS[nextIndex])
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [config.zoomPercent, setZoomPercent])
 
   useEffect(() => {
     document.documentElement.dataset.theme = resolvedTheme
@@ -99,36 +293,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const setTheme = useCallback((next: ThemeSetting) => {
-    setThemeState(next)
-    try {
-      localStorage.setItem('ut-theme', next)
-    } catch {
-      /* ignore */
+  /* ---- A plugin page that is disabled/unpinned/uninstalled must not stay open ---- */
+  useEffect(() => {
+    const pluginIdByRoute: Partial<Record<RouteId, string>> = {
+      'plugin-hash': 'useful.hash-check',
+      'plugin-lan': 'useful.lan-share',
+      'plugin-qr': 'useful.qr-kit',
     }
-  }, [])
-
-  const setGreeting = useCallback((next: string) => {
-    setGreetingState(next)
-    try {
-      localStorage.setItem('ut-greeting', next)
-    } catch {
-      /* ignore */
+    const pluginId = pluginIdByRoute[route]
+    if (!pluginId) return
+    const state = config.pluginStates[pluginId] ?? { enabled: false, pinned: false }
+    if (!state.enabled || !state.pinned) {
+      toast(`插件入口已从侧栏移除，已返回插件中心`, 'info')
+      navigate('plugins')
     }
-  }, [])
-
-  const dismissToast = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id))
-  }, [])
-
-  const toast = useCallback((message: string, kind: ToastKind = 'success') => {
-    const id = ++idRef.current
-    setToasts((prev) => [...prev.slice(-3), { id, message, kind }])
-    const timer = window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id))
-    }, 2800)
-    timersRef.current.push(timer)
-  }, [])
+  }, [route, config.pluginStates, navigate, toast])
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -137,15 +316,42 @@ export function AppProvider({ children }: { children: ReactNode }) {
       theme,
       resolvedTheme,
       setTheme,
-      greeting,
+      greeting: config.greeting,
       setGreeting,
+      config,
+      updateConfig,
+      setPluginState,
+      setZoomPercent,
+      engineDrawer,
+      openEngineSettings,
+      closeEngineSettings,
+      setEngineDrawerTab,
       toast,
       toasts,
       dismissToast,
       commandOpen,
       setCommandOpen,
     }),
-    [route, navigate, theme, resolvedTheme, setTheme, greeting, setGreeting, toast, toasts, dismissToast, commandOpen],
+    [
+      route,
+      navigate,
+      theme,
+      resolvedTheme,
+      setTheme,
+      config,
+      setGreeting,
+      updateConfig,
+      setPluginState,
+      setZoomPercent,
+      engineDrawer,
+      openEngineSettings,
+      closeEngineSettings,
+      setEngineDrawerTab,
+      toast,
+      toasts,
+      dismissToast,
+      commandOpen,
+    ],
   )
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>

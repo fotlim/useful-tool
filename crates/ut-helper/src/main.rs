@@ -14,6 +14,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Must stay exactly in sync with src-tauri/src/helper_client.rs::ALLOWED_ACTIONS.
 const ALLOWED_ACTIONS: &[&str] = &[
     "memory.trim_working_set",
+    "memory.clean",
     "net.flush_dns",
     "net.reset_winsock",
     "net.reset_tcpip",
@@ -24,6 +25,15 @@ const ALLOWED_ACTIONS: &[&str] = &[
     "autostart.set_hklm",
     "proxy.tun_enable",
     "proxy.tun_disable",
+];
+
+/// Must stay exactly in sync with src-tauri/src/helper_client.rs::MEMORY_CLEAN_AREAS.
+const MEMORY_CLEAN_AREAS: &[&str] = &[
+    "working_set",
+    "system_file_cache",
+    "standby_list",
+    "low_priority_standby_list",
+    "modified_page_list",
 ];
 
 #[derive(Deserialize)]
@@ -56,6 +66,36 @@ fn error_response(id: &str, code: &str, message: &str) -> Value {
     })
 }
 
+fn validate_memory_clean_params(params: &Value) -> Result<(), String> {
+    let obj = params
+        .as_object()
+        .ok_or_else(|| "memory.clean: params must be an object".to_string())?;
+    if let Some(extra) = obj.keys().find(|key| key.as_str() != "areas") {
+        return Err(format!("memory.clean: unexpected field: {extra}"));
+    }
+    let areas = obj
+        .get("areas")
+        .ok_or_else(|| "memory.clean: areas is required".to_string())?
+        .as_array()
+        .ok_or_else(|| "memory.clean: areas must be an array".to_string())?;
+    if areas.is_empty() {
+        return Err("memory.clean: areas must not be empty".to_string());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for item in areas {
+        let area = item
+            .as_str()
+            .ok_or_else(|| "memory.clean: areas items must be strings".to_string())?;
+        if !MEMORY_CLEAN_AREAS.contains(&area) {
+            return Err(format!("memory.clean: unknown area: {area}"));
+        }
+        if !seen.insert(area) {
+            return Err(format!("memory.clean: duplicate area: {area}"));
+        }
+    }
+    Ok(())
+}
+
 fn handle_line(line: &str) -> Value {
     let req: HelperRequest = match serde_json::from_str(line) {
         Ok(r) => r,
@@ -74,6 +114,11 @@ fn handle_line(line: &str) -> Value {
             "E_FORBIDDEN_ACTION",
             &format!("action not in allowlist: {}", req.action),
         );
+    }
+    if req.action == "memory.clean" {
+        if let Err(message) = validate_memory_clean_params(&req.params) {
+            return error_response(&id, "E_INVALID_PARAMS", &message);
+        }
     }
     // Phase 1 skeleton: protocol and allowlist are real; privileged handlers are Phase 2.
     json!({
@@ -98,7 +143,7 @@ fn main() {
     if args.iter().any(|a| a == "--describe") {
         println!(
             "{}",
-            json!({"protocol": PROTOCOL, "version": VERSION, "actions": ALLOWED_ACTIONS})
+            json!({"protocol": PROTOCOL, "version": VERSION, "actions": ALLOWED_ACTIONS, "memoryCleanAreas": MEMORY_CLEAN_AREAS})
         );
         return;
     }
@@ -147,5 +192,58 @@ mod tests {
         let line = r#"{"v":1,"id":"abc","action":"net.flush_dns"}"#;
         let r = handle_line(line);
         assert_eq!(r["error"]["code"], "E_PROTOCOL");
+    }
+
+    #[test]
+    fn memory_clean_accepts_all_areas() {
+        let line = json!({
+            "v": 1, "id": "abc", "nonce": "n", "action": "memory.clean",
+            "params": { "areas": MEMORY_CLEAN_AREAS }, "timeout_ms": 30000
+        })
+        .to_string();
+        let r = handle_line(&line);
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["action"], "memory.clean");
+    }
+
+    #[test]
+    fn memory_clean_rejects_unknown_area() {
+        let line = json!({
+            "v": 1, "id": "abc", "nonce": "n", "action": "memory.clean",
+            "params": { "areas": ["working_set", "not_a_real_area"] }
+        })
+        .to_string();
+        let r = handle_line(&line);
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"]["code"], "E_INVALID_PARAMS");
+    }
+
+    #[test]
+    fn memory_clean_rejects_missing_areas() {
+        let line = json!({
+            "v": 1, "id": "abc", "nonce": "n", "action": "memory.clean", "params": {}
+        })
+        .to_string();
+        let r = handle_line(&line);
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"]["code"], "E_INVALID_PARAMS");
+    }
+
+    #[test]
+    fn memory_clean_is_a_strict_whitelist() {
+        for params in [
+            json!({ "areas": ["working_set"], "extra": true }),
+            json!({ "areas": ["working_set", "working_set"] }),
+            json!({ "areas": ["working_set", 1] }),
+            json!({ "areas": [] }),
+        ] {
+            let line = json!({
+                "v": 1, "id": "abc", "nonce": "n", "action": "memory.clean", "params": params
+            })
+            .to_string();
+            let r = handle_line(&line);
+            assert_eq!(r["ok"], false, "should reject {params}");
+            assert_eq!(r["error"]["code"], "E_INVALID_PARAMS");
+        }
     }
 }

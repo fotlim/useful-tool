@@ -8,10 +8,13 @@ import {
   Layers,
   RefreshCw,
   Sparkles,
+  Square,
+  SquareCheck,
   Timer,
   Zap,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context'
+import { MEMORY_AREA_IDS, MEMORY_AREA_LABELS, type MemoryAreaId, type MemoryCleanConfig } from '../../lib/app-config'
 import {
   Badge,
   Button,
@@ -33,23 +36,25 @@ type Phase = 'idle' | 'releasing' | 'released'
 
 const TOTAL_GB = 31.9
 const BASE_USED_GB = 11.8
-const AFTER_USED_GB = 9.4
 const RELEASE_STEPS = ['枚举进程工作集…', '调用 EmptyWorkingSet…', '回收待机列表…']
 
 interface BreakdownRow {
-  name: string
-  value: string
+  id: MemoryAreaId
+  gb: number
   pct: number
-  desc: string
   tone: 'teal' | 'primary' | 'warning'
   icon: ComponentType<{ className?: string; strokeWidth?: number }>
 }
 
 const BREAKDOWN: BreakdownRow[] = [
-  { name: '进程工作集', value: '1.4 GB', pct: 58, desc: '184 个进程的闲置工作集页', tone: 'teal', icon: Layers },
-  { name: '系统缓存', value: '0.7 GB', pct: 29, desc: '文件缓存与元数据缓冲区', tone: 'primary', icon: Database },
-  { name: '待机列表', value: '0.3 GB', pct: 13, desc: '优先级最低、随时可回收的缓存页', tone: 'warning', icon: Zap },
+  { id: 'working_set', gb: 1.4, pct: 58, tone: 'teal', icon: Layers },
+  { id: 'system_file_cache', gb: 0.5, pct: 21, tone: 'primary', icon: Database },
+  { id: 'standby_list', gb: 0.2, pct: 8, tone: 'warning', icon: Zap },
+  { id: 'low_priority_standby_list', gb: 0.2, pct: 8, tone: 'primary', icon: Layers },
+  { id: 'modified_page_list', gb: 0.1, pct: 5, tone: 'teal', icon: Database },
 ]
+
+const formatGb = (value: number) => `${value.toFixed(1)} GB`
 
 const SCHEDULE_TABS = [
   { id: 'off', label: '关闭' },
@@ -88,15 +93,22 @@ const TRIGGER_TONE: Record<Trigger, 'coral' | 'amber' | 'neutral'> = {
 }
 
 export function MemoryCleaner() {
-  const { toast } = useApp()
+  const { toast, config, updateConfig } = useApp()
   const [phase, setPhase] = useState<Phase>('idle')
   const [percent, setPercent] = useState(37)
   const [step, setStep] = useState(0)
-  const [autoClean, setAutoClean] = useState(true)
-  const [threshold, setThreshold] = useState(85)
-  const [schedule, setSchedule] = useState('off')
   const [history, setHistory] = useState<HistoryEntry[]>(INITIAL_HISTORY)
   const timers = useRef<number[]>([])
+  const { autoClean, threshold, schedule } = config.memoryClean
+  const selectedAreas = config.memoryClean.areas
+  const selectedCount = selectedAreas.length
+  const selectedBreakdown = BREAKDOWN.filter((row) => selectedAreas.includes(row.id))
+  const reclaimGb = selectedBreakdown.reduce((sum, row) => sum + row.gb, 0)
+  const reclaimLabel = formatGb(reclaimGb)
+  const afterUsedGb = Math.max(0, BASE_USED_GB - reclaimGb)
+  const afterPercent = Math.round((afterUsedGb / TOTAL_GB) * 1000) / 10
+  const releaseMid1 = Math.round(37 - (37 - afterPercent) * 0.4)
+  const releaseMid2 = Math.round(37 - (37 - afterPercent) * 0.8)
 
   useEffect(() => {
     return () => {
@@ -104,7 +116,28 @@ export function MemoryCleaner() {
     }
   }, [])
 
+  const patchMemoryClean = (patch: Partial<MemoryCleanConfig>) => {
+    updateConfig((prev) => ({
+      ...prev,
+      memoryClean: { ...prev.memoryClean, ...patch },
+    }))
+  }
+
+  const toggleArea = (id: MemoryAreaId) => {
+    const checked = selectedAreas.includes(id)
+    if (checked && selectedAreas.length === 1) {
+      toast('请至少选择一个清理区域', 'warning')
+      return
+    }
+    const next = MEMORY_AREA_IDS.filter((areaId) => (areaId === id ? !checked : selectedAreas.includes(areaId)))
+    patchMemoryClean({ areas: next })
+  }
+
   const handleRelease = () => {
+    if (selectedCount === 0) {
+      toast('请至少选择一个清理区域', 'warning')
+      return
+    }
     if (phase === 'releasing') return
     if (phase === 'released') {
       toast('内存已处于低位，无需重复清理', 'info')
@@ -113,16 +146,16 @@ export function MemoryCleaner() {
     setPhase('releasing')
     setStep(0)
     timers.current.push(window.setTimeout(() => setStep(1), 320))
-    timers.current.push(window.setTimeout(() => { setStep(2); setPercent(34) }, 640))
-    timers.current.push(window.setTimeout(() => setPercent(31), 880))
+    timers.current.push(window.setTimeout(() => { setStep(2); setPercent(releaseMid1) }, 640))
+    timers.current.push(window.setTimeout(() => setPercent(releaseMid2), 880))
     timers.current.push(
       window.setTimeout(() => {
         setPhase('released')
-        setPercent(29.5)
-        toast('已释放 2.4 GB')
+        setPercent(afterPercent)
+        toast(`已释放 ${reclaimLabel}`)
         setHistory((prev) =>
           [
-            { id: `now-${Date.now()}`, time: '刚刚', trigger: '手动释放' as const, freed: '2.4 GB', before: 37, after: 29.5, duration: '1.2 s' },
+            { id: `now-${Date.now()}`, time: '刚刚', trigger: '手动释放' as const, freed: reclaimLabel, before: 37, after: afterPercent, duration: '1.2 s' },
             ...prev,
           ].slice(0, 3),
         )
@@ -131,16 +164,16 @@ export function MemoryCleaner() {
   }
 
   const handleAutoToggle = (next: boolean) => {
-    setAutoClean(next)
+    patchMemoryClean({ autoClean: next })
     toast(next ? `自动清理已开启：内存超过 ${threshold}% 时自动释放` : '自动清理已关闭', 'info')
   }
 
   const handleSchedule = (next: string) => {
-    setSchedule(next)
+    patchMemoryClean({ schedule: next })
     if (next !== 'off') toast(`定时清理已设置：${SCHEDULE_HINT[next]}`, 'info')
   }
 
-  const usedGb = phase === 'released' ? AFTER_USED_GB : BASE_USED_GB
+  const usedGb = phase === 'released' ? afterUsedGb : BASE_USED_GB
   const freeGb = TOTAL_GB - usedGb
 
   return (
@@ -148,7 +181,7 @@ export function MemoryCleaner() {
       <PageHeader
         eyebrow="系统维护 · MEMORY CLEANER"
         title="内存清理"
-        description="看清每一 GB 的去向。一键回收闲置的进程工作集，把被占用的物理内存还给系统。"
+        description="看清每一 GB 的去向。选择要清理的 Win32 内存区域，一键回收闲置内存，把被占用的物理内存还给系统。"
         actions={
           <>
             <Button variant="secondary" onClick={() => toast(`内存状态已刷新：当前占用 ${percent}%`, 'info')}>
@@ -157,7 +190,7 @@ export function MemoryCleaner() {
             </Button>
             <Button variant="primary" onClick={handleRelease} disabled={phase === 'releasing'}>
               {phase === 'releasing' ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-              {phase === 'releasing' ? '正在释放…' : phase === 'released' ? '已释放 2.4 GB' : '一键释放内存'}
+              {phase === 'releasing' ? '正在释放…' : phase === 'released' ? `已释放 ${reclaimLabel}` : '一键释放内存'}
             </Button>
           </>
         }
@@ -211,7 +244,9 @@ export function MemoryCleaner() {
               </div>
               <div className="mt-3 flex items-center gap-2 text-[12px] text-on-dark-soft">
                 <span className="h-1.5 w-1.5 rounded-full bg-accent-teal" aria-hidden />
-                {phase === 'released' ? '本轮已回收 2.4 GB · 占用已降至 29.5%' : '可回收 2.4 GB · 约当前占用的 20%'}
+                {phase === 'released'
+                  ? `本轮已回收 ${reclaimLabel} · 占用已降至 ${afterPercent}%`
+                  : `可回收 ${reclaimLabel} · 约当前占用的 ${reclaimGb > 0 ? Math.round((reclaimGb / BASE_USED_GB) * 100) : 0}%`}
               </div>
             </div>
           </div>
@@ -230,15 +265,15 @@ export function MemoryCleaner() {
             ) : phase === 'released' ? (
               <div className="flex items-center gap-2 text-[13px] text-on-dark">
                 <CheckCircle2 className="h-4 w-4 text-accent-teal" />
-                已释放 2.4 GB · 内存占用 37% → 29.5% · 刚刚
+                已释放 {reclaimLabel} · 内存占用 37% → {afterPercent}% · 刚刚
               </div>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-2 text-[13px] text-on-dark">
                   <Sparkles className="h-4 w-4 text-accent-teal" />
-                  可释放 2.4 GB
+                  可释放 {reclaimLabel}
                 </span>
-                <span className="text-[12px] text-on-dark-soft">点击「一键释放内存」回收闲置工作集</span>
+                <span className="text-[12px] text-on-dark-soft">点击「一键释放内存」按所选区域回收</span>
               </div>
             )}
           </div>
@@ -272,7 +307,7 @@ export function MemoryCleaner() {
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <span className="text-[12px] text-muted">{autoClean ? '已开启' : '已关闭'}</span>
-              <Switch checked={autoClean} onChange={handleAutoToggle} label="自动清理" />
+              <Switch id="memory-auto-clean" checked={autoClean} onChange={handleAutoToggle} label="自动清理" />
             </div>
           </div>
 
@@ -281,7 +316,17 @@ export function MemoryCleaner() {
               <span className="type-caption text-ink">内存阈值自动触发</span>
               <span className="ut-tnum type-title-sm text-ink">{threshold}%</span>
             </div>
-            <Slider className="mt-2" value={threshold} onChange={setThreshold} min={60} max={95} step={1} label="内存阈值" />
+            <div data-testid="memory-threshold">
+              <Slider
+                className="mt-2"
+                value={threshold}
+                onChange={(value) => patchMemoryClean({ threshold: value })}
+                min={60}
+                max={95}
+                step={1}
+                label="内存阈值"
+              />
+            </div>
             <div className="mt-1 flex justify-between text-[11px] text-muted-soft">
               <span>60%</span>
               <span>达到 {threshold}% 时自动释放</span>
@@ -294,7 +339,9 @@ export function MemoryCleaner() {
               <span className="type-title-sm text-ink">定时清理</span>
               <span className="text-[11.5px] text-muted-soft">{SCHEDULE_HINT[schedule]}</span>
             </div>
-            <Tabs items={SCHEDULE_TABS} value={schedule} onChange={handleSchedule} size="sm" className="mt-2" />
+            <div data-testid="memory-schedule">
+              <Tabs items={SCHEDULE_TABS} value={schedule} onChange={handleSchedule} size="sm" className="mt-2" />
+            </div>
           </div>
 
           <div className="mt-5 border-t border-hairline-soft pt-4">
@@ -328,34 +375,82 @@ export function MemoryCleaner() {
         </Card>
       </section>
 
+      <Card className="mt-4 p-6" aria-label="可清理区域">
+        <SectionHeading
+          title="可清理区域（MemReduct 对齐）"
+          description="对应 MemReduct 的五类 Win32 可清理区域；点击勾选，选择会随 AppConfig 保存。"
+          action={
+            <span className="ut-tnum text-[12px] text-muted" data-testid="memory-area-count">
+              已选 {selectedCount} / {MEMORY_AREA_IDS.length} 个区域
+            </span>
+          }
+        />
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {MEMORY_AREA_IDS.map((id) => {
+            const area = MEMORY_AREA_LABELS[id]
+            const checked = selectedAreas.includes(id)
+            return (
+              <button
+                key={id}
+                type="button"
+                data-testid={`memory-area-${id}`}
+                aria-pressed={checked}
+                onClick={() => toggleArea(id)}
+                className={cn(
+                  'flex w-full items-start gap-3 rounded-md border px-4 py-3 text-left transition-colors',
+                  checked ? 'border-primary bg-primary/5' : 'border-hairline bg-surface-soft hover:bg-surface-card',
+                  id === 'modified_page_list' && 'md:col-span-2',
+                )}
+              >
+                {checked ? (
+                  <SquareCheck className="mt-0.5 h-5 w-5 shrink-0 text-primary" strokeWidth={1.8} />
+                ) : (
+                  <Square className="mt-0.5 h-5 w-5 shrink-0 text-muted-soft" strokeWidth={1.8} />
+                )}
+                <span className="min-w-0 flex-1">
+                  <span className="block type-title-sm text-ink">{area.label}</span>
+                  <span className="mt-0.5 block text-[12px] leading-[1.5] text-muted">{area.description}</span>
+                </span>
+              </button>
+            )
+          })}
+        </div>
+        <p className="mt-3 text-[11.5px] text-muted-soft">
+          已勾选的区域参与下一次释放；至少保留 1 个区域。可清理区域 id 与 Win32 / MemReduct 区域一一对应。
+        </p>
+      </Card>
+
       <section className="mt-4 grid grid-cols-12 gap-4" aria-label="释放明细与原理">
         <Card className="col-span-8 flex flex-col p-6">
           <SectionHeading
             title="释放明细"
             description={
-              phase === 'released' ? '本轮已回收 2.4 GB · 按来源拆分为 3 类' : '本次预计可回收 2.4 GB · 按来源拆分为 3 类'
+              phase === 'released'
+                ? `本轮已回收 ${reclaimLabel} · 按来源拆分为 ${selectedCount} 类`
+                : `本次预计可回收 ${reclaimLabel} · 按来源拆分为 ${selectedCount} 类`
             }
-            action={<span className="ut-tnum type-title-sm text-ink">合计 2.4 GB</span>}
+            action={<span className="ut-tnum type-title-sm text-ink">合计 {reclaimLabel}</span>}
           />
           <div className="mt-2 space-y-5">
-            {BREAKDOWN.map((b) => {
+            {selectedBreakdown.map((b) => {
               const Icon = b.icon
+              const area = MEMORY_AREA_LABELS[b.id]
               return (
-                <div key={b.name}>
+                <div key={b.id}>
                   <div className="flex items-center gap-3">
                     <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-surface-soft text-muted">
                       <Icon className="h-[18px] w-[18px]" strokeWidth={1.7} />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="type-title-sm text-ink">{b.name}</span>
-                        <span className="ut-tnum type-title-sm text-ink">{b.value}</span>
+                        <span className="type-title-sm text-ink">{area.label}</span>
+                        <span className="ut-tnum type-title-sm text-ink">{formatGb(b.gb)}</span>
                       </div>
                       <Progress className="mt-1.5" value={b.pct} tone={b.tone} height={5} />
                     </div>
                   </div>
                   <p className="mt-1 pl-12 text-[11.5px] text-muted-soft">
-                    {b.desc} · 占可释放 {b.pct}%
+                    {area.description} · 占可释放 {b.pct}%
                   </p>
                 </div>
               )
@@ -363,8 +458,15 @@ export function MemoryCleaner() {
           </div>
           <Divider className="mt-5" />
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted">
-            <span>回收顺序：进程工作集 → 系统缓存 → 待机列表</span>
-            <span className="ut-tnum">2.4 GB ≈ 释放前已用 11.8 GB 的 20.3%</span>
+            <span>
+              回收顺序：
+              {MEMORY_AREA_IDS.filter((id) => selectedAreas.includes(id))
+                .map((id) => MEMORY_AREA_LABELS[id].label.split(' ')[0])
+                .join(' → ')}
+            </span>
+            <span className="ut-tnum">
+              {reclaimLabel} ≈ 释放前已用 11.8 GB 的 {reclaimGb > 0 ? ((reclaimGb / BASE_USED_GB) * 100).toFixed(1) : '0.0'}%
+            </span>
           </div>
         </Card>
 
@@ -425,7 +527,7 @@ export function MemoryCleaner() {
       </Card>
 
       <p className="mt-6 text-center text-[11.5px] text-muted-soft">
-        Phase 0 原型 · 页面数据为本地演示，不代表已接入系统能力。
+        Phase 1.5 · 五类可清理区域与清理规则保存到 AppConfig；内存数值为本地演示数据，不代表已接入系统清理能力。
       </p>
     </>
   )

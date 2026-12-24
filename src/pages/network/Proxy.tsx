@@ -16,6 +16,7 @@ import {
 import { useApp } from '../../lib/app-context'
 import { Badge, Button, Card, IconTile, Modal, PageHeader, Progress, Switch, cn } from '../../components/ui'
 import { Sparkline } from '../../components/charts'
+import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
 
 type ProxyMode = 'rule' | 'global' | 'direct'
 
@@ -164,15 +165,18 @@ export function ProxyPage() {
         title="系统代理"
         description="基于 mihomo 内核的本地代理：系统代理开关、规则模式与节点选择都在这一页。"
         actions={
-          <Button
-            variant="secondary"
-            onClick={() => {
-              toast('mihomo 内核已重启 · 用时 1.2 秒', 'success')
-            }}
-          >
-            <Power className="h-4 w-4" />
-            重启内核
-          </Button>
+          <>
+            <EngineSettingsButton engine="mihomo" />
+            <Button
+              variant="secondary"
+              onClick={() => {
+                toast('mihomo 内核已重启 · 用时 1.2 秒', 'success')
+              }}
+            >
+              <Power className="h-4 w-4" />
+              重启内核
+            </Button>
+          </>
         }
       />
 

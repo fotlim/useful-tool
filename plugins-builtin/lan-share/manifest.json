@@ -6,7 +6,7 @@
   "description": "同局域网设备之间直接收发文件，不经过云端。",
   "entry": "ui/index.html",
   "icon": "icon.svg",
-  "sidebar": { "label": "局域网文件互传", "icon": "send", "order": 20 },
+  "sidebar": { "label": "局域网文件互传", "icon": "send", "order": 20, "defaultPinned": true },
   "permissions": ["network.local", "fs.write"],
   "hostApi": ["theme.tokens", "tray.notify"]
 }

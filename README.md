@@ -4,10 +4,11 @@
 > 唯一视觉依据：[docs/DESIGN.md](./docs/DESIGN.md)（`C:\Users\LinOcean\Downloads\DESIGN.md` 的逐字归档副本）。
 > GitHub：https://github.com/fotlim/useful-tool
 
-**当前阶段：Phase 1 — 仓库初始化与 Tauri v2 底座。** Phase 0 的 Web 交互原型已定稿封版，并原样平移为仓库根前端 `src/`（界面零重写，41 项 UI 冒烟零回归）。
-Phase 1 只交付工程骨架与系统底座；Dr.COM、Mihomo、aria2、yt-dlp、OpenList、ncmdump 等具体业务模块留待 Phase 2 分批接入。
+**当前阶段：Phase 1.5 — 交互体验与扩展底座升级。** 在 Phase 1 Tauri v2 底座之上完成字体与全局缩放、动态插件侧栏与管理台、三级组件路径与统一引擎设置抽屉、下载器 cURL 解析与内存区域勾选、插件规范 v1.1 权限扩展；Dr.COM、Mihomo、aria2、yt-dlp、OpenList、ncmdump 等具体业务引擎仍留待 Phase 2 接入。
 
 ![工作台 · 浅色](./screenshots/01-dashboard-light.png)
+
+![Phase 1.5 · 新版插件中心管理台](./screenshots/38-phase15-plugins-management.png)
 
 ## Phase 1 底座一览
 
@@ -21,17 +22,27 @@ Phase 1 只交付工程骨架与系统底座；Dr.COM、Mihomo、aria2、yt-dlp�
 | 核心组件管理 | `src-tauri/src/components.rs` | 7 个组件清单 · 扫描 `bin/` · 流式下载 · SHA-256 校验 |
 | 插件系统底座 | `src-tauri/src/plugins.rs` + `plugins-builtin/` | manifest 扫描 / 校验 / 权限白名单；3 个官方示范插件真实 manifest |
 | 提权 Helper 协议 | `src-tauri/src/helper_client.rs` + `crates/ut-helper/` | 独立 elevated helper · `useful-tool-helper/v1` · 安全白名单 |
-| 双模桥接 | `src/lib/bridge.ts` | Tauri 内 `invoke`/`listen`；纯浏览器回退内存演示数据（原 41 项 smoke 仍过） |
+| 双模桥接 | `src/lib/bridge.ts` | Tauri 内 `invoke`/`listen`；纯浏览器回退内存演示数据；扩展后 54 项 smoke 全过 |
 | CI / 发布骨架 | `.github/workflows/ci.yml` | 前端 typecheck/build + Rust fmt/check/test + Windows Release（NSIS/MSI） |
 
 详细协议：[PLUGIN_SPEC.md](./docs/PLUGIN_SPEC.md) · [HELPER_PROTOCOL.md](./docs/HELPER_PROTOCOL.md) · [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 
-### 铁律（Phase 1）
+## Phase 1.5 交付一览
 
-- **UI 零重写**：`src/` 与 `src/styles/tokens.css` 直接平移 Phase 0 定稿（含 `.bg-surface-dark` 作用域修复）。
+| 改造 | 落点 | 关键结果 |
+|---|---|---|
+| 字体舒适度 + 全局界面缩放 | `src/index.css` · `src/lib/app-context.tsx` · `src-tauri/src/window_commands.rs` | 正文 15px / caption 13.5px 起，字体族与字重不变；`90/100/110/115/125%` 档位（默认 100）入 `AppConfig.zoomPercent` 与 `localStorage`；`Ctrl + =` / `Ctrl + -` / `Ctrl + 0` + Toast；Tauri `window_set_zoom` → WebView2 原生 `Webview::set_zoom`，浏览器根 `zoom` 回退。侧栏内部 4px 暖灰细滚动条 + 核心引擎卡固定贴底。 |
+| 插件中心重做 + 动态扩展插件分组 | `src/pages/platform/Plugins.tsx` · `src/components/AppShell.tsx` · `src/lib/app-config.ts` | 已安装/开发与规范双 Tab、搜索 + 四态筛选胶囊、打开目录/重新扫描、紧凑管理行；全页仅右上角 1 颗珊瑚橙「安装本地插件」；无营销横幅/三栏/满宽打开按钮。侧栏在「系统维护」与「底座与设置」间按 manifest `sidebar.icon/label/order` 渲染 `enabled && pinned` 插件，组标题可折叠（`AppConfig.sidebarCollapsed.extensions`），启停/固定实时联动，取消固定仍可 Ctrl K 直达。 |
+| 三级路径 + 统一引擎设置抽屉 | `src/components/EngineSettingsDrawer.tsx` · `src/components/PathField.tsx` · `src/pages/platform/Components.tsx` · 6 个业务页 | `componentRoot`（默认 bin/）、7 个 `componentPaths[id]` 本机 exe 覆盖 + 恢复托管路径、`moduleDirs` 五个业务输出目录全部入 `AppConfig`。组件每行「配置」与 Proxy/Downloader/Video/Ncm/Cloud/Converter 右上角「引擎设置」共用同一抽屉实例：Tab 1 七引擎核心图形化设置完整在线；Tab 2 `TerminalWindow` 暗色代码窗编辑原生片段 + Extra CLI Args + 打开配置目录/恢复默认。 |
+| 下载器强化（Motrix 体验） | `src/pages/media/Downloader.tsx` · `src/lib/curl.ts` · Aria2 配置模型 | 新建任务支持粘贴 cURL，前端纯解析 URL / Referer / User-Agent / Authorization / Cookie 并回填预览（不执行）；Aria2 抽屉含内置托管/外部 Aria2·Motrix RPC 切换、多 Tracker 订阅源、一键同步与已加载计数、端口冲突自动顺延。 |
+| 插件规范 v1.1 + `memory.clean` | `docs/PLUGIN_SPEC.md` · `src-tauri/src/plugins.rs` · `docs/HELPER_PROTOCOL.md` · `helper_client.rs` · `crates/ut-helper` | `sidebar.defaultPinned` 三个示范插件均 true；新增 6 权限 `overlay.window` / `input.global_shortcut` / `input.monitor` / `clipboard.guard` / `vault.fs` / `http.proxy`；`http.proxy` 强制 `allowedHosts` 白名单校验。Helper 白名单新增 `memory.clean`，`areas` 仅允许 5 个 Win32 区域枚举，fail-closed；内存页五区域勾选入 `AppConfig.memoryClean.areas`。 |
+
+### 铁律（Phase 1 底座，Phase 1.5 延续）
+
+- **界面同源**：Phase 1 零重写平移 Phase 0 定稿（含 `.bg-surface-dark` 作用域修复）；Phase 1.5 只做本指令的体验升级，继续只用 `tokens.css`。
 - **主进程绝不整体提权**：主窗口普通用户运行，确保 Tauri v2 `onDragDropEvent` 文件拖拽不被 UIPI 拦截；提权只走 `crates/ut-helper` 的固定白名单。
 - **严格控界**：只搭底座，不抢跑 Phase 2 业务。
-- **双模桥接**：所有后端调用收口 `src/lib/bridge.ts`，浏览器下缓存内存演示数据，41 项 UI smoke 持续通过。
+- **双模桥接**：所有后端调用收口 `src/lib/bridge.ts`，浏览器下缓存内存演示数据，54 项 UI smoke 全过。
 
 ## 快速开始
 
@@ -43,8 +54,8 @@ pnpm install
 pnpm dev          # http://127.0.0.1:4173（另开一个终端跑下面的 smoke / shots）
 pnpm build        # tsc --noEmit + vite build → dist/
 pnpm preview      # 预览构建产物（默认 4173，先停 dev）
-pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 都测过一次 41/41）
-pnpm shots        # 重拍 33 张最终截图（需要 dev 在 4173）
+pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 54/54）
+pnpm shots        # 重拍 46 张最终截图（含 7 张 Phase 1.5 关键升级，需要 dev 在 4173）
 pnpm tauri:dev    # Tauri v2 桌面开发（beforeDevCommand = pnpm dev, devUrl = 127.0.0.1:4173）
 pnpm tauri:build  # 打 Windows 安装包（NSIS/MSI 骨架）
 cargo test --manifest-path src-tauri/Cargo.toml --workspace   # Rust 单元测试
@@ -65,20 +76,20 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace   # Rust 单元测�
 | 网络中心 | `#/campus-auth` | 校园网认证 | 在线→认证中→已认证状态机、模拟断网、DPAPI 凭据、心跳日志、模板导入 |
 | 网络中心 | `#/proxy` | 系统代理 | 系统代理开关、规则/全局/直连、TUN 开关、节点选择、测速中、流量图 |
 | 网络中心 | `#/network-tools` | 网络工具 | 一键修复（确认→执行→结果）、端口占用搜索/释放、Hosts 方案编辑 |
-| 传输与媒体 | `#/downloader` | 下载器 | 任务表筛选、新建任务弹窗、任务详情抽屉、进度推进、全局限速 |
+| 传输与媒体 | `#/downloader` | 下载器 | 任务表筛选、新建任务（链接/磁力/种子/cURL 解析回填）、任务详情抽屉、进度推进、全局限速、引擎设置 |
 | 传输与媒体 | `#/video` | 网页视频 | 链接解析中→结果卡→清晰度/字幕选择→加入队列→yt-dlp 终端 |
 | 传输与媒体 | `#/ncm` | 音乐解锁 | 拖拽区→文件队列→解密中→完成、输出目录与元数据选项 |
 | 文件与效率 | `#/cloud` | 多网盘 | 挂载列表、文件浏览、搜索、直链复制、WebDAV 启停 |
 | 文件与效率 | `#/converter` | 格式转换 | 拖拽区、目标格式选择、FFmpeg/Pandoc 按需下载、转换队列 |
 | 文件与效率 | `#/bookmarks` | 书签管理 | 浏览器来源、扫描模拟（进度→死链/重复）、分类整理、清理所选 |
 | 文件与效率 | `#/clipboard` | 剪贴板 | 搜索、类型筛选、置顶片段、敏感应用隐私过滤 |
-| 系统维护 | `#/memory` | 内存清理 | RingGauge、一键释放动画、阈值滑杆、定时清理、快捷键 |
+| 系统维护 | `#/memory` | 内存清理 | RingGauge、一键释放动画、五类 Win32 可清理区域勾选（持久化）、阈值滑杆、定时清理、快捷键 |
 | 系统维护 | `#/startup` | 开机自启 | 注册表/启动文件夹表格、启停 Toggle、风险 badge、定位/删除 |
-| 底座与设置 | `#/plugins` | 插件中心 | 3 个官方示范插件、启停、manifest 详情抽屉、安装本地插件包 |
+| 底座与设置 | `#/plugins` | 插件中心 | 已安装 / 开发与规范 双 Tab、搜索与状态筛选、启用/固定侧栏图钉、manifest 详情抽屉、安装本地插件；全页仅 1 颗主按钮 |
 | 底座与设置 | `#/plugin-hash` / `#/plugin-lan` / `#/plugin-qr` | 官方示范插件视图 | 文件哈希校验 / 局域网文件互传 / 二维码生成识别（宿主 Token 注入） |
-| 底座与设置 | `#/components` | 组件管理 | 7 个核心组件、健康检测、按需下载进度、更新/停止 |
+| 底座与设置 | `#/components` | 组件管理 | 全局仓库目录、7 个组件本机 exe 路径覆盖/恢复托管路径、每行配置按钮、健康检测、按需下载进度、更新/停止 |
 | 底座与设置 | `#/logs` | 日志中心 | 模块/级别筛选、搜索、终端、自动滚动、复制、导出 |
-| 底座与设置 | `#/settings` | 全局设置 | 浅色/深色/跟随系统、开机静默自启、托盘菜单预览、便携模式、快捷键、配置导入导出 |
+| 底座与设置 | `#/settings` | 全局设置 | 浅色/深色/跟随系统、界面缩放 5 档、全局组件仓库目录、开机静默自启、托盘菜单预览、便携模式、快捷键、配置导入导出 |
 | — | `#/design-system` | 设计规范 | DESIGN.md Token 一览与组件样例（设置页/侧栏底部入口） |
 
 ## 必看的 6 个关键交互状态
@@ -88,7 +99,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace   # Rust 单元测�
 3. **终端日志**：`#/logs` 的完整日志中心（模块 / 级别 / 搜索真实筛选、自动滚动、复制、导出）；`#/campus-auth`、`#/network-tools`、`#/video` 也各有暗色 code-window-card。
 4. **组件下载管理**：`#/components` → ffmpeg 行点「下载」看进度条增长、速度/ETA、完成后变已安装；`#/converter` 顶部还有 FFmpeg 按需下载条。
 5. **书签扫描模拟**：`#/bookmarks` → 点「开始扫描」看进度 → 结果统计（2,847 总 / 37 失效 / 128 重复）→ 死链 tab / 重复项 tab。
-6. **插件中心**：`#/plugins` → 三个官方示范插件卡（可启停、看 manifest 详情、打开插件视图）；「安装本地插件包」弹窗。
+6. **插件中心与动态侧栏**：`#/plugins` → 管理台行内启停/图钉固定（侧栏「扩展插件」即时增减）、Manifest 详情抽屉、已安装/开发与规范 Tab；取消固定仍可 `Ctrl K` 搜到。全页只有右上角 1 颗主按钮「安装本地插件」。
 
 其它全局交互：`Ctrl K` 命令面板（模糊搜索 + 方向键 + Enter）、所有操作的 Toast 反馈、Modal / Drawer（Esc 关闭）、按钮禁用态、表格 hover、Switch / Slider / Tabs。
 
@@ -126,24 +137,25 @@ useful-tool/
 ├─ docs/
 │  ├─ DESIGN.md                     ← 唯一视觉规范归档副本（与 Downloads 原文同 SHA-256）
 │  ├─ DESIGN_COMPLIANCE.md          ← Token 映射 + 信息架构 + 红线对照
-│  ├─ PLUGIN_SPEC.md                ← 插件规范 v1 + Host IPC SDK
+│  ├─ PLUGIN_SPEC.md                ← 插件规范 v1.1 + Host IPC SDK + 六项新权限契约
 │  └─ HELPER_PROTOCOL.md            ← 提权 Helper 协议 + 安全白名单
 ├─ screenshots/                     ← 关键页面截图（1440×900）
 │    ├─ 00-contact-sheet.png         ← 23 张主页面总览
 │    ├─ 01–23                        ← 逐页截图（01/02 为同一页浅/深色）
 │    ├─ 24–33                        ← 关键交互状态截图（命令面板/解析/扫描/下载/抽屉…）
-│    └─ 34–37                        ← 4 处定稿微调的放大确认（暗卡边界 / KPI 数字 / 侧栏 / 问候语）
-├─ src/                             ← Phase 0 前端原样平移（零重写）
+│    ├─ 34–37                        ← 4 处定稿微调的放大确认（暗卡边界 / KPI 数字 / 侧栏 / 问候语）
+│    └─ 38–44                        ← Phase 1.5 新图（插件管理台/动态侧栏/引擎抽屉/缩放 125%/开发规范/cURL/内存区域）
+├─ src/                             ← Phase 1.5 前端（Phase 0 定稿 + 配置/缩放/引擎抽屉升级）
 │  ├─ main.tsx / App.tsx / index.css / styles/tokens.css
-│  ├─ lib/app-context.tsx / routes.ts / bridge.ts   ← bridge.ts 是唯一后端调用入口
-│  ├─ components/                    ← AppShell + UI Kit + charts
+│  ├─ lib/{app-context.tsx,app-config.ts,curl.ts,routes.ts,bridge.ts}
+│  ├─ components/                    ← AppShell + EngineSettingsDrawer + PathField + UI Kit + charts
 │  └─ pages/                         ← 21 个页面文件（6 大分组 + 设计规范）
 ├─ Cargo.toml / Cargo.lock           ← Cargo workspace（src-tauri + crates/ut-helper）
 ├─ src-tauri/
 │  ├─ Cargo.toml / build.rs / tauri.conf.json
 │  ├─ capabilities/default.json
 │  ├─ icons/
-│  └─ src/{main.rs,lib.rs,app_state.rs,tray.rs,sidecar.rs,logger.rs,components.rs,plugins.rs,helper_client.rs}
+│  └─ src/{main.rs,lib.rs,app_state.rs,window_commands.rs,tray.rs,sidecar.rs,logger.rs,components.rs,plugins.rs,helper_client.rs}
 ├─ crates/ut-helper/                 ← 独立提权辅助可执行骨架（UAC on demand）
 ├─ plugins-builtin/{hash-check,lan-share,qr-kit}/manifest.json
 ├─ scripts/{shot.mjs,capture-finals.mjs,smoke.mjs}
@@ -155,11 +167,11 @@ useful-tool/
 ## 验证
 
 - `pnpm typecheck`（tsc --noEmit）通过，0 error
-- `pnpm build` 通过，产出 `dist/`（2276 modules）
-- `pnpm smoke`：41 项断言全部通过 —— 21 条路由加载（含无 pageerror / 无横向溢出）、主题切换与持久化、Ctrl K 命令面板、校园网认证状态机、网络工具端口 Tab、下载器弹窗、网页视频解析、书签扫描、内存释放、组件下载、日志筛选、插件打开、哈希、二维码，以及 6 项定稿微调专项（暗色卡片 / 浅色局部暗卡的 Badge 与次级文本计算色 / KPI 数值 / 侧栏可达 / 去重 / 问候语配置）
-- 截图：`screenshots/` 下的页面实拍（headless Edge，1440×900）；`00-contact-sheet.png` 可一眼看全 23 张主页面；`34–37` 为 4 处微调确认特写
-- Phase 1 Rust：`cargo fmt --check` 通过；`cargo check --manifest-path src-tauri/Cargo.toml --workspace` 0 error；`cargo test --workspace` **17 passed**（useful-tool 14 + ut-helper 3）。
+- `pnpm build` 通过，产出 `dist/`（2289 modules）
+- `pnpm smoke`：**54 passed / 0 failed** —— 原 41 项（21 条路由加载/无 pageerror/无横向溢出、主题、Ctrl K、认证状态机、下载/视频/扫描/内存/组件/日志/插件/哈希/二维码、定稿微调专项）全部保留；新增 13 项覆盖 5 档缩放 + 快捷键 + 115%/125% 全 21 路由不溢出、字号下限、插件管理台唯一主按钮/搜索筛选/图钉联动/Ctrl K/折叠持久/Manifest/开发规范、组件路径覆盖恢复、统一引擎设置抽屉与 7 引擎字段、cURL 解析回填、内存五区域勾选持久化
+- 截图：`screenshots/` 46 个文件（headless Edge，1440×900）；重拍 01–33 全套并新增 `38-phase15-plugins-management.png`、`39-phase15-extensions-sidebar.png`、`40-phase15-engine-settings-drawer.png`、`41-phase15-zoom-125.png`、`42-phase15-plugin-dev-spec.png`、`43-phase15-curl-preview.png`、`44-phase15-memory-areas.png`；`00-contact-sheet.png` / `00-states-contact-sheet.png` 同步重建。
+- Phase 1.5 Rust：`cargo fmt --all -- --check` 通过；`cargo check --workspace` 0 error；`cargo test --workspace` **39 passed**（useful-tool 32 + ut-helper 7；较 Phase 1 的 17 增加 22 项：AppConfig 4、plugins 8、helper_client 6、ut-helper 4）。覆盖 AppConfig 缩放/路径/引擎配置/插件 pin 持久化、v1.1 权限与 allowedHosts、memory.clean 枚举白名单、window zoom 白名单。
 - Tauri CLI `2.13.1 info`：WebView2 `159.0.4402.78` ✔ · MSVC Visual Studio 生成工具 2022 ✔ · rustc 1.100.1 ✔。
-- Tauri CLI `tauri build --debug --no-bundle` 成功：产出 `target/debug/useful-tool.exe`（26,206,720 bytes）。
+- Tauri CLI `tauri build --debug --no-bundle` 成功（含 tauri-plugin-dialog / window zoom 新命令）：产出 `target/debug/useful-tool.exe`，27,571,200 bytes。
 
 > 说明：纯浏览器回退（`pnpm dev` / Playwright）中数据仍是内存演示数据，刷新重置、拖拽为模拟（`click to choose`）；在 Tauri 桌面容器内，前端经 `src/lib/bridge.ts` 走真实 `invoke` / `listen`，窗口控制与 `onDragDropEvent` 已接上。业务系统能力仍按 Phase 2 分批接入。

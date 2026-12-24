@@ -31,6 +31,7 @@ import {
   cn,
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
+import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
 
 type FileKind = 'image' | 'audio' | 'doc'
 type QueueStatus = 'pending' | 'converting' | 'done'
@@ -187,6 +188,7 @@ export function Converter() {
         description="图片、音频、视频、文档拖进来就能转。本地引擎优先，缺失的引擎按需下载，文件不离开这台电脑。"
         actions={
           <>
+            <EngineSettingsButton engine="ffmpeg" />
             <Badge tone="teal" dot className="h-10 px-4">
               <ShieldCheck className="h-3.5 w-3.5" />
               本地离线

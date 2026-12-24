@@ -24,6 +24,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { Sparkline } from '../../components/charts'
+import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
 import {
   Badge,
   Button,
@@ -38,9 +39,11 @@ import {
   Slider,
   StatusDot,
   Tabs,
+  Textarea,
   cn,
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
+import { parseCurlCommand, type CurlParseSuccess } from '../../lib/curl'
 
 /* --------------------------------------------------------------------------
    Data
@@ -371,7 +374,7 @@ function StatCell({ label, value, sub }: { label: string; value: ReactNode; sub?
    -------------------------------------------------------------------------- */
 
 export function Downloader() {
-  const { toast } = useApp()
+  const { toast, config } = useApp()
   const [tasks, setTasks] = useState<DownloadTask[]>(INITIAL_TASKS)
   const [tab, setTab] = useState('all')
   const [query, setQuery] = useState('')
@@ -385,6 +388,10 @@ export function Downloader() {
   const [formDir, setFormDir] = useState('D:\\Downloads')
   const [formConns, setFormConns] = useState('16')
   const [formName, setFormName] = useState('')
+  const [curlInput, setCurlInput] = useState('')
+  const [curlError, setCurlError] = useState('')
+  const [curlPreview, setCurlPreview] = useState<CurlParseSuccess | null>(null)
+  const aria2Config = config.engineSettings.aria2c
 
   // Simulated aria2 progress: downloading rows move forward, then flip to 已完成.
   useEffect(() => {
@@ -481,16 +488,34 @@ export function Downloader() {
 
   const openCreate = (prefill: string) => {
     setFormUrl(prefill.trim())
-    setFormDir('D:\\Downloads')
+    setFormDir(config.moduleDirs.aria2Download || 'D:\\Downloads')
     setFormConns('16')
     setFormName('')
+    setCurlInput('')
+    setCurlError('')
+    setCurlPreview(null)
     setCreateOpen(true)
+  }
+
+  const handleParseCurl = () => {
+    const result = parseCurlCommand(curlInput)
+    if (!result.ok) {
+      setCurlPreview(null)
+      setCurlError(result.error)
+      toast(result.error, 'error')
+      return
+    }
+    setCurlError('')
+    setCurlPreview(result)
+    setFormUrl(result.url)
+    if (!formName.trim()) setFormName(nameFromUrl(result.url))
+    toast('cURL 解析成功：已回填 URL 与请求头', 'success')
   }
 
   const addTask = () => {
     const raw = formUrl.trim()
     if (!raw) {
-      toast('请先填写下载链接', 'warning')
+      toast('请先填写下载链接，或粘贴 cURL 后点击「解析 cURL」', 'warning')
       return
     }
     const name = formName.trim() || nameFromUrl(raw)
@@ -549,12 +574,14 @@ export function Downloader() {
       <PageHeader
         eyebrow="传输与媒体 · DOWNLOADER"
         title="下载器"
-        description="aria2 内核驱动的下载中心。16 路并发分段、断点续传、限速与 BT / 磁力任务，粘贴链接、选好目录就能开始。"
+        description="aria2 内核驱动的下载中心。16 路并发分段、断点续传、限速与 BT / 磁力任务，粘贴链接或 cURL 命令、选好目录就能开始。"
         actions={
           <>
             <span className="inline-flex items-center gap-2 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted">
-              <StatusDot color="teal" pulse /> aria2c 1.37.0 · RPC 6800 已连接
+              <StatusDot color="teal" pulse /> aria2c 1.37.0 ·{' '}
+              {aria2Config.mode === 'external' ? `外部 RPC ${aria2Config.rpcPort} 已配置` : `RPC ${aria2Config.rpcPort} 已连接`}
             </span>
+            <EngineSettingsButton engine="aria2c" />
             <Button variant="secondary" onClick={() => toast('已刷新任务列表：9 个任务状态同步', 'info')}>
               <RefreshCw className="h-4 w-4" />
               刷新
@@ -867,16 +894,18 @@ export function Downloader() {
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="type-title-md text-ink">aria2 引擎</h2>
-              <p className="mt-0.5 text-[12.5px] text-muted">aria2c 1.37.0 · RPC 127.0.0.1:6800 · 本地回环</p>
+              <p className="mt-0.5 text-[12.5px] text-muted">
+                aria2c 1.37.0 · RPC {aria2Config.rpcUrl.replace(/^https?:\/\//, '')} · {aria2Config.mode === 'external' ? '外部 RPC' : '本地回环'}
+              </p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-[12px] text-accent-teal">
               <StatusDot color="teal" pulse /> 运行中
             </span>
           </div>
           <div className="mt-4 grid grid-cols-4 gap-4">
-            <StatCell label="最大并发" value="16" sub="个任务" />
-            <StatCell label="单任务连接" value="16" sub="最大连接数" />
-            <StatCell label="分片大小" value="4 MB" sub="最小分片" />
+            <StatCell label="最大并发" value={aria2Config.maxConcurrentDownloads} sub="个任务" />
+            <StatCell label="单任务连接" value={aria2Config.maxConnections} sub="最大连接数" />
+            <StatCell label="分片数" value={aria2Config.split} sub="单任务分片" />
             <StatCell label="DHT" value="开启" sub="BitTorrent 网络" />
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
@@ -912,8 +941,8 @@ export function Downloader() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="新建下载任务"
-        description="填入链接与保存位置，aria2 会立即开始下载。"
-        width={560}
+        description="支持链接 / 磁力 / 种子，或直接粘贴 cURL 命令（自动解析 URL、Referer、User-Agent、Authorization、Cookie）"
+        width={640}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateOpen(false)}>
@@ -927,8 +956,93 @@ export function Downloader() {
         }
       >
         <div className="space-y-4">
-          <Field label="下载链接" hint="支持 HTTP / HTTPS / FTP / BitTorrent 种子与磁力链接">
+          <div className="rounded-md border border-dashed border-hairline bg-surface-soft p-3.5">
+            <Field
+              label="粘贴 cURL 命令"
+              htmlFor="downloader-curl-input"
+              hint="从浏览器开发者工具「Copy as cURL」复制；支持行尾反斜杠或 PowerShell 反引号续行；只解析文本，不会执行命令。"
+            >
+              <Textarea
+                id="downloader-curl-input"
+                data-testid="curl-input"
+                value={curlInput}
+                onChange={(e) => {
+                  setCurlInput(e.target.value)
+                  setCurlError('')
+                  setCurlPreview(null)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault()
+                    handleParseCurl()
+                  }
+                }}
+                placeholder={"curl 'https://example.com/file.zip' -H 'Referer: https://example.com/' -H 'User-Agent: Mozilla/5.0 ...'"}
+                className="min-h-[86px] font-mono text-[12px] leading-[1.55]"
+                spellCheck={false}
+                aria-label="粘贴 cURL 命令"
+              />
+            </Field>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button variant="secondary" size="sm" data-testid="curl-parse-button" onClick={handleParseCurl}>
+                <FileCode2 className="h-3.5 w-3.5" /> 解析 cURL
+              </Button>
+              <span className="text-[11.5px] text-muted-soft">自动回填 URL，并预览请求头</span>
+            </div>
+            {curlError && (
+              <p role="alert" data-testid="curl-error" className="mt-2 rounded-md border border-error/40 bg-error/10 px-2.5 py-1.5 text-[12px] text-error">
+                解析失败：{curlError}
+              </p>
+            )}
+            {curlPreview && (
+              <div data-testid="curl-preview" className="mt-3 rounded-md border border-hairline bg-canvas p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
+                    <Check className="h-3.5 w-3.5 text-success" /> 解析预览 · 已回填到任务参数
+                  </span>
+                  <Badge tone="teal" dot>cURL 已解析</Badge>
+                </div>
+                <dl className="mt-2 grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12px] leading-[1.5]">
+                  <dt className="text-muted">URL</dt>
+                  <dd data-testid="curl-preview-url" className="break-all font-mono text-[11.5px] text-ink">{curlPreview.url}</dd>
+                  <dt className="text-muted">Referer</dt>
+                  <dd data-testid="curl-preview-referer" className={cn('break-all', curlPreview.referer ? 'text-ink' : 'text-muted-soft')}>{curlPreview.referer || '未提供'}</dd>
+                  <dt className="text-muted">User-Agent</dt>
+                  <dd data-testid="curl-preview-user-agent" className={cn('break-all', curlPreview.userAgent ? 'text-ink' : 'text-muted-soft')}>{curlPreview.userAgent || '未提供'}</dd>
+                  <dt className="text-muted">Authorization</dt>
+                  <dd data-testid="curl-preview-authorization" className={cn('break-all font-mono text-[11.5px]', curlPreview.authorization ? 'text-ink' : 'text-muted-soft')}>{curlPreview.authorization || '未提供'}</dd>
+                  <dt className="text-muted">Cookie</dt>
+                  <dd data-testid="curl-preview-cookie" className={cn('break-all font-mono text-[11.5px]', curlPreview.cookie ? 'text-ink' : 'text-muted-soft')}>{curlPreview.cookie || '未提供'}</dd>
+                </dl>
+                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 border-t border-hairline-soft pt-2 text-[11.5px] text-muted">
+                  <span>
+                    请求方法：<span data-testid="curl-preview-method" className="font-mono text-ink">{curlPreview.method}</span>
+                  </span>
+                  {curlPreview.data !== undefined && (
+                    <span>
+                      请求体：<span data-testid="curl-preview-data" className="font-mono text-ink">{curlPreview.data.length} 字符</span>
+                    </span>
+                  )}
+                </div>
+                {Object.keys(curlPreview.headers).length > 0 && (
+                  <div data-testid="curl-preview-headers" className="mt-2 border-t border-hairline-soft pt-2">
+                    <div className="type-caption-upper text-muted">全部请求头（{Object.keys(curlPreview.headers).length}）</div>
+                    <ul className="mt-1 space-y-0.5 font-mono text-[11px] leading-[1.55] text-muted">
+                      {Object.entries(curlPreview.headers).map(([headerName, headerValue]) => (
+                        <li key={headerName} className="break-all">
+                          <span className="text-ink">{headerName}</span>: {headerValue}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+          <Field label="下载链接" hint="支持 HTTP / HTTPS / FTP / BitTorrent 种子与磁力链接" htmlFor="downloader-url-input">
             <Input
+              id="downloader-url-input"
+              data-testid="download-url-input"
               value={formUrl}
               onChange={(e) => setFormUrl(e.target.value)}
               placeholder="https://example.com/file.zip 或 magnet:?xt=urn:btih:…"

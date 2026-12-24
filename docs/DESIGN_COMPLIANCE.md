@@ -1,4 +1,4 @@
-# Useful Tool Phase 0 · 设计合规与信息架构
+# Useful Tool · 设计合规与信息架构（Phase 0 → Phase 1.5）
 
 > 唯一设计依据：`docs/DESIGN.md`（`C:\Users\LinOcean\Downloads\DESIGN.md` 的逐字归档副本，v: alpha，589 行；SHA-256 一致）。
 > 本文只记录「从规范到桌面原型」的映射规则，不新增品牌色，不引入第二套视觉语言。
@@ -103,5 +103,43 @@
 - ✅ 不使用 iframe / 不嵌入任何第三方原版 WebUI；所有模块均用统一组件重绘。
 - ✅ 全站只读同一套 CSS 变量（`src/styles/tokens.css`），暗色态由同一套变量换肤，无硬编码第二套颜色。
 - ✅ 插件页通过宿主注入的同一组 CSS Token（`--color-*` 变量 + `data-plugin-view` 容器）渲染。
-- ✅ 纯 Phase 0 原型：无后端系统调用，全部为可点击内存演示数据；没有假称已接入系统能力。
+- ✅ 纯前端交互原型：无业务后端系统调用，页面数据为可点击演示数据；没有假称已接入系统能力。
 - ✅ 不实现 Filee 的全局快捷键拖拽呼出悬浮环；所有操作在应用内。
+
+## 5. Phase 1.5 体验与缩放合规
+
+### 5.1 字体阅读舒适度（字体族、字重、层级不变）
+
+- 字体族不改：display 仍为 Cormorant Garamond / Noto Serif SC，正文 Inter，代码 JetBrains Mono；衬线 display 仍 400（Cormorant 500 补偿），正文仍 400–500。
+- 只放宽桌面高分屏下偏小的字号下限：body 14→**15px**；body-sm 14→**15px**；caption 13→**13.5px**；caption-uppercase 12→**12.5px**；code/button/nav 14→**15px**；任意小于 12px 的次级说明归一到 **≥12px**，12px → 12.5px，12.5 → 13px。视觉层级（display 64/48/36/28、title 22/18/16）与原规范值保持不变。
+- 不做行距、字距、字重或色彩变更；文字仍继承 DESIGN.md 的 ink / body / muted 三层。
+
+### 5.2 全局界面缩放
+
+- 档位：`90% / 100% / 110% / 115% / 125%`，默认 100%；`AppConfig.zoomPercent` + `config.json`，浏览器回退 `localStorage['ut-zoom']`。
+- 快捷键：`Ctrl + =`（放大一档）、`Ctrl + -`（缩小一档）、`Ctrl + 0`（复位 100%），每次变动 Toast「界面缩放：N%」。
+- 双模落地：Tauri 桌面端 `window_set_zoom` 调 WebView2 原生 `Webview::set_zoom(scale)`（文字、图标、圆角、间距等比无损缩放）；纯浏览器 `document.documentElement.style.zoom = percent/100` 等价回退，`main.tsx` 首帧前恢复避免闪动。
+- 防溢出：侧栏 nav 设有 `min-height:0; overflow-y:auto`，`.ut-sidebar-scroll` 使用 4px 暖灰细滚动条（`color-mix(var(--c-muted-soft))`，暗色随 Token 自动换色）与 `scroll-behavior:smooth`；底部「核心引擎」卡位于滚动容器之外 `shrink-0` 固定贴底。115%/125% 或动态插件增多时导航内部滚动，不截断、不横向溢出。
+
+### 5.3 插件中心克制用色与管理台
+
+- `#/plugins` 重做为桌面管理台：仅顶部右上角 **1 颗**珊瑚橙主按钮「安装本地插件」；营销横幅、「扩展，不割裂」、「插件规范 · 三步接入」三栏宣传卡、每卡满宽珊瑚橙「打开 →」全部移除。
+- `已安装` | `开发与规范` 两 Tab + 关键词搜索 + 状态筛选胶囊（全部 / 已启用 / 已禁用 / 已固定侧栏）+ 打开插件目录 / 重新扫描；紧凑管理行右侧仅启用 Toggle、侧栏图钉、Manifest 详情抽屉、外部插件卸载、极克制次级跳转图标（仅启用时）。
+- 左侧栏在「系统维护」与「底座与设置」之间动态渲染「扩展插件」分组：只展示 `enabled && pinned` 的插件，按 `manifest.sidebar.order` 排序，`sidebar.label` 显示，折叠状态写入 `AppConfig.sidebarCollapsed.extensions`；禁用/取消固定/卸载实时更新并安全跳回插件中心。取消固定但仍启用的插件仍在 `Ctrl K` 命令面板可检索。
+- 插件状态持久化 `AppConfig.pluginStates[id] = { enabled, pinned }`。
+
+### 5.4 引擎设置与路径
+
+- 三级路径全部入 `AppConfig`：全局 `componentRoot`（默认 `bin/`）、7 个 `componentPaths[id]` 本机 `.exe` 覆盖（优先使用并免重复下载，可一键恢复托管路径）、`moduleDirs`（aria2Download / ytdlpDownload / ncmOutput + ncmSameSource / openlistData / converterOutput）。
+- 组件页每行「配置」与六个业务页右上角「引擎设置」共用唯一实例 `EngineSettingsDrawer`（`AppContext.engineDrawer`）；Tab 1 常用图形化设置覆盖 7 引擎全部核心选项，Tab 2 高级与原始配置使用 `TerminalWindow`（DESIGN.md `code-window-card` 暗色代码窗）编辑 `rawConfig` + `extraArgs`，带打开配置目录与恢复默认。
+- Aria2 Tab 含运行模式（内置托管 / 外部 Motrix RPC）、RPC、并发、分片、上下行限速、Tracker 订阅与一键同步计数、UA、端口冲突自动顺延；FFmpeg/Pandoc 共用硬件加速 / 线程 / 质量预设同构配置。
+
+### 5.5 内存清理（MemReduct 对齐）与 cURL
+
+- `#/memory` 暴露 5 个 Win32 可清理区域复选：`working_set` 工作集、`system_file_cache` 系统文件缓存、`standby_list` 待机列表、`low_priority_standby_list` 低优先级待机列表、`modified_page_list` 修改页列表；`AppConfig.memoryClean.areas` 持久化，至少保留 1 个。
+- `#/downloader` 新建任务 Modal 支持粘贴 cURL：`src/lib/curl.ts::parseCurlCommand` 纯前端解析 URL、请求头、Referer、User-Agent、Authorization、Cookie 并回填预览（不执行命令）；Aria2 Tracker / 外部 RPC 设置见同一引擎设置抽屉。
+
+### 5.6 插件规范 v1.1
+
+- `sidebar.defaultPinned?: boolean`（三个示范插件 `true`）；6 项新声明式权限：`overlay.window`、`input.global_shortcut`、`input.monitor`、`clipboard.guard`、`vault.fs`、`http.proxy`，仍 deny by default。
+- `http.proxy` 强制声明顶层 `allowedHosts`（域名或本地 host:port 白名单，接受 `*.` 子域、`localhost:port`、`127.0.0.1:port`），无 `http.proxy` 时不得出现 allowedHosts；非法 scheme/path/query/userinfo/port 直接 validation error。详见 `docs/PLUGIN_SPEC.md` 的 Host IPC SDK 契约与安全红线。

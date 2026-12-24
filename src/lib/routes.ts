@@ -143,13 +143,27 @@ export const ROUTE_META: Record<RouteId, RouteMeta> = {
   'design-system': { label: '设计规范', group: '底座与设置' },
 }
 
-export const PLUGIN_META: Record<string, { name: string; id: string; version: string; description: string; icon: LucideIcon }> = {
+export interface PluginMeta {
+  name: string
+  id: string
+  version: string
+  description: string
+  icon: LucideIcon
+  sidebarLabel: string
+  order: number
+  defaultPinned: boolean
+}
+
+export const PLUGIN_META: Record<'plugin-hash' | 'plugin-lan' | 'plugin-qr', PluginMeta> = {
   'plugin-hash': {
     name: '文件哈希校验',
     id: 'useful.hash-check',
     version: '1.2.0',
     description: '拖入文件，一次算出 MD5 / SHA1 / SHA256。',
     icon: Fingerprint,
+    sidebarLabel: '文件哈希校验',
+    order: 10,
+    defaultPinned: true,
   },
   'plugin-lan': {
     name: '局域网文件互传',
@@ -157,6 +171,9 @@ export const PLUGIN_META: Record<string, { name: string; id: string; version: st
     version: '1.0.3',
     description: '同局域网设备之间直接收发文件，不经过云端。',
     icon: Send,
+    sidebarLabel: '局域网文件互传',
+    order: 20,
+    defaultPinned: true,
   },
   'plugin-qr': {
     name: '二维码工具',
@@ -164,8 +181,14 @@ export const PLUGIN_META: Record<string, { name: string; id: string; version: st
     version: '1.1.0',
     description: '文本 / 链接一键生成二维码，也能从图片识别。',
     icon: QrCode,
+    sidebarLabel: '二维码工具',
+    order: 30,
+    defaultPinned: true,
   },
 }
+
+export type PluginRouteId = keyof typeof PLUGIN_META
+export const PLUGIN_ROUTE_KEYS = Object.keys(PLUGIN_META) as PluginRouteId[]
 
 export const ALL_ROUTES = Object.keys(ROUTE_META) as RouteId[]
 

@@ -2,8 +2,11 @@
 //!
 //! The main process always runs at normal user privilege (see docs/HELPER_PROTOCOL.md).
 //! Secrets (campus credentials) are never stored here — they belong to Windows DPAPI.
+//! Phase 1.5 expands `AppConfig` into the single source of truth for zoom, plugin pin
+//! state, component paths, engine settings and memory-cleanup areas.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -12,6 +15,295 @@ use tauri::State;
 pub const CONFIG_FILE: &str = "config.json";
 pub const PORTABLE_MARKER: &str = "portable.flag";
 pub const DEFAULT_GREETING: &str = "你好，欢迎回来。";
+pub const ZOOM_LEVELS: &[u32] = &[90, 100, 110, 115, 125];
+pub const MEMORY_AREA_IDS: &[&str] = &[
+    "working_set",
+    "system_file_cache",
+    "standby_list",
+    "low_priority_standby_list",
+    "modified_page_list",
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PluginState {
+    pub enabled: bool,
+    pub pinned: bool,
+}
+
+impl Default for PluginState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pinned: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SidebarCollapsed {
+    pub extensions: bool,
+}
+
+impl Default for SidebarCollapsed {
+    fn default() -> Self {
+        Self { extensions: false }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModuleDirs {
+    pub aria2_download: String,
+    pub ytdlp_download: String,
+    pub ncm_output: String,
+    pub ncm_same_source: bool,
+    pub openlist_data: String,
+    pub converter_output: String,
+}
+
+impl Default for ModuleDirs {
+    fn default() -> Self {
+        Self {
+            aria2_download: "D:\\Downloads".into(),
+            ytdlp_download: "D:\\Videos\\Downloads".into(),
+            ncm_output: "D:\\Music\\Unlocked".into(),
+            ncm_same_source: true,
+            openlist_data: "D:\\UsefulTool\\data\\openlist".into(),
+            converter_output: "D:\\UsefulTool\\output".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MihomoConfig {
+    pub mixed_port: u16,
+    pub http_port: u16,
+    pub socks_port: u16,
+    pub external_controller_port: u16,
+    pub secret: String,
+    pub allow_lan: bool,
+    pub ipv6: bool,
+    pub dns_mode: String,
+    pub tun_stack: String,
+    pub geoip_url: String,
+    pub geosite_url: String,
+}
+
+impl Default for MihomoConfig {
+    fn default() -> Self {
+        Self {
+            mixed_port: 7890,
+            http_port: 7891,
+            socks_port: 7892,
+            external_controller_port: 9090,
+            secret: String::new(),
+            allow_lan: false,
+            ipv6: false,
+            dns_mode: "fake-ip".into(),
+            tun_stack: "mixed".into(),
+            geoip_url:
+                "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.dat"
+                    .into(),
+            geosite_url:
+                "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat"
+                    .into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Aria2Config {
+    pub mode: String,
+    pub rpc_url: String,
+    pub rpc_port: u16,
+    pub rpc_secret: String,
+    pub max_concurrent_downloads: u32,
+    pub split: u32,
+    pub max_connections: u32,
+    pub global_download_limit_kbps: u32,
+    pub global_upload_limit_kbps: u32,
+    pub tracker_subscriptions: Vec<String>,
+    pub loaded_tracker_count: u32,
+    pub user_agent: String,
+    pub port_conflict_policy: String,
+}
+
+impl Default for Aria2Config {
+    fn default() -> Self {
+        Self {
+            mode: "managed".into(),
+            rpc_url: "http://127.0.0.1:6800/jsonrpc".into(),
+            rpc_port: 6800,
+            rpc_secret: String::new(),
+            max_concurrent_downloads: 5,
+            split: 16,
+            max_connections: 16,
+            global_download_limit_kbps: 0,
+            global_upload_limit_kbps: 0,
+            tracker_subscriptions: vec![
+                "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt"
+                    .into(),
+                "https://raw.githubusercontent.com/XIU2/TrackersListCollection/master/best.txt"
+                    .into(),
+            ],
+            loaded_tracker_count: 0,
+            user_agent: "UsefulTool/1.5 (Windows NT 10.0; Win64; x64)".into(),
+            port_conflict_policy: "auto-shift".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OpenListConfig {
+    pub listen_port: u16,
+    pub allow_lan: bool,
+    pub webdav_enabled: bool,
+    pub webdav_path: String,
+    pub admin_password_initialized: bool,
+}
+
+impl Default for OpenListConfig {
+    fn default() -> Self {
+        Self {
+            listen_port: 5244,
+            allow_lan: false,
+            webdav_enabled: true,
+            webdav_path: "/dav".into(),
+            admin_password_initialized: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct YtDlpConfig {
+    pub filename_template: String,
+    pub proxy_mode: String,
+    pub cookies_from_browser: String,
+    pub format: String,
+    pub embed_subs: bool,
+    pub embed_thumbnail: bool,
+    pub embed_metadata: bool,
+}
+
+impl Default for YtDlpConfig {
+    fn default() -> Self {
+        Self {
+            filename_template: "%(title)s.%(ext)s".into(),
+            proxy_mode: "mihomo".into(),
+            cookies_from_browser: "edge".into(),
+            format: "mp4".into(),
+            embed_subs: true,
+            embed_thumbnail: true,
+            embed_metadata: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NcmDumpConfig {
+    pub conflict_policy: String,
+    pub keep_metadata: bool,
+    pub keep_cover: bool,
+    pub threads: u32,
+}
+
+impl Default for NcmDumpConfig {
+    fn default() -> Self {
+        Self {
+            conflict_policy: "rename".into(),
+            keep_metadata: true,
+            keep_cover: true,
+            threads: 4,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FormatEngineConfig {
+    pub hardware_acceleration: String,
+    pub thread_limit: u32,
+    pub quality_preset: String,
+}
+
+impl Default for FormatEngineConfig {
+    fn default() -> Self {
+        Self {
+            hardware_acceleration: "auto".into(),
+            thread_limit: 0,
+            quality_preset: "balanced".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EngineSettings {
+    pub mihomo: MihomoConfig,
+    pub aria2c: Aria2Config,
+    pub openlist: OpenListConfig,
+    pub ytdlp: YtDlpConfig,
+    pub ncmdump: NcmDumpConfig,
+    pub ffmpeg: FormatEngineConfig,
+    pub pandoc: FormatEngineConfig,
+}
+
+impl Default for EngineSettings {
+    fn default() -> Self {
+        Self {
+            mihomo: MihomoConfig::default(),
+            aria2c: Aria2Config::default(),
+            openlist: OpenListConfig::default(),
+            ytdlp: YtDlpConfig::default(),
+            ncmdump: NcmDumpConfig::default(),
+            ffmpeg: FormatEngineConfig::default(),
+            pandoc: FormatEngineConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EngineAdvanced {
+    pub raw_config: String,
+    pub extra_args: String,
+}
+
+impl Default for EngineAdvanced {
+    fn default() -> Self {
+        Self {
+            raw_config: String::new(),
+            extra_args: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MemoryCleanConfig {
+    pub areas: Vec<String>,
+    pub auto_clean: bool,
+    pub threshold: u32,
+    pub schedule: String,
+}
+
+impl Default for MemoryCleanConfig {
+    fn default() -> Self {
+        Self {
+            areas: MEMORY_AREA_IDS.iter().map(|s| s.to_string()).collect(),
+            auto_clean: true,
+            threshold: 85,
+            schedule: "off".into(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -25,6 +317,86 @@ pub struct AppConfig {
     pub portable_mode: bool,
     pub window_width: u32,
     pub window_height: u32,
+    pub zoom_percent: u32,
+    pub component_root: String,
+    pub component_paths: HashMap<String, String>,
+    pub module_dirs: ModuleDirs,
+    pub plugin_states: HashMap<String, PluginState>,
+    pub sidebar_collapsed: SidebarCollapsed,
+    pub engine_settings: EngineSettings,
+    pub engine_advanced: HashMap<String, EngineAdvanced>,
+    pub memory_clean: MemoryCleanConfig,
+}
+
+pub fn default_plugin_states() -> HashMap<String, PluginState> {
+    HashMap::from([
+        (
+            "useful.hash-check".to_string(),
+            PluginState {
+                enabled: true,
+                pinned: true,
+            },
+        ),
+        (
+            "useful.lan-share".to_string(),
+            PluginState {
+                enabled: true,
+                pinned: true,
+            },
+        ),
+        (
+            "useful.qr-kit".to_string(),
+            PluginState {
+                enabled: true,
+                pinned: true,
+            },
+        ),
+    ])
+}
+
+fn default_engine_advanced() -> HashMap<String, EngineAdvanced> {
+    let snippets = [
+        (
+            "mihomo",
+            "# mihomo 覆盖片段（config.yaml）\nmixed-port: 7890\nallow-lan: false\nmode: rule\nlog-level: info\nexternal-controller: 127.0.0.1:9090\ndns:\n  enable: true\n  enhanced-mode: fake-ip",
+        ),
+        (
+            "aria2c",
+            "enable-rpc=true\nrpc-listen-all=false\ncontinue=true\nfile-allocation=prealloc\nbt-save-metadata=true\nmax-concurrent-downloads=5\nsplit=16",
+        ),
+        (
+            "openlist",
+            "{\n  \"scheme\": { \"address\": \"127.0.0.1\", \"port\": 5244 },\n  \"tls\": { \"enable\": false },\n  \"temp_dir\": \"\"\n}",
+        ),
+        (
+            "ytdlp",
+            "# yt-dlp 默认行为覆盖片段\n--no-playlist\n--write-subs\n--write-thumbnail\n--embed-metadata",
+        ),
+        (
+            "ncmdump",
+            "# ncmdump 行为覆盖片段\n--recursive\n--keep-metadata\n--keep-cover",
+        ),
+        (
+            "ffmpeg",
+            "# FFmpeg 默认参数覆盖片段\n-hide_banner\n-y\n-movflags +faststart",
+        ),
+        (
+            "pandoc",
+            "# Pandoc 默认参数覆盖片段\n--standalone\n--wrap=preserve",
+        ),
+    ];
+    snippets
+        .into_iter()
+        .map(|(id, raw)| {
+            (
+                id.to_string(),
+                EngineAdvanced {
+                    raw_config: raw.to_string(),
+                    extra_args: String::new(),
+                },
+            )
+        })
+        .collect()
 }
 
 impl Default for AppConfig {
@@ -39,7 +411,47 @@ impl Default for AppConfig {
             portable_mode: false,
             window_width: 1440,
             window_height: 900,
+            zoom_percent: 100,
+            component_root: "bin".into(),
+            component_paths: HashMap::new(),
+            module_dirs: ModuleDirs::default(),
+            plugin_states: default_plugin_states(),
+            sidebar_collapsed: SidebarCollapsed::default(),
+            engine_settings: EngineSettings::default(),
+            engine_advanced: default_engine_advanced(),
+            memory_clean: MemoryCleanConfig::default(),
         }
+    }
+}
+
+impl AppConfig {
+    /// Fail-safe normalization for persisted / IPC-provided config.
+    pub fn normalize(mut self) -> Self {
+        if !ZOOM_LEVELS.contains(&self.zoom_percent) {
+            self.zoom_percent = 100;
+        }
+        if self.component_root.trim().is_empty() {
+            self.component_root = "bin".into();
+        }
+        for (id, state) in default_plugin_states() {
+            self.plugin_states.entry(id).or_insert(state);
+        }
+        let allowed = MEMORY_AREA_IDS;
+        let mut seen = Vec::new();
+        for area in &self.memory_clean.areas {
+            if allowed.contains(&area.as_str()) && !seen.contains(area) {
+                seen.push(area.clone());
+            }
+        }
+        if seen.is_empty() {
+            seen = allowed.iter().map(|s| s.to_string()).collect();
+        }
+        self.memory_clean.areas = seen;
+        let default_adv = default_engine_advanced();
+        for (id, adv) in default_adv {
+            self.engine_advanced.entry(id).or_insert(adv);
+        }
+        self
     }
 }
 
@@ -101,7 +513,8 @@ impl AppState {
         let config = fs::read_to_string(&config_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<AppConfig>(&raw).ok())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .normalize();
         Self {
             config: Mutex::new(config),
             data_dir,
@@ -162,7 +575,7 @@ pub fn app_set_config(
             .config
             .lock()
             .map_err(|_| "config lock poisoned".to_string())?;
-        *guard = config;
+        *guard = config.normalize();
         state.save(&guard)?;
     }
     Ok(state.snapshot())
@@ -192,6 +605,22 @@ mod tests {
     }
 
     #[test]
+    fn phase15_defaults_are_complete() {
+        let c = AppConfig::default();
+        assert_eq!(c.zoom_percent, 100);
+        assert_eq!(c.component_root, "bin");
+        assert_eq!(c.plugin_states.len(), 3);
+        for state in c.plugin_states.values() {
+            assert!(state.enabled && state.pinned);
+        }
+        assert!(!c.sidebar_collapsed.extensions);
+        assert_eq!(c.engine_settings.mihomo.mixed_port, 7890);
+        assert_eq!(c.engine_settings.aria2c.mode, "managed");
+        assert_eq!(c.memory_clean.areas.len(), 5);
+        assert_eq!(c.engine_advanced.len(), 7);
+    }
+
+    #[test]
     fn config_roundtrip_and_save() {
         let dir =
             std::env::temp_dir().join(format!("useful-tool-appstate-{}", uuid::Uuid::new_v4()));
@@ -200,10 +629,69 @@ mod tests {
         let mut config = AppConfig::default();
         config.theme = "dark".into();
         config.greeting = "早上好".into();
+        config.zoom_percent = 125;
+        config.component_root = "D:\\UsefulTool\\bin".into();
+        config
+            .component_paths
+            .insert("ffmpeg".into(), "C:\\Tools\\ffmpeg.exe".into());
+        config.plugin_states.insert(
+            "useful.hash-check".into(),
+            PluginState {
+                enabled: true,
+                pinned: false,
+            },
+        );
+        config.sidebar_collapsed.extensions = true;
+        config.engine_settings.mihomo.mixed_port = 7899;
+        config.engine_settings.aria2c.tracker_subscriptions = vec!["https://t.example/list".into()];
+        config.memory_clean.areas = vec!["working_set".into(), "standby_list".into()];
         state.save(&config).unwrap();
         let state2 = AppState::from_data_dir(dir.clone(), true);
-        assert_eq!(state2.snapshot().config.theme, "dark");
-        assert_eq!(state2.snapshot().config.greeting, "早上好");
+        let loaded = state2.snapshot().config;
+        assert_eq!(loaded.theme, "dark");
+        assert_eq!(loaded.greeting, "早上好");
+        assert_eq!(loaded.zoom_percent, 125);
+        assert_eq!(loaded.component_root, "D:\\UsefulTool\\bin");
+        assert_eq!(
+            loaded.component_paths.get("ffmpeg").unwrap(),
+            "C:\\Tools\\ffmpeg.exe"
+        );
+        assert!(
+            !loaded
+                .plugin_states
+                .get("useful.hash-check")
+                .unwrap()
+                .pinned
+        );
+        assert!(loaded.sidebar_collapsed.extensions);
+        assert_eq!(loaded.engine_settings.mihomo.mixed_port, 7899);
+        assert_eq!(loaded.engine_settings.aria2c.tracker_subscriptions.len(), 1);
+        assert_eq!(
+            loaded.memory_clean.areas,
+            vec!["working_set", "standby_list"]
+        );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_config_without_phase15_fields_falls_back_to_defaults() {
+        let cfg: AppConfig =
+            serde_json::from_str(r#"{"theme":"dark","windowWidth":1500}"#).unwrap();
+        assert_eq!(cfg.zoom_percent, 100);
+        assert_eq!(cfg.component_root, "bin");
+        assert_eq!(cfg.plugin_states.len(), 3);
+        assert_eq!(cfg.engine_settings.mihomo.dns_mode, "fake-ip");
+        assert_eq!(cfg.memory_clean.areas.len(), 5);
+        assert_eq!(cfg.window_width, 1500);
+    }
+
+    #[test]
+    fn normalize_rejects_invalid_zoom_and_unknown_memory_areas() {
+        let mut cfg = AppConfig::default();
+        cfg.zoom_percent = 137;
+        cfg.memory_clean.areas = vec!["working_set".into(), "not_a_real_area".into()];
+        let normalized = cfg.normalize();
+        assert_eq!(normalized.zoom_percent, 100);
+        assert_eq!(normalized.memory_clean.areas, vec!["working_set"]);
     }
 }

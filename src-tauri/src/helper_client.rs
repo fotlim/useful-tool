@@ -16,6 +16,7 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 /// Only these exact action ids may cross the privilege boundary.
 pub const ALLOWED_ACTIONS: &[&str] = &[
     "memory.trim_working_set",
+    "memory.clean",
     "net.flush_dns",
     "net.reset_winsock",
     "net.reset_tcpip",
@@ -26,6 +27,16 @@ pub const ALLOWED_ACTIONS: &[&str] = &[
     "autostart.set_hklm",
     "proxy.tun_enable",
     "proxy.tun_disable",
+];
+
+/// The only memory areas `memory.clean` accepts. Keep in sync with ut-helper
+/// (`crates/ut-helper/src/main.rs::MEMORY_CLEAN_AREAS`) and app_state::MEMORY_AREA_IDS.
+pub const MEMORY_CLEAN_AREAS: &[&str] = &[
+    "working_set",
+    "system_file_cache",
+    "standby_list",
+    "low_priority_standby_list",
+    "modified_page_list",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -51,6 +62,40 @@ pub fn is_action_allowed(action: &str) -> bool {
     ALLOWED_ACTIONS.contains(&action)
 }
 
+/// Strict, fail-closed validation for `memory.clean` params.
+///
+/// The object may contain ONLY `areas`: a non-empty array of unique strings drawn
+/// from [`MEMORY_CLEAN_AREAS`]. Anything else is rejected.
+pub fn validate_memory_clean_params(params: &Value) -> Result<(), String> {
+    let obj = params
+        .as_object()
+        .ok_or_else(|| "memory.clean: params must be an object".to_string())?;
+    if let Some(extra) = obj.keys().find(|key| key.as_str() != "areas") {
+        return Err(format!("memory.clean: unexpected field: {extra}"));
+    }
+    let areas = obj
+        .get("areas")
+        .ok_or_else(|| "memory.clean: areas is required".to_string())?
+        .as_array()
+        .ok_or_else(|| "memory.clean: areas must be an array".to_string())?;
+    if areas.is_empty() {
+        return Err("memory.clean: areas must not be empty".to_string());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for item in areas {
+        let area = item
+            .as_str()
+            .ok_or_else(|| "memory.clean: areas items must be strings".to_string())?;
+        if !MEMORY_CLEAN_AREAS.contains(&area) {
+            return Err(format!("memory.clean: unknown area: {area}"));
+        }
+        if !seen.insert(area) {
+            return Err(format!("memory.clean: duplicate area: {area}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn helper_path() -> PathBuf {
     if let Some(custom) = std::env::var_os("USEFUL_TOOL_HELPER") {
         return PathBuf::from(custom);
@@ -66,6 +111,11 @@ pub fn build_request(action: &str, params: Value) -> Result<HelperRequest, Strin
         return Err(format!(
             "E_FORBIDDEN_ACTION: {action} is not in the helper security allowlist"
         ));
+    }
+    if action == "memory.clean" {
+        if let Err(message) = validate_memory_clean_params(&params) {
+            return Err(format!("E_INVALID_PARAMS: {message}"));
+        }
     }
     Ok(HelperRequest {
         v: 1,
@@ -174,5 +224,61 @@ mod tests {
     fn response_id_mismatch_is_rejected() {
         let raw = r#"{"v":"useful-tool-helper/v1","id":"other","ok":true,"data":{}}"#;
         assert!(validate_response(raw, "expected").is_err());
+    }
+
+    #[test]
+    fn memory_clean_is_an_allowed_action() {
+        assert!(is_action_allowed("memory.clean"));
+        assert!(ALLOWED_ACTIONS.contains(&"memory.clean"));
+    }
+
+    #[test]
+    fn memory_clean_accepts_all_five_areas() {
+        let params = serde_json::json!({ "areas": MEMORY_CLEAN_AREAS });
+        assert!(validate_memory_clean_params(&params).is_ok());
+        assert!(build_request("memory.clean", params).is_ok());
+    }
+
+    #[test]
+    fn memory_clean_rejects_missing_and_empty_areas() {
+        assert!(validate_memory_clean_params(&serde_json::json!({})).is_err());
+        assert!(validate_memory_clean_params(&serde_json::json!(null)).is_err());
+        assert!(validate_memory_clean_params(&serde_json::json!({"areas": []})).is_err());
+        assert!(
+            validate_memory_clean_params(&serde_json::json!({"areas": "working_set"})).is_err()
+        );
+    }
+
+    #[test]
+    fn memory_clean_rejects_unknown_and_non_string_areas() {
+        assert!(validate_memory_clean_params(
+            &serde_json::json!({"areas": ["working_set", "not_a_real_area"]})
+        )
+        .is_err());
+        assert!(
+            validate_memory_clean_params(&serde_json::json!({"areas": ["working_set", 1]}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn memory_clean_rejects_extra_fields_and_duplicates() {
+        assert!(validate_memory_clean_params(
+            &serde_json::json!({"areas": ["working_set"], "force": true})
+        )
+        .is_err());
+        assert!(validate_memory_clean_params(
+            &serde_json::json!({"areas": ["working_set", "working_set"]})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn memory_clean_build_request_reports_e_invalid_params() {
+        let err =
+            build_request("memory.clean", serde_json::json!({"areas": ["bogus"]})).unwrap_err();
+        assert!(err.starts_with("E_INVALID_PARAMS: "), "{err}");
+        let err = build_request("memory.clean", serde_json::json!({})).unwrap_err();
+        assert!(err.starts_with("E_INVALID_PARAMS: "), "{err}");
     }
 }
