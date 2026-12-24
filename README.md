@@ -2,6 +2,7 @@
 
 > 面向 Windows 10/11 (x64) 的多功能桌面聚合工具箱 —— **Tauri v2 + React 19 + TypeScript + Tailwind CSS v4**。
 > 唯一视觉依据：[docs/DESIGN.md](./docs/DESIGN.md)（`C:\Users\LinOcean\Downloads\DESIGN.md` 的逐字归档副本）。
+> GitHub：https://github.com/fotlim/useful-tool
 
 **当前阶段：Phase 1 — 仓库初始化与 Tauri v2 底座。** Phase 0 的 Web 交互原型已定稿封版，并原样平移为仓库根前端 `src/`（界面零重写，41 项 UI 冒烟零回归）。
 Phase 1 只交付工程骨架与系统底座；Dr.COM、Mihomo、aria2、yt-dlp、OpenList、ncmdump 等具体业务模块留待 Phase 2 分批接入。
@@ -159,5 +160,6 @@ useful-tool/
 - 截图：`screenshots/` 下的页面实拍（headless Edge，1440×900）；`00-contact-sheet.png` 可一眼看全 23 张主页面；`34–37` 为 4 处微调确认特写
 - Phase 1 Rust：`cargo fmt --check` 通过；`cargo check --manifest-path src-tauri/Cargo.toml --workspace` 0 error；`cargo test --workspace` **17 passed**（useful-tool 14 + ut-helper 3）。
 - Tauri CLI `2.13.1 info`：WebView2 `159.0.4402.78` ✔ · MSVC Visual Studio 生成工具 2022 ✔ · rustc 1.100.1 ✔。
+- Tauri CLI `tauri build --debug --no-bundle` 成功：产出 `target/debug/useful-tool.exe`（26,206,720 bytes）。
 
 > 说明：纯浏览器回退（`pnpm dev` / Playwright）中数据仍是内存演示数据，刷新重置、拖拽为模拟（`click to choose`）；在 Tauri 桌面容器内，前端经 `src/lib/bridge.ts` 走真实 `invoke` / `listen`，窗口控制与 `onDragDropEvent` 已接上。业务系统能力仍按 Phase 2 分批接入。
