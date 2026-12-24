@@ -1,0 +1,1159 @@
+import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Check,
+  Clock3,
+  Copy,
+  FileArchive,
+  FileCode2,
+  FileImage,
+  FileText,
+  FolderOpen,
+  Gauge,
+  HardDrive,
+  Link2,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react'
+import { Sparkline } from '../../components/charts'
+import {
+  Badge,
+  Button,
+  Card,
+  Drawer,
+  Field,
+  Input,
+  Modal,
+  PageHeader,
+  Progress,
+  Select,
+  Slider,
+  StatusDot,
+  Tabs,
+  cn,
+} from '../../components/ui'
+import { useApp } from '../../lib/app-context'
+
+/* --------------------------------------------------------------------------
+   Data
+   -------------------------------------------------------------------------- */
+
+type TaskStatus = 'downloading' | 'paused' | 'completed'
+
+interface DownloadTask {
+  id: string
+  name: string
+  size: string
+  sizeMB: number
+  progress: number
+  speed: number
+  baseSpeed: number
+  status: TaskStatus
+  dir: string
+  connections: number
+  maxConnections: number
+  pieces: number
+  pieceSize: string
+  protocol: string
+  url: string
+  added: string
+  sha256: string
+}
+
+const INITIAL_TASKS: DownloadTask[] = [
+  {
+    id: 'a3f9',
+    name: 'ubuntu-24.04.2-desktop-amd64.iso',
+    size: '5.9 GB',
+    sizeMB: 5900,
+    progress: 68,
+    speed: 8.4,
+    baseSpeed: 8.4,
+    status: 'downloading',
+    dir: 'D:\\Downloads\\Linux',
+    connections: 16,
+    maxConnections: 16,
+    pieces: 2048,
+    pieceSize: '4 MB',
+    protocol: 'HTTPS',
+    url: 'https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/24.04.2/ubuntu-24.04.2-desktop-amd64.iso',
+    added: '14:02:11',
+    sha256: 'a3f9c2e1b7d44f0e96c2d3b5a18f7e6c1d4b8a92f5e03c7d6b1e4a9c8d2f7b1e',
+  },
+  {
+    id: 'b7c2',
+    name: 'mihomo-latest-windows-amd64.zip',
+    size: '18.2 MB',
+    sizeMB: 18.2,
+    progress: 42,
+    speed: 3.1,
+    baseSpeed: 3.1,
+    status: 'downloading',
+    dir: 'D:\\Downloads\\Tools',
+    connections: 4,
+    maxConnections: 16,
+    pieces: 114,
+    pieceSize: '160 KB',
+    protocol: 'HTTPS',
+    url: 'https://github.com/MetaCubeX/mihomo/releases/latest/mihomo-latest-windows-amd64.zip',
+    added: '14:02:28',
+    sha256: '0b7e5d3a1c9f28e4a6b0c2d4e6f8a0b2c4d6e8f0a2b4c6d8e0f2a4b6c8d0e2f4',
+  },
+  {
+    id: 'c4e1',
+    name: 'pytorch-2.5.0-cu121-cp312-win_amd64.whl',
+    size: '2.4 GB',
+    sizeMB: 2400,
+    progress: 33,
+    speed: 0.9,
+    baseSpeed: 0.9,
+    status: 'downloading',
+    dir: 'D:\\Downloads\\Python',
+    connections: 8,
+    maxConnections: 16,
+    pieces: 1024,
+    pieceSize: '2 MB',
+    protocol: 'HTTPS',
+    url: 'https://download.pytorch.org/whl/cu121/pytorch-2.5.0-cu121-cp312-win_amd64.whl',
+    added: '14:03:05',
+    sha256: '7c1e9a3b5d0f2e4c6a8b0d2f4e6c8a0b2d4f6e8c0a2b4d6f8e0c2a4b6d8f0e2c',
+  },
+  {
+    id: 'd2a8',
+    name: 'DeepSeek-V3-Technical-Report.pdf',
+    size: '24.8 MB',
+    sizeMB: 24.8,
+    progress: 100,
+    speed: 0,
+    baseSpeed: 4.2,
+    status: 'completed',
+    dir: 'D:\\Downloads\\Papers',
+    connections: 8,
+    maxConnections: 16,
+    pieces: 64,
+    pieceSize: '400 KB',
+    protocol: 'HTTPS',
+    url: 'https://arxiv.org/pdf/2412.19437',
+    added: '13:48:22',
+    sha256: '9f2c4b6e8a0d2f4c6e8a0b2d4f6c8e0a2b4d6f8e0c2a4b6d8f0e2c4a6b8d0f2e',
+  },
+  {
+    id: 'e9b5',
+    name: '国家地理_2026_合订本.pdf',
+    size: '1.2 GB',
+    sizeMB: 1200,
+    progress: 100,
+    speed: 0,
+    baseSpeed: 7.4,
+    status: 'completed',
+    dir: 'D:\\Downloads\\Books',
+    connections: 16,
+    maxConnections: 16,
+    pieces: 512,
+    pieceSize: '2 MB',
+    protocol: 'HTTPS',
+    url: 'https://example.com/books/natgeo-2026-collection.pdf',
+    added: '12:31:07',
+    sha256: '2b4d6f8e0c2a4b6d8f0e2c4a6b8d0f2e9f2c4b6e8a0d2f4c6e8a0b2d4f6c8e0a',
+  },
+  {
+    id: 'f1d7',
+    name: 'Noto-Sans-SC.zip',
+    size: '184 MB',
+    sizeMB: 184,
+    progress: 100,
+    speed: 0,
+    baseSpeed: 5.8,
+    status: 'completed',
+    dir: 'D:\\Downloads\\Fonts',
+    connections: 8,
+    maxConnections: 16,
+    pieces: 46,
+    pieceSize: '4 MB',
+    protocol: 'HTTPS',
+    url: 'https://github.com/notofonts/noto-cjk/releases/download/Sans2.004/NotoSansSC.zip',
+    added: '11:15:44',
+    sha256: '4d6f8e0c2a4b6d8f0e2c4a6b8d0f2e9f2c4b6e8a0d2f4c6e8a0b2d4f6c8e0a2b',
+  },
+  {
+    id: 'a6c3',
+    name: 'SQLite-教程合集.zip',
+    size: '96 MB',
+    sizeMB: 96,
+    progress: 100,
+    speed: 0,
+    baseSpeed: 3.3,
+    status: 'completed',
+    dir: 'D:\\Downloads\\Books',
+    connections: 4,
+    maxConnections: 16,
+    pieces: 24,
+    pieceSize: '4 MB',
+    protocol: 'HTTPS',
+    url: 'https://example.com/tutorials/sqlite-handbook.zip',
+    added: '10:02:18',
+    sha256: '6f8e0c2a4b6d8f0e2c4a6b8d0f2e9f2c4b6e8a0d2f4c6e8a0b2d4f6c8e0a2b4d',
+  },
+  {
+    id: 'b2e4',
+    name: 'Blender-4.2-setup.exe',
+    size: '322 MB',
+    sizeMB: 322,
+    progress: 57,
+    speed: 0,
+    baseSpeed: 5.2,
+    status: 'paused',
+    dir: 'D:\\Downloads\\Tools',
+    connections: 8,
+    maxConnections: 16,
+    pieces: 806,
+    pieceSize: '400 KB',
+    protocol: 'HTTPS',
+    url: 'https://download.blender.org/release/Blender4.2/blender-4.2.0-windows-x64.exe',
+    added: '14:01:39',
+    sha256: '8e0c2a4b6d8f0e2c4a6b8d0f2e9f2c4b6e8a0d2f4c6e8a0b2d4f6c8e0a2b4d6f',
+  },
+  {
+    id: 'd8f0',
+    name: 'Arch-Linux-2026.12-x86_64.iso',
+    size: '4.7 GB',
+    sizeMB: 4700,
+    progress: 21,
+    speed: 0,
+    baseSpeed: 6.6,
+    status: 'paused',
+    dir: 'D:\\Downloads\\Linux',
+    connections: 16,
+    maxConnections: 16,
+    pieces: 1200,
+    pieceSize: '4 MB',
+    protocol: 'HTTPS',
+    url: 'https://mirrors.tuna.tsinghua.edu.cn/archlinux/iso/2026.12/archlinux-2026.12.01-x86_64.iso',
+    added: '13:55:02',
+    sha256: '0c2a4b6d8f0e2c4a6b8d0f2e9f2c4b6e8a0d2f4c6e8a0b2d4f6c8e0a2b4d6f8e',
+  },
+]
+
+const SPEED_SERIES = [6.8, 7.4, 8.1, 7.6, 8.8, 9.4, 8.9, 10.2, 9.8, 10.6, 11.4, 10.8, 11.9, 12.4, 11.6, 12.4]
+
+const STATUS_META: Record<TaskStatus, { label: string; tone: 'teal' | 'success' | 'warning' }> = {
+  downloading: { label: '下载中', tone: 'teal' },
+  paused: { label: '已暂停', tone: 'warning' },
+  completed: { label: '已完成', tone: 'success' },
+}
+
+function iconFor(name: string): LucideIcon {
+  if (/\.(zip|7z|rar|tar|gz)$/i.test(name)) return FileArchive
+  if (/\.(pdf|txt|md)$/i.test(name)) return FileText
+  if (/\.(whl|py|js|json)$/i.test(name)) return FileCode2
+  if (/\.(png|jpe?g|webp)$/i.test(name)) return FileImage
+  return HardDrive
+}
+
+function formatEta(task: DownloadTask): string {
+  if (task.status !== 'downloading' || task.speed <= 0) return '—'
+  const remainMB = task.sizeMB * (1 - task.progress / 100)
+  const sec = Math.max(1, Math.round(remainMB / task.speed))
+  if (sec >= 3600) {
+    return `${Math.floor(sec / 3600)}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
+  }
+  return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
+}
+
+function fmtSize(mb: number): string {
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`
+  return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`
+}
+
+function nameFromUrl(raw: string): string {
+  const value = raw.trim()
+  if (value.startsWith('magnet:')) {
+    const match = value.match(/btih:([a-zA-Z0-9]+)/i)
+    return match ? `磁力任务-${match[1].slice(0, 8).toLowerCase()}.torrent` : '磁力任务.torrent'
+  }
+  try {
+    const seg = decodeURIComponent(new URL(value).pathname.split('/').filter(Boolean).pop() ?? '')
+    return seg || '未命名任务'
+  } catch {
+    return '未命名任务'
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Small local controls
+   -------------------------------------------------------------------------- */
+
+function Checkbox({
+  checked,
+  indeterminate = false,
+  onChange,
+  label,
+  className,
+}: {
+  checked: boolean
+  indeterminate?: boolean
+  onChange: () => void
+  label: string
+  className?: string
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={indeterminate ? 'mixed' : checked}
+      aria-label={label}
+      onClick={(e) => {
+        e.stopPropagation()
+        onChange()
+      }}
+      className={cn(
+        'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+        checked || indeterminate ? 'border-primary bg-primary text-on-primary' : 'border-hairline bg-canvas hover:border-primary',
+        className,
+      )}
+    >
+      {indeterminate ? (
+        <span className="h-[2px] w-2 rounded-full bg-on-primary" />
+      ) : checked ? (
+        <Check className="h-3 w-3" strokeWidth={3} />
+      ) : null}
+    </button>
+  )
+}
+
+function IconButton({
+  label,
+  onClick,
+  children,
+  danger = false,
+}: {
+  label: string
+  onClick: (e: ReactMouseEvent<HTMLButtonElement>) => void
+  children: ReactNode
+  danger?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className={cn(
+        'inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-cream-strong',
+        danger ? 'hover:text-error' : 'hover:text-ink',
+      )}
+    >
+      {children}
+    </button>
+  )
+}
+
+function StatCell({ label, value, sub }: { label: string; value: ReactNode; sub?: string }) {
+  return (
+    <div>
+      <div className="type-caption-upper text-muted">{label}</div>
+      <div className="ut-tnum mt-1 type-title-md text-ink">{value}</div>
+      {sub && <div className="mt-0.5 text-[12px] text-muted-soft">{sub}</div>}
+    </div>
+  )
+}
+
+/* --------------------------------------------------------------------------
+   Page
+   -------------------------------------------------------------------------- */
+
+export function Downloader() {
+  const { toast } = useApp()
+  const [tasks, setTasks] = useState<DownloadTask[]>(INITIAL_TASKS)
+  const [tab, setTab] = useState('all')
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState<string[]>([])
+  const [activeId, setActiveId] = useState<string | null>(null)
+  const [createOpen, setCreateOpen] = useState(false)
+  const [quick, setQuick] = useState('')
+  const [limit, setLimit] = useState(16)
+
+  const [formUrl, setFormUrl] = useState('')
+  const [formDir, setFormDir] = useState('D:\\Downloads')
+  const [formConns, setFormConns] = useState('16')
+  const [formName, setFormName] = useState('')
+
+  // Simulated aria2 progress: downloading rows move forward, then flip to 已完成.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setTasks((prev) =>
+        prev.map((t) => {
+          if (t.status !== 'downloading') return t
+          const next = Math.min(100, t.progress + Math.max(0.4, (t.speed / t.sizeMB) * 100 * 1.5))
+          if (next >= 100) return { ...t, progress: 100, status: 'completed', speed: 0 }
+          return { ...t, progress: next }
+        }),
+      )
+    }, 1500)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  const counts = useMemo(
+    () => ({
+      all: tasks.length,
+      downloading: tasks.filter((t) => t.status === 'downloading').length,
+      completed: tasks.filter((t) => t.status === 'completed').length,
+      paused: tasks.filter((t) => t.status === 'paused').length,
+    }),
+    [tasks],
+  )
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return tasks.filter((t) => (tab === 'all' || t.status === tab) && (!q || t.name.toLowerCase().includes(q)))
+  }, [tasks, tab, query])
+
+  const active = activeId ? (tasks.find((t) => t.id === activeId) ?? null) : null
+  const totalSpeed = tasks.filter((t) => t.status === 'downloading').reduce((sum, t) => sum + t.speed, 0)
+
+  const allVisibleSelected = filtered.length > 0 && filtered.every((t) => selected.includes(t.id))
+  const someVisibleSelected = filtered.some((t) => selected.includes(t.id))
+
+  const toggleSelect = (id: string) => {
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      const visible = new Set(filtered.map((t) => t.id))
+      setSelected((prev) => prev.filter((id) => !visible.has(id)))
+    } else {
+      setSelected((prev) => Array.from(new Set([...prev, ...filtered.map((t) => t.id)])))
+    }
+  }
+
+  const toggleTask = (id: string) => {
+    const target = tasks.find((t) => t.id === id)
+    if (!target) return
+    if (target.status === 'completed') {
+      toast('任务已完成，无需暂停', 'info')
+      return
+    }
+    const pausing = target.status === 'downloading'
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === id
+          ? { ...t, status: pausing ? 'paused' : 'downloading', speed: pausing ? 0 : t.baseSpeed }
+          : t,
+      ),
+    )
+    toast(pausing ? `已暂停：${target.name}` : `已继续：${target.name}`, 'info')
+  }
+
+  const removeTask = (id: string) => {
+    const target = tasks.find((t) => t.id === id)
+    setTasks((prev) => prev.filter((t) => t.id !== id))
+    setSelected((prev) => prev.filter((x) => x !== id))
+    if (activeId === id) setActiveId(null)
+    if (target) toast(`已删除任务：${target.name}`, 'info')
+  }
+
+  const bulkSet = (status: 'paused' | 'downloading') => {
+    setTasks((prev) =>
+      prev.map((t) =>
+        selected.includes(t.id) && t.status !== 'completed' && (t.status === 'downloading') !== (status === 'downloading')
+          ? { ...t, status, speed: status === 'downloading' ? t.baseSpeed : 0 }
+          : t,
+      ),
+    )
+    toast(status === 'paused' ? `已暂停所选 ${selected.length} 个任务` : `已继续所选 ${selected.length} 个任务`, 'info')
+  }
+
+  const bulkRemove = () => {
+    setTasks((prev) => prev.filter((t) => !selected.includes(t.id)))
+    if (activeId && selected.includes(activeId)) setActiveId(null)
+    toast(`已删除所选 ${selected.length} 个任务`, 'info')
+    setSelected([])
+  }
+
+  const openCreate = (prefill: string) => {
+    setFormUrl(prefill.trim())
+    setFormDir('D:\\Downloads')
+    setFormConns('16')
+    setFormName('')
+    setCreateOpen(true)
+  }
+
+  const addTask = () => {
+    const raw = formUrl.trim()
+    if (!raw) {
+      toast('请先填写下载链接', 'warning')
+      return
+    }
+    const name = formName.trim() || nameFromUrl(raw)
+    const sizeMB = 680 + ((raw.length * 37) % 1200)
+    const conns = Number(formConns)
+    const newTask: DownloadTask = {
+      id: `n${Date.now().toString(36).slice(-4)}`,
+      name,
+      size: sizeMB >= 1024 ? `${(sizeMB / 1024).toFixed(1)} GB` : `${sizeMB} MB`,
+      sizeMB,
+      progress: 0,
+      speed: 1.6,
+      baseSpeed: 1.6,
+      status: 'downloading',
+      dir: formDir.trim() || 'D:\\Downloads',
+      connections: conns,
+      maxConnections: conns,
+      pieces: Math.max(32, Math.round(sizeMB / 4)),
+      pieceSize: '4 MB',
+      protocol: raw.startsWith('magnet:') ? 'BitTorrent' : 'HTTPS',
+      url: raw,
+      added: '刚刚',
+      sha256: '下载完成后生成',
+    }
+    setTasks((prev) => [newTask, ...prev])
+    setCreateOpen(false)
+    setQuick('')
+    setTab('all')
+    setQuery('')
+    toast(`已加入下载队列：${name}`, 'success')
+  }
+
+  const pasteFromClipboard = () => {
+    setQuick('https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/24.04.2/ubuntu-24.04.2-desktop-amd64.iso')
+    toast('已从剪贴板读取链接（原型演示）', 'info')
+  }
+
+  const copyText = async (text: string, message: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      /* clipboard unavailable in some webviews */
+    }
+    toast(message, 'success')
+  }
+
+  const tabItems = [
+    { id: 'all', label: '全部', count: counts.all },
+    { id: 'downloading', label: '下载中', count: counts.downloading },
+    { id: 'completed', label: '已完成', count: counts.completed },
+    { id: 'paused', label: '已暂停', count: counts.paused },
+  ]
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="传输与媒体 · DOWNLOADER"
+        title="下载器"
+        description="aria2 内核驱动的下载中心。16 路并发分段、断点续传、限速与 BT / 磁力任务，粘贴链接、选好目录就能开始。"
+        actions={
+          <>
+            <span className="inline-flex items-center gap-2 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted">
+              <StatusDot color="teal" pulse /> aria2c 1.37.0 · RPC 6800 已连接
+            </span>
+            <Button variant="secondary" onClick={() => toast('已刷新任务列表：9 个任务状态同步', 'info')}>
+              <RefreshCw className="h-4 w-4" />
+              刷新
+            </Button>
+            <Button variant="primary" onClick={() => openCreate(quick)}>
+              <Plus className="h-4 w-4" />
+              新建任务
+            </Button>
+          </>
+        }
+      />
+
+      {/* Top speed statistics */}
+      <section className="grid grid-cols-4 gap-4" aria-label="下载概览">
+        <div className="rounded-lg bg-surface-dark p-5 text-on-dark">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 type-caption-upper text-on-dark-soft">
+              <ArrowDownToLine className="h-3.5 w-3.5" /> 下载速度
+            </span>
+            <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" /> 实时
+            </span>
+          </div>
+          <div className="mt-1 flex items-end justify-between gap-2">
+            <span className="ut-tnum type-display-sm text-on-dark">
+              {totalSpeed.toFixed(1)}{' '}
+              <span className="text-[13px] text-on-dark-soft">MB/s</span>
+            </span>
+            <Sparkline data={SPEED_SERIES} width={126} height={40} color="var(--c-accent-teal)" className="shrink-0" />
+          </div>
+          <div className="mt-1 text-[12px] text-on-dark-soft">峰值 14.8 MB/s · 最近 30 秒</div>
+        </div>
+
+        <Card className="p-5">
+          <div className="flex items-center justify-between">
+            <span className="type-caption-upper text-muted">上传速度</span>
+            <ArrowUpFromLine className="h-4 w-4 text-muted" strokeWidth={1.7} />
+          </div>
+          <div className="ut-tnum mt-2 type-display-sm text-ink">
+            316{' '}
+            <span className="text-[13px] text-muted">KB/s</span>
+          </div>
+          <div className="mt-1 text-[12px] text-muted">做种 2 个任务 · 已上传 4.2 GB</div>
+        </Card>
+
+        <Card className="p-5">
+          <div className="flex items-center justify-between">
+            <span className="type-caption-upper text-muted">活跃任务</span>
+            <Zap className="h-4 w-4 text-muted" strokeWidth={1.7} />
+          </div>
+          <div className="ut-tnum mt-2 type-display-sm text-ink">
+            {counts.downloading}{' '}
+            <span className="text-[13px] text-muted">/ {counts.all} 个</span>
+          </div>
+          <div className="mt-1 text-[12px] text-muted">
+            下载中 {counts.downloading} · 已暂停 {counts.paused} · 已完成 {counts.completed}
+          </div>
+        </Card>
+
+        <Card className="p-5">
+          <div className="flex items-center justify-between">
+            <span className="type-caption-upper text-muted">全局限速</span>
+            <Gauge className="h-4 w-4 text-muted" strokeWidth={1.7} />
+          </div>
+          <div className="ut-tnum mt-2 type-display-sm text-ink">
+            {limit.toFixed(1)}{' '}
+            <span className="text-[13px] text-muted">MB/s</span>
+          </div>
+          <div className="mt-1 text-[12px] text-muted">未触发限速 · 在下方调整</div>
+        </Card>
+      </section>
+
+      {/* Quick paste link */}
+      <div className="mt-4 flex items-center gap-2">
+        <div className="relative flex-1">
+          <Link2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+          <Input
+            value={quick}
+            onChange={(e) => setQuick(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') openCreate(quick)
+            }}
+            placeholder="粘贴下载链接或磁力链接，例如 https://… 或 magnet:?xt=urn:btih:…"
+            className="pl-9"
+            aria-label="粘贴下载链接"
+          />
+        </div>
+        <Button variant="secondary" onClick={pasteFromClipboard}>
+          <Copy className="h-4 w-4" />
+          从剪贴板粘贴
+        </Button>
+        <Button variant="primary" onClick={() => openCreate(quick)}>
+          <Plus className="h-4 w-4" />
+          新建任务
+        </Button>
+      </div>
+      <p className="mt-1.5 pl-1 text-[11.5px] text-muted-soft">
+        支持 HTTP / HTTPS / FTP / BitTorrent / 磁力链接 · 默认保存到 D:\Downloads
+      </p>
+
+      {/* Filter row */}
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+        <Tabs items={tabItems} value={tab} onChange={setTab} />
+        <div className="flex items-center gap-2">
+          <div className="relative w-[220px]">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索文件名…"
+              className="h-9 pl-9 text-[13px]"
+              aria-label="搜索任务"
+            />
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setQuery('')
+              toast('已刷新任务列表', 'info')
+            }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            刷新
+          </Button>
+        </div>
+      </div>
+
+      {selected.length > 0 && (
+        <div className="mt-3 flex items-center gap-2 rounded-md bg-surface-card px-4 py-2 text-[13px] text-ink">
+          <span className="font-medium">已选 {selected.length} 项</span>
+          <span className="text-muted">·</span>
+          <Button variant="ghost" size="sm" onClick={() => bulkSet('downloading')}>
+            <Play className="h-3.5 w-3.5" /> 开始
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => bulkSet('paused')}>
+            <Pause className="h-3.5 w-3.5" /> 暂停
+          </Button>
+          <Button variant="ghost" size="sm" onClick={bulkRemove}>
+            <Trash2 className="h-3.5 w-3.5" /> 删除
+          </Button>
+          <button type="button" onClick={() => setSelected([])} className="ml-auto text-[12px] text-muted hover:text-ink">
+            取消选择
+          </button>
+        </div>
+      )}
+
+      {/* Task table */}
+      <Card className="mt-3 overflow-hidden">
+        <table className="w-full table-fixed border-collapse text-left">
+          <thead>
+            <tr className="border-b border-hairline-soft">
+              <th className="w-10 py-2.5 pl-4 pr-1">
+                <Checkbox
+                  checked={allVisibleSelected}
+                  indeterminate={!allVisibleSelected && someVisibleSelected}
+                  onChange={toggleSelectAll}
+                  label="全选当前列表"
+                />
+              </th>
+              <th className="py-2.5 pr-3 type-caption-upper text-muted">名称</th>
+              <th className="w-[88px] py-2.5 pr-3 type-caption-upper text-muted">大小</th>
+              <th className="w-[182px] py-2.5 pr-4 type-caption-upper text-muted">进度</th>
+              <th className="w-[92px] py-2.5 pr-3 type-caption-upper text-muted">速度</th>
+              <th className="w-[70px] py-2.5 pr-3 type-caption-upper text-muted">ETA</th>
+              <th className="w-[90px] py-2.5 pr-3 type-caption-upper text-muted">状态</th>
+              <th className="w-[80px] py-2.5 pr-3 text-right type-caption-upper text-muted">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={8} className="px-4 py-12 text-center text-[13px] text-muted">
+                  没有符合条件的任务
+                </td>
+              </tr>
+            ) : (
+              filtered.map((t) => {
+                const Icon = iconFor(t.name)
+                const meta = STATUS_META[t.status]
+                return (
+                  <tr
+                    key={t.id}
+                    onClick={() => setActiveId(t.id)}
+                    className="cursor-pointer border-b border-hairline-soft transition-colors last:border-b-0 hover:bg-surface-soft"
+                  >
+                    <td className="py-3 pl-4 pr-1">
+                      <Checkbox checked={selected.includes(t.id)} onChange={() => toggleSelect(t.id)} label={`选择 ${t.name}`} />
+                    </td>
+                    <td className="py-3 pr-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-surface-soft text-muted">
+                          <Icon className="h-4 w-4" strokeWidth={1.7} />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block truncate text-[13px] font-medium text-ink">{t.name}</span>
+                          <span className="mt-0.5 block text-[11.5px] text-muted-soft">
+                            {t.connections} 连接 · {t.protocol} · {t.added}
+                          </span>
+                        </span>
+                      </div>
+                    </td>
+                    <td className="ut-tnum py-3 pr-3 text-[12.5px] text-body">{t.size}</td>
+                    <td className="py-3 pr-4">
+                      <div className="flex items-center gap-2">
+                        <Progress
+                          value={t.progress}
+                          tone={t.status === 'completed' ? 'success' : t.status === 'paused' ? 'warning' : 'primary'}
+                          height={5}
+                          className="flex-1"
+                        />
+                        <span className="ut-tnum w-9 shrink-0 text-right text-[12px] text-muted">{Math.round(t.progress)}%</span>
+                      </div>
+                    </td>
+                    <td className="ut-tnum py-3 pr-3 text-[12.5px] text-body">
+                      {t.status === 'downloading' ? `${t.speed.toFixed(1)} MB/s` : <span className="text-muted-soft">—</span>}
+                    </td>
+                    <td className="ut-tnum py-3 pr-3 text-[12px] text-muted">{formatEta(t)}</td>
+                    <td className="py-3 pr-3">
+                      <Badge tone={meta.tone} dot>
+                        {meta.label}
+                      </Badge>
+                    </td>
+                    <td className="py-3 pr-2">
+                      <div className="flex items-center justify-end gap-0.5">
+                        {t.status === 'completed' ? (
+                          <IconButton
+                            label="打开所在文件夹"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toast(`已在资源管理器中定位 ${t.name}（原型演示）`, 'info')
+                            }}
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                          </IconButton>
+                        ) : (
+                          <IconButton
+                            label={t.status === 'downloading' ? '暂停' : '继续'}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toggleTask(t.id)
+                            }}
+                          >
+                            {t.status === 'downloading' ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                          </IconButton>
+                        )}
+                        <IconButton
+                          label="删除"
+                          danger
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            removeTask(t.id)
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </IconButton>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })
+            )}
+          </tbody>
+        </table>
+        <div className="flex items-center justify-between border-t border-hairline-soft bg-surface-soft/50 px-4 py-2.5 text-[12px] text-muted">
+          <span>
+            共 {filtered.length} 条 · 已选 {selected.length} 条 · 每行点击查看详情
+          </span>
+          <span className="flex items-center gap-1.5">
+            <StatusDot color="teal" /> aria2 调度中 · 最大并发 16
+          </span>
+        </div>
+      </Card>
+
+      {/* Bottom: global speed limit + engine */}
+      <section className="mt-4 grid grid-cols-12 gap-4">
+        <Card className="col-span-5 p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="type-title-md text-ink">全局限速</h2>
+              <p className="mt-0.5 text-[12.5px] text-muted">实时下发 aria2.changeGlobalOption，不影响已有连接。</p>
+            </div>
+            <span className="ut-tnum rounded-md bg-surface-card px-2.5 py-1 text-[13px] font-medium text-ink">{limit.toFixed(1)} MB/s</span>
+          </div>
+          <Slider value={limit} onChange={setLimit} min={0} max={30} step={0.5} label="全局限速" className="mt-4" />
+          <div className="mt-2 flex items-center justify-between">
+            <span className="text-[11px] text-muted-soft">0 = 不限速</span>
+            <div className="flex items-center gap-1.5">
+              {[4, 8, 16, 30].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setLimit(v)}
+                  className={cn(
+                    'rounded-md px-2 py-1 text-[12px] transition-colors',
+                    limit === v ? 'bg-primary text-on-primary' : 'bg-surface-soft text-muted hover:text-ink',
+                  )}
+                >
+                  {v === 30 ? '不限速' : `${v} MB/s`}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="mt-3 rounded-md bg-surface-soft px-3 py-2 font-mono text-[11px] text-muted">
+            aria2.changeGlobalOption {'{'} "max-overall-download-limit": "{limit === 0 ? '0' : `${limit}M`}" {'}'}
+          </div>
+        </Card>
+
+        <Card className="col-span-7 p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="type-title-md text-ink">aria2 引擎</h2>
+              <p className="mt-0.5 text-[12.5px] text-muted">aria2c 1.37.0 · RPC 127.0.0.1:6800 · 本地回环</p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-accent-teal">
+              <StatusDot color="teal" pulse /> 运行中
+            </span>
+          </div>
+          <div className="mt-4 grid grid-cols-4 gap-4">
+            <StatCell label="最大并发" value="16" sub="个任务" />
+            <StatCell label="单任务连接" value="16" sub="最大连接数" />
+            <StatCell label="分片大小" value="4 MB" sub="最小分片" />
+            <StatCell label="DHT" value="开启" sub="BitTorrent 网络" />
+          </div>
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setTasks((prev) => prev.map((t) => (t.status === 'downloading' ? { ...t, status: 'paused', speed: 0 } : t)))
+                toast('已暂停全部下载任务', 'info')
+              }}
+            >
+              <Pause className="h-3.5 w-3.5" /> 全部暂停
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setTasks((prev) => prev.map((t) => (t.status === 'paused' ? { ...t, status: 'downloading', speed: t.baseSpeed } : t)))
+                toast('已继续全部暂停的任务', 'info')
+              }}
+            >
+              <Play className="h-3.5 w-3.5" /> 全部继续
+            </Button>
+            <span className="ml-auto max-w-[380px] truncate font-mono text-[11px] text-muted-soft">
+              aria2c --enable-rpc --rpc-port=6800 --max-concurrent-downloads=16
+            </span>
+          </div>
+        </Card>
+      </section>
+
+      {/* New task modal */}
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="新建下载任务"
+        description="填入链接与保存位置，aria2 会立即开始下载。"
+        width={560}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCreateOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={addTask}>
+              <Plus className="h-4 w-4" />
+              开始下载
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Field label="下载链接" hint="支持 HTTP / HTTPS / FTP / BitTorrent 种子与磁力链接">
+            <Input
+              value={formUrl}
+              onChange={(e) => setFormUrl(e.target.value)}
+              placeholder="https://example.com/file.zip 或 magnet:?xt=urn:btih:…"
+              autoFocus
+            />
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="保存目录">
+              <Input value={formDir} onChange={(e) => setFormDir(e.target.value)} placeholder="D:\Downloads" />
+            </Field>
+            <Field label="文件名（可选）">
+              <Input value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="留空则从链接自动识别" />
+            </Field>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="并发连接数">
+              <Select value={formConns} onChange={(e) => setFormConns(e.target.value)}>
+                <option value="4">4 并发</option>
+                <option value="8">8 并发</option>
+                <option value="16">16 并发（推荐）</option>
+                <option value="32">32 并发</option>
+              </Select>
+            </Field>
+            <Field label="限速">
+              <Select defaultValue="unlimited">
+                <option value="unlimited">不限速（跟随全局）</option>
+                <option value="5">5 MB/s</option>
+                <option value="10">10 MB/s</option>
+              </Select>
+            </Field>
+          </div>
+          <div className="rounded-md bg-surface-soft px-3 py-2.5 text-[12px] leading-[1.6] text-muted">
+            <div className="flex items-center gap-1.5">
+              <ShieldCheck className="h-3.5 w-3.5" /> 下载完成后自动校验 SHA-256 · 分片断点续传开启
+            </div>
+            <div className="mt-1 flex items-center gap-1.5">
+              <Clock3 className="h-3.5 w-3.5" /> 计划任务：空闲带宽时段 23:00 – 07:00 自动开始未完成任务
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Task detail drawer */}
+      {active && (
+        <Drawer
+          open
+          onClose={() => setActiveId(null)}
+          title={active.name}
+          subtitle={`任务 #${active.id} · 添加于 ${active.added} · ${active.protocol}`}
+          width={520}
+          footer={
+            <>
+              <Button
+                variant="danger"
+                size="sm"
+                className="mr-auto"
+                onClick={() => removeTask(active.id)}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                删除任务
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => void copyText(active.url, '已复制下载链接')}>
+                <Copy className="h-3.5 w-3.5" />
+                复制链接
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  if (active.status === 'completed') toast(`已在资源管理器中定位 ${active.name}（原型演示）`, 'info')
+                  else toggleTask(active.id)
+                }}
+              >
+                {active.status === 'downloading' ? (
+                  <>
+                    <Pause className="h-3.5 w-3.5" /> 暂停任务
+                  </>
+                ) : active.status === 'paused' ? (
+                  <>
+                    <Play className="h-3.5 w-3.5" /> 继续任务
+                  </>
+                ) : (
+                  <>
+                    <FolderOpen className="h-3.5 w-3.5" /> 打开文件夹
+                  </>
+                )}
+              </Button>
+            </>
+          }
+        >
+          <div className="flex items-end justify-between gap-3">
+            <div>
+              <div className="type-caption-upper text-muted">传输进度</div>
+              <div className="ut-tnum type-display-md text-ink">{Math.round(active.progress)}%</div>
+            </div>
+            <Badge tone={STATUS_META[active.status].tone} dot>
+              {STATUS_META[active.status].label}
+            </Badge>
+          </div>
+          <Progress
+            value={active.progress}
+            tone={active.status === 'completed' ? 'success' : active.status === 'paused' ? 'warning' : 'primary'}
+            height={8}
+            className="mt-3"
+          />
+          <div className="mt-2 flex justify-between text-[12px] text-muted">
+            <span className="ut-tnum">
+              已下载 {fmtSize((active.sizeMB * active.progress) / 100)} / {active.size}
+            </span>
+            <span className="ut-tnum">剩余 {fmtSize(Math.max(0, active.sizeMB * (1 - active.progress / 100)))}</span>
+          </div>
+
+          <div className="mt-5 grid grid-cols-2 gap-x-4 gap-y-4 rounded-lg border border-hairline-soft bg-surface-soft p-4">
+            <div>
+              <div className="type-caption-upper text-muted">当前速度</div>
+              <div className="ut-tnum mt-0.5 text-[15px] text-ink">
+                {active.status === 'downloading' ? `${active.speed.toFixed(1)} MB/s` : '—'}
+              </div>
+            </div>
+            <div>
+              <div className="type-caption-upper text-muted">剩余时间</div>
+              <div className="ut-tnum mt-0.5 text-[15px] text-ink">{formatEta(active)}</div>
+            </div>
+            <div>
+              <div className="type-caption-upper text-muted">连接数</div>
+              <div className="ut-tnum mt-0.5 text-[15px] text-ink">
+                {active.connections} / {active.maxConnections}
+              </div>
+            </div>
+            <div>
+              <div className="type-caption-upper text-muted">分块</div>
+              <div className="ut-tnum mt-0.5 text-[15px] text-ink">
+                {active.pieces} 块 · {active.pieceSize}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-5">
+            <div className="mb-2 flex items-end justify-between">
+              <h3 className="type-title-sm text-ink">分块进度</h3>
+              <span className="ut-tnum text-[12px] text-muted">
+                {Math.round((active.progress / 100) * active.pieces)} / {active.pieces} 块已完成
+              </span>
+            </div>
+            <div className="grid grid-cols-[repeat(40,minmax(0,1fr))] gap-[3px]">
+              {Array.from({ length: 40 }).map((_, i) => (
+                <span
+                  key={i}
+                  className={cn(
+                    'h-2.5 rounded-[2px]',
+                    i < Math.round((active.progress / 100) * 40) ? 'bg-primary' : 'bg-surface-cream-strong',
+                  )}
+                />
+              ))}
+            </div>
+            <div className="mt-1.5 flex justify-between text-[11px] text-muted-soft">
+              <span>块 0</span>
+              <span>块 {active.pieces - 1}</span>
+            </div>
+          </div>
+
+          <div className="mt-5">
+            <h3 className="type-title-sm text-ink">保存路径</h3>
+            <div className="mt-2 flex items-center gap-2 rounded-md border border-hairline-soft bg-canvas px-3 py-2">
+              <span className="ut-codepath min-w-0 flex-1 text-ink">
+                {active.dir}\{active.name}
+              </span>
+              <IconButton
+                label="复制保存路径"
+                onClick={() => void copyText(`${active.dir}\\${active.name}`, '已复制保存路径')}
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </IconButton>
+            </div>
+          </div>
+
+          <div className="mt-5">
+            <div className="flex items-center justify-between">
+              <h3 className="type-title-sm text-ink">校验</h3>
+              <Badge tone={active.status === 'completed' ? 'success' : 'outline'} dot={active.status === 'completed'}>
+                {active.status === 'completed' ? 'SHA-256 一致' : '等待完成'}
+              </Badge>
+            </div>
+            <div className="ut-codepath mt-2 rounded-md bg-surface-soft px-3 py-2 text-muted">{active.sha256}</div>
+            <div className="mt-2 flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  if (active.status === 'completed') toast('校验通过：SHA-256 与源站一致', 'success')
+                  else toast('任务尚未完成，将在下载完成后自动校验', 'info')
+                }}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" /> 立即校验
+              </Button>
+              <span className="text-[12px] text-muted-soft">下载完成后自动比对源站哈希</span>
+            </div>
+          </div>
+
+          <div className="mt-5 border-t border-hairline-soft pt-4">
+            <h3 className="type-title-sm text-ink">任务信息</h3>
+            <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-[12.5px]">
+              <div className="flex justify-between gap-2">
+                <dt className="text-muted">任务 ID</dt>
+                <dd className="font-mono text-ink">#{active.id}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-muted">协议</dt>
+                <dd className="text-ink">{active.protocol}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-muted">添加时间</dt>
+                <dd className="font-mono text-ink">{active.added}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-muted">保存目录</dt>
+                <dd className="truncate font-mono text-ink">{active.dir}</dd>
+              </div>
+            </dl>
+            <p className="mt-2 truncate font-mono text-[11px] text-muted-soft" title={active.url}>
+              {active.url}
+            </p>
+          </div>
+        </Drawer>
+      )}
+    </>
+  )
+}

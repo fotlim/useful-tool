@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "useful.qr-kit",
+  "name": "二维码工具",
+  "version": "1.1.0",
+  "description": "文本 / 链接一键生成二维码，也能从图片识别。",
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "sidebar": { "label": "二维码工具", "icon": "qrcode", "order": 30 },
+  "permissions": ["clipboard.read", "fs.write"],
+  "hostApi": ["theme.tokens"]
+}

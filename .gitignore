@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Runtime-downloaded binaries and user data (never commit)
+bin/
+data/
+*.log
+*.log.*
+/portable.flag
+
+# Local credentials / secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+credentials.dat
+*.credential
+*secret*
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.tmp

@@ -1,0 +1,532 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  Gauge,
+  Globe2,
+  LoaderCircle,
+  Power,
+  RefreshCw,
+  Router,
+  Shield,
+} from 'lucide-react'
+import { useApp } from '../../lib/app-context'
+import { Badge, Button, Card, IconTile, Modal, PageHeader, Progress, Switch, cn } from '../../components/ui'
+import { Sparkline } from '../../components/charts'
+
+type ProxyMode = 'rule' | 'global' | 'direct'
+
+interface ProxyNode {
+  id: string
+  name: string
+  tier: string
+  protocol: string
+  latency: number
+  load: number
+  endpoint: string
+}
+
+const MODES: Array<{ id: ProxyMode; label: string; desc: string }> = [
+  { id: 'rule', label: '规则', desc: '按规则分流：国内直连，国外走代理' },
+  { id: 'global', label: '全局', desc: '所有流量都经当前节点转发' },
+  { id: 'direct', label: '直连', desc: '不走代理，全部流量直接连接' },
+]
+
+const INITIAL_NODES: ProxyNode[] = [
+  { id: 'hk-01', name: '香港 01', tier: 'IPLC 专线', protocol: 'Hysteria2', latency: 42, load: 18, endpoint: 'hk01.usefultool.net:443' },
+  { id: 'jp-tokyo', name: '日本 东京', tier: 'BGP 中转', protocol: 'VLESS', latency: 68, load: 34, endpoint: 'tokyo.usefultool.net:443' },
+  { id: 'sg-01', name: '新加坡 01', tier: 'BGP 中转', protocol: 'Trojan', latency: 89, load: 41, endpoint: 'sg01.usefultool.net:443' },
+  { id: 'us-la', name: '美国 洛杉矶', tier: 'CN2 GIA', protocol: 'Hysteria2', latency: 156, load: 22, endpoint: 'usla.usefultool.net:443' },
+  { id: 'tw-tpe', name: '台湾 台北', tier: 'IPLC 专线', protocol: 'Shadowsocks', latency: 52, load: 63, endpoint: 'taipei.usefultool.net:443' },
+  { id: 'kr-icn', name: '韩国 首尔', tier: 'BGP 中转', protocol: 'VLESS', latency: 74, load: 36, endpoint: 'seoul.usefultool.net:443' },
+  { id: 'de-fra', name: '德国 法兰克福', tier: 'BGP 中转', protocol: 'Trojan', latency: 212, load: 12, endpoint: 'fra.usefultool.net:443' },
+  { id: 'hk-02', name: '香港 02', tier: '家宽住宅', protocol: 'Shadowsocks', latency: 55, load: 71, endpoint: 'hk02.usefultool.net:443' },
+  { id: 'uk-lon', name: '英国 伦敦', tier: 'BGP 中转', protocol: 'VLESS', latency: 198, load: 25, endpoint: 'london.usefultool.net:443' },
+  { id: 'jp-osa', name: '日本 大阪', tier: 'IPLC 专线', protocol: 'Hysteria2', latency: 61, load: 45, endpoint: 'osaka.usefultool.net:443' },
+]
+
+const DOWNLOAD_SERIES = [4.2, 4.8, 5.6, 5.1, 6.8, 7.4, 6.9, 8.1, 7.7, 8.9, 8.4, 8.6]
+const UPLOAD_SERIES = [0.6, 0.8, 0.7, 0.9, 1.1, 1.0, 0.8, 1.2, 1.1, 1.3, 1.2, 1.2]
+
+const PORT_ROWS: Array<{ port: string; label: string; address: string }> = [
+  { port: '7890', label: '混合代理 · HTTP / SOCKS5', address: '127.0.0.1:7890' },
+  { port: '9090', label: '控制接口 · RESTful API', address: '127.0.0.1:9090' },
+]
+
+const RULE_SAMPLES: string[] = [
+  'DOMAIN-SUFFIX,cn                 → DIRECT',
+  'GEOIP,CN                        → DIRECT',
+  'DOMAIN-SUFFIX,google.com        → PROXY',
+  'DOMAIN-SUFFIX,github.com        → PROXY',
+  'MATCH                           → 香港 01 · IPLC',
+]
+
+function loadTone(load: number): 'teal' | 'warning' | 'error' {
+  if (load >= 70) return 'error'
+  if (load >= 50) return 'warning'
+  return 'teal'
+}
+
+export function ProxyPage() {
+  const { toast } = useApp()
+  const [proxyOn, setProxyOn] = useState(true)
+  const [mode, setMode] = useState<ProxyMode>('rule')
+  const [tunOn, setTunOn] = useState(false)
+  const [tunConfirmOpen, setTunConfirmOpen] = useState(false)
+
+  const [nodes, setNodes] = useState<ProxyNode[]>(INITIAL_NODES)
+  const [selectedId, setSelectedId] = useState('hk-01')
+  const [testing, setTesting] = useState(false)
+  const testTimer = useRef<number | null>(null)
+
+  const [subUpdating, setSubUpdating] = useState(false)
+  const [subUpdated, setSubUpdated] = useState('12 分钟前')
+  const subTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (testTimer.current !== null) window.clearTimeout(testTimer.current)
+      if (subTimer.current !== null) window.clearTimeout(subTimer.current)
+    }
+  }, [])
+
+  const selected = nodes.find((n) => n.id === selectedId) ?? nodes[0]
+
+  const handleProxyToggle = (next: boolean) => {
+    setProxyOn(next)
+    toast(next ? '系统代理已开启 · 127.0.0.1:7890' : '系统代理已关闭 · 已恢复直连', next ? 'success' : 'info')
+  }
+
+  const handleModeChange = (next: ProxyMode) => {
+    if (!proxyOn) return
+    setMode(next)
+    const label = MODES.find((m) => m.id === next)?.label ?? next
+    toast(`已切换为${label}模式`, 'success')
+  }
+
+  const handleTunToggle = (next: boolean) => {
+    if (next) {
+      setTunConfirmOpen(true)
+    } else {
+      setTunOn(false)
+      toast('TUN 模式已关闭 · wintun 虚拟网卡已移除', 'info')
+    }
+  }
+
+  const confirmTun = () => {
+    setTunOn(true)
+    setTunConfirmOpen(false)
+    toast('TUN 模式已开启 · wintun 虚拟网卡已创建', 'success')
+  }
+
+  const selectNode = (id: string) => {
+    setSelectedId(id)
+    const target = nodes.find((n) => n.id === id)
+    if (target) toast(`已切换到「${target.name} · ${target.tier}」· ${target.latency} ms`, 'success')
+  }
+
+  const runSpeedTest = () => {
+    if (testing) return
+    setTesting(true)
+    if (testTimer.current !== null) window.clearTimeout(testTimer.current)
+    testTimer.current = window.setTimeout(() => {
+      const measured = nodes.map((n) => ({ ...n, latency: Math.floor(18 + Math.random() * 180) }))
+      setNodes(measured)
+      setTesting(false)
+      const best = measured.reduce((a, b) => (a.latency <= b.latency ? a : b))
+      toast(`测速完成 · 最快「${best.name}」${best.latency} ms`, 'success')
+    }, 1000)
+  }
+
+  const updateSubscription = () => {
+    if (subUpdating) return
+    setSubUpdating(true)
+    if (subTimer.current !== null) window.clearTimeout(subTimer.current)
+    subTimer.current = window.setTimeout(() => {
+      setSubUpdating(false)
+      setSubUpdated('刚刚')
+      toast('订阅已更新 · 42 个节点 · 12,843 条规则', 'success')
+    }, 800)
+  }
+
+  const copyText = (text: string) => {
+    void navigator.clipboard?.writeText(text).catch(() => undefined)
+    toast(`已复制 ${text}`, 'success')
+  }
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="网络中心 · SYSTEM PROXY"
+        title="系统代理"
+        description="基于 mihomo 内核的本地代理：系统代理开关、规则模式与节点选择都在这一页。"
+        actions={
+          <Button
+            variant="secondary"
+            onClick={() => {
+              toast('mihomo 内核已重启 · 用时 1.2 秒', 'success')
+            }}
+          >
+            <Power className="h-4 w-4" />
+            重启内核
+          </Button>
+        }
+      />
+
+      <section className="grid grid-cols-12 gap-4" aria-label="代理控制">
+        <Card className="col-span-8 p-5">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <IconTile tone={proxyOn ? 'coral' : 'card'}>
+                <Globe2 className="h-5 w-5" />
+              </IconTile>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="type-title-md text-ink">系统代理</h2>
+                  <Badge tone={proxyOn ? 'teal' : 'neutral'} dot>
+                    {proxyOn ? '已开启' : '已关闭'}
+                  </Badge>
+                </div>
+                <p className="mt-0.5 text-[12.5px] text-muted">
+                  将 Windows 的 WinINET / WinHTTP 代理指向 <span className="font-mono text-ink">127.0.0.1:7890</span>
+                </p>
+              </div>
+            </div>
+            <Switch checked={proxyOn} onChange={handleProxyToggle} label="系统代理开关" />
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 rounded-md bg-surface-soft px-3.5 py-2 font-mono text-[12px] text-muted">
+            <span>ProxyEnable = {proxyOn ? '1' : '0'}</span>
+            <span>ProxyServer = 127.0.0.1:7890</span>
+            <span>Bypass = localhost;127.*;10.*;&lt;local&gt;</span>
+          </div>
+
+          <div className="mt-4 border-t border-hairline-soft pt-4">
+            <div className="flex items-center justify-between">
+              <span className="type-caption text-ink">代理模式</span>
+              <span className="text-[12px] text-muted-soft">三选一</span>
+            </div>
+            <div className="mt-2 grid grid-cols-3 gap-2" role="radiogroup" aria-label="代理模式">
+              {MODES.map((m) => {
+                const active = mode === m.id
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    disabled={!proxyOn}
+                    onClick={() => handleModeChange(m.id)}
+                    className={cn(
+                      'rounded-md border px-3.5 py-3 text-left transition-colors disabled:opacity-50',
+                      active ? 'border-primary bg-surface-cream-strong' : 'border-hairline-soft bg-canvas hover:bg-surface-soft',
+                    )}
+                  >
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium text-ink">{m.label}</span>
+                      <span
+                        className={cn(
+                          'flex h-4 w-4 items-center justify-center rounded-full border',
+                          active ? 'border-primary bg-primary text-on-primary' : 'border-hairline bg-canvas text-transparent',
+                        )}
+                      >
+                        <Check className="h-3 w-3" strokeWidth={3} />
+                      </span>
+                    </span>
+                    <span className="mt-1 block text-[12px] leading-[1.45] text-muted">{m.desc}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="mt-4 flex items-center justify-between gap-4 border-t border-hairline-soft pt-4">
+            <div className="flex items-start gap-2.5">
+              <Shield className="mt-0.5 h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="type-caption text-ink">TUN 模式</span>
+                  <Badge tone="amber">需管理员权限</Badge>
+                  {tunOn && <Badge tone="teal">已开启</Badge>}
+                </div>
+                <p className="mt-0.5 text-[12px] text-muted">创建 wintun 虚拟网卡，接管 UDP 与不遵循系统代理的程序。</p>
+              </div>
+            </div>
+            <Switch checked={tunOn} onChange={handleTunToggle} label="TUN 模式开关" />
+          </div>
+          {tunOn && (
+            <p className="mt-2 text-[11px] text-muted-soft">wintun 适配器「Useful-Tool-TUN」 · 路由 0.0.0.0/0 已接管 · 需重启后完全生效的规则除外</p>
+          )}
+        </Card>
+
+        <Card tone="dark" className="col-span-4 flex flex-col p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="type-caption-upper text-on-dark-soft">当前节点 · ACTIVE</span>
+            <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" />
+              已连接
+            </span>
+          </div>
+          <div className="mt-3">
+            <div className="type-title-lg text-on-dark">{selected.name}</div>
+            <div className="mt-0.5 text-[12.5px] text-on-dark-soft">{selected.tier} · {selected.protocol}</div>
+            <div className="mt-1 font-mono text-[11px] text-on-dark-soft">{selected.endpoint}</div>
+          </div>
+          <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/10 pt-3">
+            <div>
+              <div className="text-[11px] text-on-dark-soft">延迟</div>
+              <div className="ut-tnum type-title-sm text-on-dark">{testing ? '测…' : `${selected.latency} ms`}</div>
+            </div>
+            <div>
+              <div className="text-[11px] text-on-dark-soft">负载</div>
+              <div className="ut-tnum type-title-sm text-on-dark">{selected.load}%</div>
+            </div>
+            <div>
+              <div className="text-[11px] text-on-dark-soft">已连接</div>
+              <div className="ut-tnum type-title-sm text-on-dark">3h 24m</div>
+            </div>
+          </div>
+          <div className="mt-auto flex items-center justify-between border-t border-white/10 pt-3 text-[12px] text-on-dark-soft">
+            <span>mihomo v1.19.12</span>
+            <span className="ut-tnum">↑ 1.2 · ↓ 8.6 MB/s</span>
+          </div>
+        </Card>
+      </section>
+
+      <section className="mt-4 grid grid-cols-12 gap-4" aria-label="节点与流量">
+        <Card className="col-span-8 overflow-hidden">
+          <div className="flex items-center justify-between gap-4 border-b border-hairline-soft px-5 py-4">
+            <div>
+              <h2 className="type-title-md text-ink">节点列表</h2>
+              <p className="mt-0.5 text-[12.5px] text-muted">共 42 个节点 · 显示 10 个 · 来自 Campus-Plus 订阅</p>
+            </div>
+            <Button variant="secondary" size="sm" onClick={runSpeedTest} disabled={testing}>
+              {testing ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Gauge className="h-3.5 w-3.5" />}
+              {testing ? '测速中…' : '全部测速'}
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-[28px_minmax(0,1fr)_100px_80px_118px] gap-3 border-b border-hairline-soft px-5 py-2 type-caption-upper text-muted">
+            <span aria-hidden />
+            <span>节点</span>
+            <span>协议</span>
+            <span className="text-right">延迟</span>
+            <span>负载</span>
+          </div>
+
+          <div role="radiogroup" aria-label="代理节点">
+            {nodes.map((n) => {
+              const active = n.id === selectedId
+              return (
+                <button
+                  key={n.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => selectNode(n.id)}
+                  className={cn(
+                    'grid w-full grid-cols-[28px_minmax(0,1fr)_100px_80px_118px] items-center gap-3 px-5 py-2.5 text-left transition-colors',
+                    active ? 'bg-surface-cream-strong' : 'hover:bg-surface-soft',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'flex h-4 w-4 items-center justify-center rounded-full border',
+                      active ? 'border-primary' : 'border-hairline',
+                    )}
+                  >
+                    {active && <span className="h-2 w-2 rounded-full bg-primary" />}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-[13px] text-ink">{n.name}</span>
+                    <span className="block truncate text-[11px] text-muted-soft">{n.tier}</span>
+                  </span>
+                  <span className="font-mono text-[12px] text-muted">{n.protocol}</span>
+                  <span className={cn('ut-tnum text-right font-mono text-[12.5px]', active ? 'text-ink' : 'text-body')}>
+                    {testing ? '测速中…' : `${n.latency} ms`}
+                  </span>
+                  <span className="flex items-center gap-2">
+                    <Progress value={n.load} tone={loadTone(n.load)} height={4} className="w-14" />
+                    <span className="ut-tnum w-8 text-right text-[12px] text-muted">{n.load}%</span>
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </Card>
+
+        <div className="col-span-4 flex flex-col gap-4">
+          <Card className="p-5">
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="type-title-sm text-ink">实时流量</h2>
+                <p className="mt-0.5 text-[12px] text-muted">最近 60 秒 · 1 秒采样</p>
+              </div>
+              <Activity className="h-4 w-4 text-muted" strokeWidth={1.8} />
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <div>
+                <div className="flex items-center gap-1.5 text-[12px] text-muted">
+                  <ArrowDown className="h-3.5 w-3.5 text-accent-teal" /> 下载
+                </div>
+                <div className="ut-tnum type-display-sm text-ink">
+                  8.6 <span className="text-[13px] text-muted">MB/s</span>
+                </div>
+              </div>
+              <div>
+                <div className="flex items-center gap-1.5 text-[12px] text-muted">
+                  <ArrowUp className="h-3.5 w-3.5 text-accent-amber" /> 上传
+                </div>
+                <div className="ut-tnum type-display-sm text-ink">
+                  1.2 <span className="text-[13px] text-muted">MB/s</span>
+                </div>
+              </div>
+            </div>
+            <Sparkline data={DOWNLOAD_SERIES} width={360} height={52} className="mt-2 w-full" />
+            <Sparkline data={UPLOAD_SERIES} width={360} height={24} color="var(--c-accent-amber)" className="w-full" />
+            <div className="mt-2 flex items-center justify-between text-[11px] text-muted-soft">
+              <span>峰值 12.4 MB/s</span>
+              <span>今日累计 68.4 GB</span>
+            </div>
+          </Card>
+
+          <Card className="p-5">
+            <div className="flex items-center gap-2">
+              <Router className="h-4 w-4 text-muted" strokeWidth={1.8} />
+              <h2 className="type-title-sm text-ink">本地端口</h2>
+            </div>
+            <div className="mt-3 space-y-2">
+              {PORT_ROWS.map((p) => (
+                <div key={p.port} className="flex items-center justify-between gap-2 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="ut-tnum font-mono text-[14px] text-ink">{p.port}</span>
+                      <span className="text-[12px] text-muted">{p.label}</span>
+                    </div>
+                    <span className="block font-mono text-[11px] text-muted-soft">{p.address}</span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`复制端口 ${p.port}`}
+                    onClick={() => copyText(p.address)}
+                    className="rounded-md p-1.5 text-muted hover:bg-surface-cream-strong hover:text-ink"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <p className="mt-2 text-[11px] text-muted-soft">浏览器、终端等应用走 7890 混合端口；控制 API 仅供本机访问。</p>
+          </Card>
+        </div>
+      </section>
+
+      <section className="mt-4 grid grid-cols-12 gap-4" aria-label="订阅与规则摘要">
+        <Card className="col-span-5 p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="type-title-sm text-ink">订阅</h2>
+              <p className="mt-0.5 text-[12.5px] text-muted">Campus-Plus · 远程订阅</p>
+            </div>
+            <Button variant="secondary" size="sm" onClick={updateSubscription} disabled={subUpdating}>
+              <RefreshCw className={cn('h-3.5 w-3.5', subUpdating && 'animate-spin')} />
+              {subUpdating ? '更新中…' : '更新订阅'}
+            </Button>
+          </div>
+          <div className="mt-3 flex items-center justify-between gap-2 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2 font-mono text-[12px] text-muted">
+            <span className="truncate">https://sub.campus-plus.net/link/••••••••••</span>
+            <span className="shrink-0 text-[11px] text-muted-soft">已掩码</span>
+          </div>
+          <div className="mt-4 grid grid-cols-3 gap-3">
+            <div>
+              <div className="type-caption-upper text-muted">节点</div>
+              <div className="ut-tnum type-title-md mt-0.5 text-ink">42</div>
+            </div>
+            <div>
+              <div className="type-caption-upper text-muted">已用流量</div>
+              <div className="ut-tnum type-title-md mt-0.5 text-ink">68.4 GB</div>
+            </div>
+            <div>
+              <div className="type-caption-upper text-muted">到期</div>
+              <div className="ut-tnum type-title-md mt-0.5 text-ink">2027-01-18</div>
+            </div>
+          </div>
+          <div className="mt-3">
+            <div className="flex justify-between text-[12px] text-muted">
+              <span>流量已用 68.4 / 200 GB</span>
+              <span className="ut-tnum">34.2%</span>
+            </div>
+            <Progress value={34.2} tone="primary" height={4} className="mt-1.5" />
+          </div>
+          <div className="mt-3 flex justify-between border-t border-hairline-soft pt-2.5 text-[12px] text-muted">
+            <span>最近更新：{subUpdated}</span>
+            <span>剩余 131.6 GB</span>
+          </div>
+        </Card>
+
+        <Card className="col-span-7 p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="type-title-sm text-ink">规则摘要</h2>
+              <p className="mt-0.5 text-[12.5px] text-muted">mihomo 规则集 · 12,843 条 · 今日命中 4,218 次</p>
+            </div>
+            <Badge tone={mode === 'rule' ? 'teal' : 'outline'} dot={mode === 'rule'}>
+              {mode === 'rule' ? '规则模式生效中' : mode === 'global' ? '全局模式生效中' : '直连模式生效中'}
+            </Badge>
+          </div>
+          <div className="mt-4 flex h-2 overflow-hidden rounded-pill bg-surface-cream-strong">
+            <span className="h-full bg-accent-teal" style={{ width: '61%' }} />
+            <span className="h-full bg-primary" style={{ width: '36%' }} />
+            <span className="h-full bg-accent-amber" style={{ width: '3%' }} />
+          </div>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-muted">
+            <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-accent-teal" /> DIRECT 61% · 2,573 次</span>
+            <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-primary" /> PROXY 36% · 1,518 次</span>
+            <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-accent-amber" /> REJECT 3% · 127 次</span>
+          </div>
+          <div className="mt-4 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2 font-mono text-[12px] leading-[1.8] text-muted">
+            {RULE_SAMPLES.map((r) => (
+              <div key={r} className="whitespace-pre">{r}</div>
+            ))}
+          </div>
+          <p className="mt-2 text-[11px] text-muted-soft">规则自上而下匹配，命中即停；未命中时走 MATCH 指向的当前节点。</p>
+        </Card>
+      </section>
+
+      <div className="mt-4 flex items-center justify-between text-[11px] text-muted-soft">
+        <span>mihomo v1.19.12 · 运行 3h 24m · 内存 28.4 MB</span>
+        <span>配置目录 %APPDATA%\UsefulTool\mihomo</span>
+      </div>
+
+      <Modal
+        open={tunConfirmOpen}
+        onClose={() => setTunConfirmOpen(false)}
+        title="启用 TUN 模式需要管理员权限"
+        description="TUN 模式会创建 wintun 虚拟网卡并接管系统路由表，需要 Windows 管理员权限确认（UAC）。"
+        width={540}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setTunConfirmOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={confirmTun}>
+              以管理员身份启用
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2 text-[13px] text-body">
+          <p>启用后，mihomo 将通过虚拟网卡接管全部流量（含 UDP 与不遵循系统代理的程序）。</p>
+          <div className="rounded-md border border-hairline-soft bg-surface-soft px-3 py-2 font-mono text-[12px] text-muted">
+            <div>adapter: Useful-Tool-TUN</div>
+            <div>stack: system · auto-route: true · auto-detect-interface: true</div>
+          </div>
+          <p className="text-[12px] text-muted">关闭 TUN 不会影响系统代理；系统代理开关与 TUN 可同时开启。</p>
+        </div>
+      </Modal>
+    </>
+  )
+}

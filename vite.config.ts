@@ -1,0 +1,11 @@
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
+
+export default defineConfig({
+  plugins: [react(), tailwindcss()],
+  base: './',
+  server: { host: '127.0.0.1', port: 4173, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
+  preview: { host: '127.0.0.1', port: 4173 },
+  build: { outDir: 'dist', assetsDir: 'assets' },
+})

@@ -1,0 +1,950 @@
+import { useEffect, useState } from 'react'
+import {
+  CheckCircle2,
+  Code2,
+  Download,
+  FileText,
+  Info,
+  LoaderCircle,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  ShieldOff,
+  TriangleAlert,
+  Wifi,
+} from 'lucide-react'
+import { useApp } from '../../lib/app-context'
+import {
+  Badge,
+  Button,
+  Card,
+  CheckItem,
+  Input,
+  Modal,
+  PageHeader,
+  Progress,
+  Tabs,
+  TerminalWindow,
+  Textarea,
+  cn,
+} from '../../components/ui'
+
+type ToolTabId = 'repair' | 'ports' | 'hosts'
+
+const TOOL_TABS: Array<{ id: ToolTabId; label: string }> = [
+  { id: 'repair', label: '一键修复' },
+  { id: 'ports', label: '端口占用' },
+  { id: 'hosts', label: 'Hosts 切换' },
+]
+
+function nowTime(): string {
+  return new Date().toTimeString().slice(0, 8)
+}
+
+export function NetworkTools() {
+  const { toast } = useApp()
+  const [tab, setTab] = useState<ToolTabId>('repair')
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="网络中心 · NETWORK TOOLS"
+        title="网络工具"
+        description="一键修复、端口占用与 Hosts 方案，三件最常用的网络急救工具。所有改动先确认后执行。"
+        actions={
+          <Button
+            variant="secondary"
+            onClick={() => {
+              toast('诊断报告已导出到桌面 · useful-tool-diagnose.txt', 'success')
+            }}
+          >
+            <Download className="h-4 w-4" />
+            导出诊断报告
+          </Button>
+        }
+      />
+
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <Tabs items={TOOL_TABS} value={tab} onChange={(id) => setTab(id as ToolTabId)} />
+        <span className="flex items-center gap-1.5 text-[12px] text-muted">
+          <ShieldCheck className="h-3.5 w-3.5" />
+          所有改动先确认后执行 · 可回滚
+        </span>
+      </div>
+
+      <div className={tab === 'repair' ? '' : 'hidden'}>
+        <RepairPanel />
+      </div>
+      <div className={tab === 'ports' ? '' : 'hidden'}>
+        <PortsPanel />
+      </div>
+      <div className={tab === 'hosts' ? '' : 'hidden'}>
+        <HostsPanel />
+      </div>
+    </>
+  )
+}
+
+/* --------------------------------------------------------------------------
+   Tab 1 · 一键修复
+   -------------------------------------------------------------------------- */
+
+interface RepairItem {
+  id: string
+  name: string
+  desc: string
+  cmd: string
+  time: string
+  restart?: boolean
+}
+
+interface RepairLog {
+  time: string
+  level: 'INFO' | 'OK'
+  message: string
+}
+
+const REPAIR_ITEMS: RepairItem[] = [
+  { id: 'dns', name: '刷新 DNS 缓存', desc: '清除被污染的本地域名解析缓存', cmd: 'ipconfig /flushdns', time: '0.2 秒' },
+  { id: 'winsock', name: '重置 Winsock 目录', desc: '重建 Winsock 目录，修复套接字与联网异常', cmd: 'netsh winsock reset', time: '0.6 秒', restart: true },
+  { id: 'tcpip', name: '重置 TCP/IP 协议栈', desc: '将 TCP/IP 参数恢复为系统默认值', cmd: 'netsh int ip reset', time: '0.8 秒', restart: true },
+  { id: 'arp', name: '清理 ARP 缓存', desc: '清除局域网地址解析缓存与冲突记录', cmd: 'arp -d *', time: '0.1 秒' },
+  { id: 'winhttp', name: '清理残留系统代理配置', desc: '还原 WinHTTP 代理与注册表里的 ProxyEnable / AutoConfigURL 残留', cmd: 'netsh winhttp reset proxy', time: '0.2 秒' },
+  { id: 'adapter', name: '重置网络适配器', desc: '重新启用本机以太网 / WLAN 适配器，修复网卡状态异常', cmd: 'Restart-NetAdapter -Name "以太网"', time: '1.2 秒', restart: true },
+]
+
+const INITIAL_REPAIR_LOGS: RepairLog[] = [
+  { time: '14:02:11', level: 'INFO', message: '网络工具已就绪 · 可用修复项 6 个' },
+  { time: '14:02:11', level: 'INFO', message: '上次修复 2026-12-21 19:04 · 3 / 3 项成功 · 用时 2.1 秒' },
+]
+
+function RepairPanel() {
+  const { toast } = useApp()
+  const [checked, setChecked] = useState<string[]>(['dns', 'winsock', 'tcpip'])
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [stage, setStage] = useState<'idle' | 'running' | 'done'>('idle')
+  const [queue, setQueue] = useState<string[]>([])
+  const [current, setCurrent] = useState(0)
+  const [logs, setLogs] = useState<RepairLog[]>(INITIAL_REPAIR_LOGS)
+
+  const selected = REPAIR_ITEMS.filter((item) => checked.includes(item.id))
+  const allChecked = checked.length === REPAIR_ITEMS.length
+  const activeItem = stage === 'running' ? REPAIR_ITEMS.find((item) => item.id === queue[current]) : undefined
+  const pct = stage === 'done' ? 100 : stage === 'running' && queue.length > 0 ? Math.round(((current + 0.5) / queue.length) * 100) : 0
+
+  useEffect(() => {
+    if (stage !== 'running') return
+    const item = REPAIR_ITEMS.find((i) => i.id === queue[current])
+    if (!item) return
+    const timer = window.setTimeout(() => {
+      setLogs((prev) => [...prev, { time: nowTime(), level: 'OK', message: `✓ [${current + 1}/${queue.length}] ${item.name} · ${item.cmd} · 完成` }])
+      if (current + 1 >= queue.length) {
+        setStage('done')
+        toast(`修复完成 · ${queue.length} / ${queue.length} 项成功`, 'success')
+      } else {
+        const next = REPAIR_ITEMS.find((i) => i.id === queue[current + 1])
+        if (next) {
+          setLogs((prev) => [...prev, { time: nowTime(), level: 'INFO', message: `▶ [${current + 2}/${queue.length}] ${next.name} · ${next.cmd}` }])
+        }
+        setCurrent((c) => c + 1)
+      }
+    }, 650)
+    return () => window.clearTimeout(timer)
+  }, [stage, current, queue, toast])
+
+  const toggleChecked = (id: string) => {
+    if (stage === 'running') return
+    setChecked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  const toggleAll = () => {
+    if (stage === 'running') return
+    setChecked(allChecked ? [] : REPAIR_ITEMS.map((item) => item.id))
+  }
+
+  const beginRepair = () => {
+    if (selected.length === 0) return
+    const q = selected.map((item) => item.id)
+    const first = REPAIR_ITEMS.find((item) => item.id === q[0])
+    if (!first) return
+    setConfirmOpen(false)
+    setQueue(q)
+    setCurrent(0)
+    setStage('running')
+    setLogs((prev) => [
+      ...prev,
+      { time: nowTime(), level: 'INFO', message: `开始修复 · 共 ${q.length} 项 · 管理员权限已确认` },
+      { time: nowTime(), level: 'INFO', message: `▶ [1/${q.length}] ${first.name} · ${first.cmd}` },
+    ])
+    toast(`开始执行 ${q.length} 项修复 · 请稍候`, 'info')
+  }
+
+  return (
+    <>
+      <div className="grid grid-cols-12 gap-4">
+        <Card className="col-span-7 p-5">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="type-title-md text-ink">系统修复项</h2>
+              <p className="mt-0.5 text-[12.5px] text-muted">勾选要执行的修复项，将按顺序逐项执行；每项都可单独回滚。</p>
+            </div>
+            <button type="button" onClick={toggleAll} disabled={stage === 'running'} className="type-caption shrink-0 text-primary disabled:opacity-40">
+              {allChecked ? '取消全选' : '全选'}
+            </button>
+          </div>
+
+          <div className="mt-3 space-y-1">
+            {REPAIR_ITEMS.map((item) => {
+              const on = checked.includes(item.id)
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={on}
+                  disabled={stage === 'running'}
+                  onClick={() => toggleChecked(item.id)}
+                  className={cn(
+                    'flex w-full items-start gap-3 rounded-md px-2.5 py-2.5 text-left transition-colors disabled:opacity-60',
+                    on ? 'bg-surface-soft' : 'hover:bg-surface-soft',
+                  )}
+                >
+                  <span className="mt-0.5 shrink-0">
+                    <CheckItem checked={on} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13.5px] text-ink">{item.name}</span>
+                      {item.restart && <Badge tone="amber">需重启</Badge>}
+                    </span>
+                    <span className="mt-0.5 block text-[12px] text-muted">{item.desc}</span>
+                    <span className="mt-1 block font-mono text-[11.5px] text-muted-soft">{item.cmd}</span>
+                  </span>
+                  <span className="ut-tnum shrink-0 pt-0.5 text-[11px] text-muted-soft">{item.time}</span>
+                </button>
+              )
+            })}
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-hairline-soft pt-4">
+            <span className="text-[12.5px] text-muted">
+              已选 <span className="ut-tnum text-ink">{selected.length}</span> / {REPAIR_ITEMS.length} 项 · 预计约 {Math.max(1, Math.round(selected.length * 0.65))} 秒
+            </span>
+            <div className="flex items-center gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setChecked([])} disabled={stage === 'running' || selected.length === 0}>
+                清空
+              </Button>
+              <Button variant="primary" size="sm" onClick={() => setConfirmOpen(true)} disabled={selected.length === 0 || stage === 'running'}>
+                <Play className="h-3.5 w-3.5" />
+                {stage === 'done' ? '再次修复' : '开始修复'}
+              </Button>
+            </div>
+          </div>
+        </Card>
+
+        <Card className="col-span-5 flex flex-col p-5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="type-title-md text-ink">执行进度</h2>
+            <Badge tone={stage === 'done' ? 'success' : stage === 'running' ? 'teal' : 'neutral'} dot={stage !== 'idle'}>
+              {stage === 'idle' ? '待开始' : stage === 'running' ? '执行中' : '已完成'}
+            </Badge>
+          </div>
+
+          {stage === 'idle' && (
+            <>
+              <div className="mt-3 flex items-center gap-3 rounded-md border border-hairline-soft bg-surface-soft p-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface-cream-strong">
+                  <ShieldCheck className="h-4 w-4 text-ink" />
+                </span>
+                <div>
+                  <div className="type-title-sm text-ink">准备就绪</div>
+                  <div className="text-[12px] text-muted">勾选左侧修复项后点击「开始修复」</div>
+                </div>
+              </div>
+              <div className="mt-3 space-y-2 text-[12.5px]">
+                <div className="flex justify-between">
+                  <span className="text-muted">待执行</span>
+                  <span className="text-ink">{selected.length} 项</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted">预计耗时</span>
+                  <span className="ut-tnum text-ink">{(selected.length * 0.65).toFixed(1)} 秒</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted">权限</span>
+                  <span className="text-ink">管理员 · UAC</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted">回滚</span>
+                  <span className="text-ink">自动创建系统还原点</span>
+                </div>
+              </div>
+              <p className="mt-auto border-t border-hairline-soft pt-3 text-[12px] text-muted">
+                上次修复：2026-12-21 19:04 · 3 项成功 · 用时 2.1 秒
+              </p>
+            </>
+          )}
+
+          {stage === 'running' && (
+            <>
+              <div className="mt-4 flex items-center gap-2">
+                <LoaderCircle className="h-4 w-4 animate-spin text-primary" />
+                <span className="text-[13px] text-ink">正在执行 {Math.min(current + 1, queue.length)} / {queue.length}</span>
+                <span className="ut-tnum ml-auto text-[12px] text-muted">{pct}%</span>
+              </div>
+              <Progress value={pct} tone="primary" className="mt-2" />
+              <div className="mt-4 rounded-md border border-hairline-soft bg-surface-soft p-3">
+                <div className="text-[12px] text-muted">当前步骤</div>
+                <div className="mt-0.5 text-[13px] text-ink">{activeItem?.name ?? '…'}</div>
+                <div className="mt-1 font-mono text-[11.5px] text-muted-soft">{activeItem?.cmd ?? ''}</div>
+              </div>
+              <p className="mt-auto pt-4 text-[12px] text-muted">正在逐项执行，请不要关闭窗口…</p>
+            </>
+          )}
+
+          {stage === 'done' && (
+            <>
+              <div className="mt-4 flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5 text-accent-teal" strokeWidth={1.8} />
+                <span className="type-title-sm text-ink">修复完成</span>
+                <span className="ut-tnum ml-auto text-[12px] text-muted">{queue.length} / {queue.length} 项成功</span>
+              </div>
+              <Progress value={100} tone="teal" className="mt-2" />
+              <div className="mt-3 space-y-1.5">
+                {queue.map((id) => {
+                  const item = REPAIR_ITEMS.find((i) => i.id === id)
+                  return (
+                    <div key={id} className="flex items-center gap-2 text-[12.5px] text-ink">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-accent-teal" />
+                      <span className="min-w-0 flex-1 truncate">{item?.name}</span>
+                      <span className="shrink-0 text-[11px] text-muted">成功</span>
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="mt-3 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2 text-[12px] text-muted">
+                已创建还原点 <span className="font-mono text-ink">RP-20261224-1633</span> · 用时 {((queue.length) * 0.65).toFixed(1)} 秒
+                {selected.length > 0 && <span> · 部分重置需重启后生效</span>}
+              </div>
+            </>
+          )}
+        </Card>
+      </div>
+
+      <TerminalWindow
+        className="mt-4"
+        title="useful-tool-repair.log"
+        status={
+          <span className="flex items-center gap-1.5">
+            <span className={cn('h-1.5 w-1.5 rounded-full', stage === 'running' ? 'bg-accent-amber ut-pulse' : 'bg-accent-teal')} />
+            {stage === 'running' ? '执行中' : '就绪'}
+          </span>
+        }
+        actions={
+          <button type="button" onClick={() => setLogs([])} className="text-[12px] text-on-dark-soft underline-offset-2 hover:text-on-dark hover:underline">
+            清空
+          </button>
+        }
+      >
+        <div className="space-y-1 text-[12.5px]">
+          {logs.length === 0 ? (
+            <div className="text-on-dark-soft">等待执行…</div>
+          ) : (
+            logs.map((l, i) => (
+              <div key={`${l.time}-${i}`} className="grid grid-cols-[64px_48px_1fr] gap-2">
+                <span className="text-on-dark-soft">{l.time}</span>
+                <span className={l.level === 'OK' ? 'text-accent-teal' : 'text-on-dark-soft'}>{l.level}</span>
+                <span className="text-on-dark">{l.message}</span>
+              </div>
+            ))
+          )}
+        </div>
+      </TerminalWindow>
+
+      <Modal
+        open={confirmOpen}
+        onClose={() => setConfirmOpen(false)}
+        title={`确认执行 ${selected.length} 项修复`}
+        description="以下命令将以管理员权限运行。执行前会自动创建系统还原点。"
+        width={600}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConfirmOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={beginRepair}>
+              <Play className="h-3.5 w-3.5" />
+              确认并开始
+            </Button>
+          </>
+        }
+      >
+        <div className="divide-y divide-hairline-soft rounded-md border border-hairline-soft">
+          {selected.map((item, i) => (
+            <div key={item.id} className="flex items-center gap-3 px-3 py-2.5">
+              <span className="ut-tnum text-[11px] text-muted-soft">{String(i + 1).padStart(2, '0')}</span>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] text-ink">{item.name}</div>
+                <div className="font-mono text-[11.5px] text-muted">{item.cmd}</div>
+              </div>
+              <span className="ut-tnum text-[11px] text-muted-soft">{item.time}</span>
+            </div>
+          ))}
+        </div>
+        <div className="mt-3 flex items-start gap-2 text-[12px] text-muted">
+          <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>重置 Winsock 与 TCP/IP 后需要重启电脑才能生效；执行期间网络会短暂断开。</span>
+        </div>
+      </Modal>
+    </>
+  )
+}
+
+/* --------------------------------------------------------------------------
+   Tab 2 · 端口占用
+   -------------------------------------------------------------------------- */
+
+interface PortRow {
+  id: string
+  port: number
+  protocol: 'TCP' | 'UDP'
+  process: string
+  pid: number
+  address: string
+  service: string
+  sidecar?: boolean
+  system?: boolean
+}
+
+const PORT_ROWS: PortRow[] = [
+  { id: 'p7890', port: 7890, protocol: 'TCP', process: 'mihomo.exe', pid: 4820, address: '127.0.0.1:7890', service: '代理混合端口' },
+  { id: 'p9090', port: 9090, protocol: 'TCP', process: 'mihomo.exe', pid: 4820, address: '127.0.0.1:9090', service: '代理控制 API' },
+  { id: 'p6800', port: 6800, protocol: 'TCP', process: 'aria2c.exe', pid: 6632, address: '127.0.0.1:6800', service: '下载内核 RPC' },
+  { id: 'p5244', port: 5244, protocol: 'TCP', process: 'openlist.exe', pid: 7588, address: '127.0.0.1:5244', service: '多网盘服务' },
+  { id: 'p51000', port: 51000, protocol: 'TCP', process: 'useful-tool-sidecar.exe', pid: 12044, address: '127.0.0.1:51000', service: '本地 IPC', sidecar: true },
+  { id: 'p445', port: 445, protocol: 'TCP', process: 'System', pid: 4, address: '0.0.0.0:445', service: 'SMB 文件共享', system: true },
+  { id: 'p135', port: 135, protocol: 'TCP', process: 'svchost.exe', pid: 980, address: '0.0.0.0:135', service: 'RPC 端点映射', system: true },
+  { id: 'p5353', port: 5353, protocol: 'UDP', process: 'svchost.exe', pid: 1536, address: '0.0.0.0:5353', service: 'mDNS 响应器', system: true },
+  { id: 'p49664', port: 49664, protocol: 'TCP', process: 'lsass.exe', pid: 720, address: '0.0.0.0:49664', service: '本地安全机构', system: true },
+  { id: 'p3000', port: 3000, protocol: 'TCP', process: 'node.exe', pid: 14920, address: '127.0.0.1:3000', service: '本地开发服务' },
+  { id: 'p6379', port: 6379, protocol: 'TCP', process: 'redis-server.exe', pid: 11200, address: '127.0.0.1:6379', service: 'Redis 缓存' },
+  { id: 'p8080', port: 8080, protocol: 'TCP', process: 'java.exe', pid: 13480, address: '0.0.0.0:8080', service: '本地 Web 服务' },
+]
+
+function PortsPanel() {
+  const { toast } = useApp()
+  const [ports, setPorts] = useState<PortRow[]>(PORT_ROWS)
+  const [query, setQuery] = useState('')
+  const [pending, setPending] = useState<PortRow | null>(null)
+
+  const q = query.trim().toLowerCase()
+  const visible = q
+    ? ports.filter((p) => `${p.port} ${p.process} ${p.pid} ${p.service} ${p.address}`.toLowerCase().includes(q))
+    : ports
+  const tcpCount = ports.filter((p) => p.protocol === 'TCP').length
+  const udpCount = ports.filter((p) => p.protocol === 'UDP').length
+  const systemCount = ports.filter((p) => p.system).length
+  const releasableCount = ports.filter((p) => !p.system).length
+  const sidecarCount = ports.filter((p) => p.sidecar).length
+
+  const confirmRelease = () => {
+    if (!pending) return
+    const target = pending
+    setPorts((prev) => prev.filter((p) => p.id !== target.id))
+    setPending(null)
+    toast(`已释放端口 ${target.port} · ${target.process}（PID ${target.pid}）已终止`, 'success')
+  }
+
+  return (
+    <>
+      <Card className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-4">
+          <div>
+            <h2 className="type-title-md text-ink">端口占用</h2>
+            <p className="mt-0.5 text-[12.5px] text-muted">查看本机正在监听的端口，找到占用进程后可一键释放。</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="relative w-[260px]">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索端口、进程或 PID…"
+                aria-label="搜索端口占用"
+                className="h-9 pl-9 text-[13px]"
+              />
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => toast(`端口扫描完成 · 发现 ${ports.length} 个监听端口`, 'info')}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              重新扫描
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-4 divide-x divide-hairline-soft border-b border-hairline-soft bg-surface-soft">
+          <div className="px-5 py-3">
+            <div className="type-caption-upper text-muted">监听端口</div>
+            <div className="ut-tnum mt-0.5 text-[22px] leading-[1.2] text-ink">{ports.length}</div>
+            <div className="text-[11px] text-muted-soft">TCP {tcpCount} · UDP {udpCount}</div>
+          </div>
+          <div className="px-5 py-3">
+            <div className="type-caption-upper text-muted">本应用占用</div>
+            <div className="ut-tnum mt-0.5 text-[22px] leading-[1.2] text-ink">{sidecarCount}</div>
+            <div className="text-[11px] text-muted-soft">useful-tool-sidecar.exe</div>
+          </div>
+          <div className="px-5 py-3">
+            <div className="type-caption-upper text-muted">系统保留</div>
+            <div className="ut-tnum mt-0.5 text-[22px] leading-[1.2] text-ink">{systemCount}</div>
+            <div className="text-[11px] text-muted-soft">受保护 · 不可释放</div>
+          </div>
+          <div className="px-5 py-3">
+            <div className="type-caption-upper text-muted">可释放</div>
+            <div className="ut-tnum mt-0.5 text-[22px] leading-[1.2] text-ink">{releasableCount}</div>
+            <div className="text-[11px] text-muted-soft">释放前需二次确认</div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-[64px_56px_minmax(0,1fr)_64px_150px_120px_76px] gap-3 border-b border-hairline-soft px-5 py-2 type-caption-upper text-muted">
+          <span>端口</span>
+          <span>协议</span>
+          <span>进程</span>
+          <span>PID</span>
+          <span>监听地址</span>
+          <span>服务</span>
+          <span className="text-right">操作</span>
+        </div>
+
+        {visible.length === 0 ? (
+          <div className="px-5 py-12 text-center text-[13px] text-muted">没有找到匹配「{query}」的端口</div>
+        ) : (
+          <div>
+            {visible.map((p) => (
+              <div
+                key={p.id}
+                className={cn(
+                  'relative grid grid-cols-[64px_56px_minmax(0,1fr)_64px_150px_120px_76px] items-center gap-3 border-b border-hairline-soft px-5 py-2.5 text-[13px] last:border-b-0',
+                  p.sidecar ? 'bg-surface-cream-strong' : 'hover:bg-surface-soft',
+                )}
+              >
+                {p.sidecar && <span className="absolute left-0 top-0 h-full w-[3px] bg-primary" aria-hidden />}
+                <span className="ut-tnum font-mono text-[13px] text-ink">{p.port}</span>
+                <span>
+                  <Badge tone="outline" className="px-2 py-0.5">
+                    {p.protocol}
+                  </Badge>
+                </span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="truncate font-mono text-[12.5px] text-ink">{p.process}</span>
+                  {p.sidecar && <Badge tone="coral">本应用 Sidecar</Badge>}
+                  {p.system && <Badge tone="neutral">系统</Badge>}
+                </span>
+                <span className="ut-tnum font-mono text-[12px] text-muted">{p.pid}</span>
+                <span className="font-mono text-[12px] text-muted">{p.address}</span>
+                <span className="truncate text-[12px] text-muted">{p.service}</span>
+                <span className="text-right">
+                  {p.system ? (
+                    <span className="text-[11px] text-muted-soft">系统保护</span>
+                  ) : (
+                    <Button variant="danger" size="sm" className="h-7 px-2.5" onClick={() => setPending(p)}>
+                      释放
+                    </Button>
+                  )}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft px-5 py-3 text-[12px] text-muted">
+          <span>显示 {visible.length} / {ports.length} 条 · 更新于 14:32:06</span>
+          <span>提示：释放端口 = 终止占用进程，未保存的数据可能丢失</span>
+        </div>
+      </Card>
+
+      <Modal
+        open={pending !== null}
+        onClose={() => setPending(null)}
+        title={pending ? `确认释放端口 ${pending.port}？` : '确认释放端口'}
+        description="释放端口会终止占用它的进程。未保存的数据可能丢失，请确认后再继续。"
+        width={560}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setPending(null)}>
+              取消
+            </Button>
+            <Button variant="danger" onClick={confirmRelease}>
+              确认释放
+            </Button>
+          </>
+        }
+      >
+        {pending && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3 rounded-md border border-hairline-soft bg-surface-soft p-3 text-[12.5px]">
+              <div>
+                <div className="type-caption-upper text-muted">进程</div>
+                <div className="mt-0.5 font-mono text-ink">{pending.process}</div>
+              </div>
+              <div>
+                <div className="type-caption-upper text-muted">PID</div>
+                <div className="ut-tnum mt-0.5 font-mono text-ink">{pending.pid}</div>
+              </div>
+              <div>
+                <div className="type-caption-upper text-muted">监听地址</div>
+                <div className="mt-0.5 font-mono text-ink">{pending.address}</div>
+              </div>
+              <div>
+                <div className="type-caption-upper text-muted">服务</div>
+                <div className="mt-0.5 text-ink">{pending.service}</div>
+              </div>
+            </div>
+            {pending.sidecar && (
+              <div className="flex items-start gap-2 rounded-md border border-hairline-soft bg-surface-soft p-3 text-[12px] text-muted">
+                <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>这是 Useful Tool 的 Sidecar 进程。释放后本应用的本地 IPC 会暂时断开，重启应用后会自动拉起。</span>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+    </>
+  )
+}
+
+/* --------------------------------------------------------------------------
+   Tab 3 · Hosts 切换
+   -------------------------------------------------------------------------- */
+
+interface HostEntry {
+  id: string
+  group: string
+  ip: string
+  domain: string
+  enabled: boolean
+  note: string
+}
+
+interface HostScheme {
+  id: string
+  name: string
+  desc: string
+  entries: HostEntry[]
+}
+
+const HOST_SCHEMES: HostScheme[] = [
+  {
+    id: 'default',
+    name: '默认方案',
+    desc: 'Windows 原厂 hosts，仅保留 localhost 解析',
+    entries: [
+      { id: 'd-1', group: '系统默认', ip: '127.0.0.1', domain: 'localhost', enabled: true, note: '本机回环' },
+      { id: 'd-2', group: '系统默认', ip: '::1', domain: 'localhost', enabled: true, note: 'IPv6 回环' },
+    ],
+  },
+  {
+    id: 'campus',
+    name: '校园网',
+    desc: '校园网认证门户与内网服务',
+    entries: [
+      { id: 'c-1', group: '认证门户', ip: '10.14.0.1', domain: 'eportal.campus.edu.cn', enabled: true, note: '认证登录页' },
+      { id: 'c-2', group: '认证门户', ip: '10.14.0.2', domain: 'auth.campus.edu.cn', enabled: true, note: '认证接口' },
+      { id: 'c-3', group: '内网服务', ip: '10.14.10.8', domain: 'lib.campus.edu.cn', enabled: true, note: '图书预约' },
+      { id: 'c-4', group: '内网服务', ip: '10.14.10.9', domain: 'jw.campus.edu.cn', enabled: false, note: '教务系统' },
+    ],
+  },
+  {
+    id: 'dev',
+    name: '开发环境',
+    desc: '本地开发域名统一指向 127.0.0.1',
+    entries: [
+      { id: 'v-1', group: '本地站点', ip: '127.0.0.1', domain: 'web.local', enabled: true, note: '前端' },
+      { id: 'v-2', group: '本地站点', ip: '127.0.0.1', domain: 'api.local', enabled: true, note: '接口' },
+      { id: 'v-3', group: '本地站点', ip: '127.0.0.1', domain: 'admin.local', enabled: true, note: '管理台' },
+      { id: 'v-4', group: '本地工具', ip: '127.0.0.1', domain: 'minio.local', enabled: false, note: '对象存储' },
+      { id: 'v-5', group: '本地工具', ip: '127.0.0.1', domain: 'mail.local', enabled: true, note: '邮件预览' },
+    ],
+  },
+  {
+    id: 'ad',
+    name: '去广告',
+    desc: '广告与追踪域名统一指向 0.0.0.0',
+    entries: [
+      { id: 'a-1', group: '广告网络', ip: '0.0.0.0', domain: 'ad.doubleclick.net', enabled: true, note: 'DoubleClick' },
+      { id: 'a-2', group: '广告网络', ip: '0.0.0.0', domain: 'pagead2.googlesyndication.com', enabled: true, note: 'Google 广告' },
+      { id: 'a-3', group: '广告网络', ip: '0.0.0.0', domain: 'pos.baidu.com', enabled: true, note: '百度联盟' },
+      { id: 'a-4', group: '统计追踪', ip: '0.0.0.0', domain: 'hm.baidu.com', enabled: true, note: '百度统计' },
+      { id: 'a-5', group: '统计追踪', ip: '0.0.0.0', domain: 'analytics.google.com', enabled: true, note: 'Google Analytics' },
+      { id: 'a-6', group: '统计追踪', ip: '0.0.0.0', domain: 'telemetry.microsoft.com', enabled: false, note: '遥测' },
+    ],
+  },
+]
+
+const HOSTS_PATH = 'C:\\Windows\\System32\\drivers\\etc\\hosts'
+
+function buildHostsText(entries: HostEntry[]): string {
+  const lines: string[] = ['# Useful Tool hosts · 由 Hosts 方案生成']
+  const groups = Array.from(new Set(entries.map((e) => e.group)))
+  for (const group of groups) {
+    lines.push('')
+    lines.push(`# ${group}`)
+    for (const e of entries.filter((x) => x.group === group)) {
+      lines.push(`${e.enabled ? '' : '# '}${e.ip} ${e.domain}`)
+    }
+  }
+  return lines.join('\n')
+}
+
+function HostsPanel() {
+  const { toast } = useApp()
+  const [schemes, setSchemes] = useState<HostScheme[]>(() =>
+    HOST_SCHEMES.map((s) => ({ ...s, entries: s.entries.map((e) => ({ ...e })) })),
+  )
+  const [activeScheme, setActiveScheme] = useState('campus')
+  const [appliedScheme, setAppliedScheme] = useState('campus')
+  const [draftText, setDraftText] = useState(() =>
+    buildHostsText((HOST_SCHEMES.find((s) => s.id === 'campus') ?? HOST_SCHEMES[0]).entries),
+  )
+  const [applyOpen, setApplyOpen] = useState(false)
+  const [appliedNotice, setAppliedNotice] = useState<string | null>(null)
+
+  const active = schemes.find((s) => s.id === activeScheme) ?? schemes[0]
+  const groups = Array.from(new Set(active.entries.map((e) => e.group)))
+  const enabledCount = active.entries.filter((e) => e.enabled).length
+  const draftRecordCount = draftText.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')).length
+
+  const switchScheme = (id: string) => {
+    if (id === activeScheme) return
+    const target = schemes.find((s) => s.id === id)
+    if (!target) return
+    setActiveScheme(id)
+    setDraftText(buildHostsText(target.entries))
+    setAppliedNotice(null)
+  }
+
+  const toggleHostEntry = (entryId: string) => {
+    const nextEntries = active.entries.map((e) => (e.id === entryId ? { ...e, enabled: !e.enabled } : e))
+    setSchemes((prev) => prev.map((s) => (s.id === activeScheme ? { ...s, entries: nextEntries } : s)))
+    setDraftText(buildHostsText(nextEntries))
+    setAppliedNotice(null)
+  }
+
+  const confirmApply = () => {
+    setAppliedScheme(activeScheme)
+    setApplyOpen(false)
+    const stamp = nowTime().replace(/:/g, '')
+    setAppliedNotice(`原文件已备份为 hosts.bak-${stamp} · ${nowTime()} · ${draftRecordCount} 条记录`)
+    toast('Hosts 已应用 · 已备份并生效', 'success')
+  }
+
+  return (
+    <>
+      <div className="grid grid-cols-12 gap-4">
+        <div className="col-span-4 space-y-4">
+          <Card className="p-2">
+            <div className="px-2 py-1.5 type-caption-upper text-muted">Hosts 方案</div>
+            <div className="space-y-1">
+              {schemes.map((s) => {
+                const isActive = s.id === activeScheme
+                const isApplied = s.id === appliedScheme
+                const Icon = s.id === 'campus' ? Wifi : s.id === 'dev' ? Code2 : s.id === 'ad' ? ShieldOff : RotateCcw
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => switchScheme(s.id)}
+                    className={cn(
+                      'flex w-full items-center gap-3 rounded-md px-2.5 py-2.5 text-left transition-colors',
+                      isActive ? 'bg-surface-cream-strong' : 'hover:bg-surface-soft',
+                    )}
+                  >
+                    <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-md', isActive ? 'bg-primary text-on-primary' : 'bg-surface-card text-ink')}>
+                      <Icon className="h-4 w-4" strokeWidth={1.8} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="text-[13px] text-ink">{s.name}</span>
+                        {isApplied && <Badge tone="teal">生效中</Badge>}
+                      </span>
+                      <span className="block truncate text-[11px] text-muted">{s.desc}</span>
+                    </span>
+                    <span className="ut-tnum shrink-0 text-[11px] text-muted-soft">
+                      {s.entries.filter((e) => e.enabled).length} / {s.entries.length}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="mt-1 w-full justify-start"
+              onClick={() => toast('新建 Hosts 方案 · 桌面端打开方案编辑器', 'info')}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新建方案
+            </Button>
+          </Card>
+
+          <Card className="p-4">
+            <div className="flex items-center gap-2">
+              <Info className="h-4 w-4 text-muted" strokeWidth={1.8} />
+              <span className="type-title-sm text-ink">方案说明</span>
+            </div>
+            <p className="mt-2 text-[12px] leading-[1.6] text-muted">
+              Hosts 优先级高于 DNS。应用方案时会先把原文件备份为 hosts.bak，再写入新内容并刷新 DNS 缓存。
+            </p>
+            <ul className="mt-2 space-y-1 text-[12px] text-muted">
+              <li>· 勾选或取消条目会同步更新右侧文本</li>
+              <li>· 以 # 开头的行是注释，不生效</li>
+              <li>· 写入系统 hosts 需要管理员权限</li>
+            </ul>
+          </Card>
+        </div>
+
+        <Card className="col-span-8 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="type-title-md text-ink">{active.name}</h2>
+                <Badge tone="outline">Hosts 方案</Badge>
+                {activeScheme === appliedScheme ? (
+                  <Badge tone="teal" dot>
+                    当前生效
+                  </Badge>
+                ) : (
+                  <Badge tone="outline">未应用</Badge>
+                )}
+              </div>
+              <p className="mt-1 text-[12.5px] text-muted">{active.desc}</p>
+            </div>
+            <div className="flex items-center gap-1.5 text-[12px] text-muted">
+              <FileText className="h-3.5 w-3.5" />
+              {enabledCount} / {active.entries.length} 条启用
+            </div>
+          </div>
+
+          {appliedNotice && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-success/30 px-3.5 py-2.5" style={{ backgroundColor: 'var(--c-success-soft)' }}>
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
+              <span className="text-[13px] font-medium text-ink">已备份并生效</span>
+              <span className="text-[12px] text-muted">{appliedNotice}</span>
+            </div>
+          )}
+
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            {groups.map((group) => {
+              const groupEntries = active.entries.filter((e) => e.group === group)
+              return (
+                <div key={group} className="overflow-hidden rounded-md border border-hairline-soft">
+                  <div className="flex items-center justify-between bg-surface-soft px-3 py-1.5">
+                    <span className="type-caption text-ink">{group}</span>
+                    <span className="text-[11px] text-muted-soft">
+                      {groupEntries.filter((e) => e.enabled).length} / {groupEntries.length} 启用
+                    </span>
+                  </div>
+                  <div className="divide-y divide-hairline-soft">
+                    {groupEntries.map((e) => (
+                      <button
+                        key={e.id}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={e.enabled}
+                        onClick={() => toggleHostEntry(e.id)}
+                        className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-surface-soft"
+                      >
+                        <CheckItem checked={e.enabled} />
+                        <span className="shrink-0 font-mono text-[12px] text-ink">{e.ip}</span>
+                        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{e.domain}</span>
+                        <span className="shrink-0 text-[11px] text-muted-soft">{e.note}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          <div className="mt-4">
+            <div className="flex items-center justify-between">
+              <label htmlFor="hosts-text" className="type-caption text-ink">
+                Hosts 内容 · 可直接编辑
+              </label>
+              <span className="text-[11px] text-muted-soft">{draftText.split('\n').length} 行 · UTF-8</span>
+            </div>
+            <Textarea
+              id="hosts-text"
+              value={draftText}
+              onChange={(e) => setDraftText(e.target.value)}
+              rows={9}
+              spellCheck={false}
+              className="mt-1.5 min-h-0 font-mono text-[12px] leading-[1.7]"
+            />
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-hairline-soft pt-4">
+            <div className="flex items-start gap-2 text-[12px] text-muted">
+              <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                写入 <span className="font-mono text-ink">{HOSTS_PATH}</span> 需要管理员权限，应用前自动备份。
+              </span>
+            </div>
+            <Button variant="primary" onClick={() => setApplyOpen(true)}>
+              应用 Hosts
+            </Button>
+          </div>
+        </Card>
+      </div>
+
+      <Modal
+        open={applyOpen}
+        onClose={() => setApplyOpen(false)}
+        title={`应用「${active.name}」Hosts 方案？`}
+        description="将覆盖系统 hosts 文件，需要管理员权限。原文件会先自动备份。"
+        width={640}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setApplyOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={confirmApply}>
+              确认并应用
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-3 gap-2 text-[12.5px]">
+            <div className="rounded-md border border-hairline-soft bg-surface-soft p-3">
+              <div className="type-caption-upper text-muted">将写入</div>
+              <div className="ut-tnum mt-0.5 text-[18px] text-ink">{draftRecordCount} 条</div>
+            </div>
+            <div className="rounded-md border border-hairline-soft bg-surface-soft p-3">
+              <div className="type-caption-upper text-muted">方案</div>
+              <div className="mt-0.5 text-[15px] text-ink">{active.name}</div>
+            </div>
+            <div className="rounded-md border border-hairline-soft bg-surface-soft p-3">
+              <div className="type-caption-upper text-muted">备份</div>
+              <div className="mt-0.5 font-mono text-[12px] text-ink">hosts.bak</div>
+            </div>
+          </div>
+          <div className="max-h-[220px] overflow-auto rounded-md border border-hairline-soft bg-surface-soft p-3 font-mono text-[11.5px] whitespace-pre-wrap text-muted">
+            {draftText}
+          </div>
+          <div className="flex items-start gap-2 text-[12px] text-muted">
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              目标文件：<span className="font-mono text-ink">{HOSTS_PATH}</span> · 应用后会刷新 DNS 缓存，部分程序需重启才读取新规则。
+            </span>
+          </div>
+        </div>
+      </Modal>
+    </>
+  )
+}

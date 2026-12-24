@@ -1,0 +1,150 @@
+/* ==========================================================================
+   Useful Tool · Design Tokens
+   唯一来源：C:\Users\LinOcean\Downloads\DESIGN.md（v alpha）
+   --------------------------------------------------------------------------
+   1) 原始值：逐字抄自 DESIGN.md 的 colors / typography / rounded / spacing。
+   2) 语义别名：给桌面应用态做 light / dark 两套映射。
+      - light = 原文的 cream canvas 体系（原样使用）
+      - dark  = 原文 surface-dark 体系（surface-dark / -soft / -elevated /
+               on-dark / on-dark-soft）。不新增色相；hairline 用 on-dark 14% alpha。
+   ========================================================================== */
+
+:root {
+  /* —— DESIGN.md raw palette（常量，不随主题变化） —— */
+  --ut-primary: #cc785c;
+  --ut-primary-active: #a9583e;
+  --ut-primary-disabled: #e6dfd8;
+  --ut-ink: #141413;
+  --ut-body: #3d3d3a;
+  --ut-body-strong: #252523;
+  --ut-muted: #6c6a64;
+  --ut-muted-soft: #8e8b82;
+  --ut-hairline: #e6dfd8;
+  --ut-hairline-soft: #ebe6df;
+  --ut-canvas: #faf9f5;
+  --ut-surface-soft: #f5f0e8;
+  --ut-surface-card: #efe9de;
+  --ut-surface-cream-strong: #e8e0d2;
+  --ut-surface-dark: #181715;
+  --ut-surface-dark-elevated: #252320;
+  --ut-surface-dark-soft: #1f1e1b;
+  --ut-on-primary: #ffffff;
+  --ut-on-dark: #faf9f5;
+  --ut-on-dark-soft: #a09d96;
+  --ut-accent-teal: #5db8a6;
+  --ut-accent-amber: #e8a55a;
+  --ut-success: #5db872;
+  --ut-warning: #d4a017;
+  --ut-error: #c64545;
+
+  /* —— 字体（原文 Note：Copernicus → Cormorant Garamond 500 近似；StyreneB → Inter） —— */
+  --ut-font-display: "Cormorant Garamond", "Noto Serif SC", "Tiempos Headline", Georgia, serif;
+  --ut-font-sans: "Inter", "Noto Sans SC", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  --ut-font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  /* —— 圆角 / 间距（DESIGN.md rounded / spacing） —— */
+  --ut-radius-xs: 4px;
+  --ut-radius-sm: 6px;
+  --ut-radius-md: 8px;
+  --ut-radius-lg: 12px;
+  --ut-radius-xl: 16px;
+  --ut-radius-pill: 9999px;
+
+  --ut-space-xxs: 4px;
+  --ut-space-xs: 8px;
+  --ut-space-sm: 12px;
+  --ut-space-md: 16px;
+  --ut-space-lg: 24px;
+  --ut-space-xl: 32px;
+  --ut-space-xxl: 48px;
+  --ut-space-section: 96px;
+
+  --ut-shadow-soft: 0 1px 3px rgba(20, 20, 19, 0.08);
+  --ut-ring: 0 0 0 3px rgba(204, 120, 92, 0.16);
+}
+
+/* --------------------------------------------------------------------------
+   浅色应用态：原文 cream canvas 体系原样落地
+   -------------------------------------------------------------------------- */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --c-bg: var(--ut-canvas);
+  --c-bg-soft: var(--ut-surface-soft);
+  --c-bg-card: var(--ut-surface-card);
+  --c-bg-strong: var(--ut-surface-cream-strong);
+  --c-surface-dark: var(--ut-surface-dark);       /* stay dark on cream canvas */
+  --c-fg: var(--ut-ink);
+  --c-fg-body: var(--ut-body);
+  --c-fg-strong: var(--ut-body-strong);
+  --c-muted: var(--ut-muted);
+  --c-muted-soft: var(--ut-muted-soft);
+  --c-hairline: var(--ut-hairline);
+  --c-hairline-soft: var(--ut-hairline-soft);
+  --c-primary: var(--ut-primary);
+  --c-primary-active: var(--ut-primary-active);
+  --c-primary-disabled: var(--ut-primary-disabled);
+  --c-on-primary: var(--ut-on-primary);
+  --c-on-dark: var(--ut-on-dark);
+  --c-on-dark-soft: var(--ut-on-dark-soft);
+  --c-accent-teal: var(--ut-accent-teal);
+  --c-accent-amber: var(--ut-accent-amber);
+  --c-success: var(--ut-success);
+  --c-warning: var(--ut-warning);
+  --c-error: var(--ut-error);
+
+  --c-overlay: rgba(20, 20, 19, 0.32);
+  --c-glow: rgba(204, 120, 92, 0.10);
+  --c-success-soft: rgba(93, 184, 114, 0.14);
+  --c-warning-soft: rgba(212, 160, 23, 0.14);
+  --c-error-soft: rgba(198, 69, 69, 0.12);
+  --c-teal-soft: rgba(93, 184, 166, 0.14);
+  --c-amber-soft: rgba(232, 165, 90, 0.16);
+}
+
+/* --------------------------------------------------------------------------
+   完整暗色应用态：全部从 DESIGN.md 的 dark token 同源映射，不新增色相
+   --------------------------------------------------------------------------
+   同一个映射也挂在 .bg-surface-dark / [data-surface="dark"] 作用域上：
+   light 主题下局部暗色卡片里的子组件（Badge 的 text-ink、说明文字 text-muted、
+   border-hairline 等）必须继承暗色语义，不能串用外层浅色 Token。
+   -------------------------------------------------------------------------- */
+:root[data-theme="dark"],
+.bg-surface-dark,
+[data-surface="dark"] {
+  color-scheme: dark;
+
+  --c-bg: var(--ut-surface-dark);              /* canvas → surface-dark */
+  --c-bg-soft: var(--ut-surface-dark-soft);        /* surface-soft → surface-dark-soft */
+  --c-bg-card: var(--ut-surface-dark-elevated);    /* surface-card → surface-dark-elevated */
+  --c-bg-strong: #2c2a26;                       /* elevated + on-dark 4% mix（同源派生） */
+  --c-surface-dark: var(--ut-surface-dark-soft);   /* 暗色态下 surface-dark 卡片不能与 canvas 同色 → surface-dark-soft；另加 1px hairline outline */
+  --c-fg: var(--ut-on-dark);                    /* ink → on-dark */
+  --c-fg-body: #d2cec5;                         /* on-dark 84% + on-dark-soft 16% mix */
+  --c-fg-strong: var(--ut-on-dark);
+  --c-muted: var(--ut-on-dark-soft);             /* muted → on-dark-soft */
+  --c-muted-soft: #7e7b75;
+  --c-hairline: rgba(250, 249, 245, 0.14);        /* on-dark 14% alpha */
+  --c-hairline-soft: rgba(250, 249, 245, 0.08);    /* on-dark 8% alpha */
+  --c-primary: var(--ut-primary);
+  --c-primary-active: var(--ut-primary-active);
+  --c-primary-disabled: #3b332e;
+  --c-on-primary: var(--ut-on-primary);
+  --c-on-dark: var(--ut-on-dark);
+  --c-on-dark-soft: var(--ut-on-dark-soft);
+  --c-accent-teal: var(--ut-accent-teal);
+  --c-accent-amber: var(--ut-accent-amber);
+  --c-success: var(--ut-success);
+  --c-warning: var(--ut-warning);
+  --c-error: var(--ut-error);
+
+  --c-overlay: rgba(0, 0, 0, 0.55);
+  --c-glow: rgba(204, 120, 92, 0.14);
+  --c-success-soft: rgba(93, 184, 114, 0.16);
+  --c-warning-soft: rgba(212, 160, 23, 0.18);
+  --c-error-soft: rgba(198, 69, 69, 0.2);
+  --c-teal-soft: rgba(93, 184, 166, 0.16);
+  --c-amber-soft: rgba(232, 165, 90, 0.18);
+
+  --ut-shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.4);
+}

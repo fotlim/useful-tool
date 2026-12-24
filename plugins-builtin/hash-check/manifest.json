@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "useful.hash-check",
+  "name": "文件哈希校验",
+  "version": "1.2.0",
+  "description": "拖入文件，一次算出 MD5 / SHA1 / SHA256。",
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "sidebar": { "label": "文件哈希校验", "icon": "fingerprint", "order": 10 },
+  "permissions": ["fs.read", "clipboard.write"],
+  "hostApi": ["theme.tokens"]
+}

@@ -1,0 +1,151 @@
+//! `ut-helper` — Useful Tool 独立提权辅助可执行文件（Phase 1 骨架）。
+//!
+//! 设计红线：主程序永远普通用户权限；只有本程序按需通过 UAC 启动。
+//! 协议见 docs/HELPER_PROTOCOL.md。本文件只实现协议解析 + 白名单校验 + 审计回包；
+//! 真正的系统操作处理函数留待 Phase 2 接入（并须逐项安全评审）。
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::io::{self, Read};
+
+const PROTOCOL: &str = "useful-tool-helper/v1";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Must stay exactly in sync with src-tauri/src/helper_client.rs::ALLOWED_ACTIONS.
+const ALLOWED_ACTIONS: &[&str] = &[
+    "memory.trim_working_set",
+    "net.flush_dns",
+    "net.reset_winsock",
+    "net.reset_tcpip",
+    "net.reset_network_adapter",
+    "net.reset_proxy",
+    "hosts.apply",
+    "hosts.restore",
+    "autostart.set_hklm",
+    "proxy.tun_enable",
+    "proxy.tun_disable",
+];
+
+#[derive(Deserialize)]
+struct HelperRequest {
+    #[serde(default)]
+    v: u8,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    nonce: String,
+    action: String,
+    #[serde(default)]
+    params: Value,
+    #[serde(default)]
+    timeout_ms: u64,
+}
+
+#[derive(Serialize)]
+struct HelperError {
+    code: String,
+    message: String,
+}
+
+fn error_response(id: &str, code: &str, message: &str) -> Value {
+    json!({
+        "v": PROTOCOL,
+        "id": id,
+        "ok": false,
+        "error": HelperError { code: code.to_string(), message: message.to_string() }
+    })
+}
+
+fn handle_line(line: &str) -> Value {
+    let req: HelperRequest = match serde_json::from_str(line) {
+        Ok(r) => r,
+        Err(e) => return error_response("", "E_PROTOCOL", &format!("invalid JSON request: {e}")),
+    };
+    let id = req.id.clone();
+    if req.v != 1 || id.is_empty() || req.nonce.is_empty() {
+        return error_response(&id, "E_PROTOCOL", "v=1, id and nonce are required");
+    }
+    if req.timeout_ms > 60_000 {
+        return error_response(&id, "E_INVALID_PARAMS", "timeout_ms must be <= 60000");
+    }
+    if !ALLOWED_ACTIONS.contains(&req.action.as_str()) {
+        return error_response(
+            &id,
+            "E_FORBIDDEN_ACTION",
+            &format!("action not in allowlist: {}", req.action),
+        );
+    }
+    // Phase 1 skeleton: protocol and allowlist are real; privileged handlers are Phase 2.
+    json!({
+        "v": PROTOCOL,
+        "id": id,
+        "ok": true,
+        "data": {
+            "action": req.action,
+            "status": "accepted-skeleton",
+            "params": req.params,
+            "note": "Phase 1 helper skeleton: handler not implemented yet"
+        }
+    })
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("ut-helper {VERSION}");
+        return;
+    }
+    if args.iter().any(|a| a == "--describe") {
+        println!(
+            "{}",
+            json!({"protocol": PROTOCOL, "version": VERSION, "actions": ALLOWED_ACTIONS})
+        );
+        return;
+    }
+    if !args.iter().any(|a| a == "--stdio") {
+        eprintln!("ut-helper — Useful Tool elevated helper (Phase 1 skeleton)");
+        eprintln!("usage: ut-helper --stdio   |   ut-helper --describe   |   ut-helper --version");
+        std::process::exit(2);
+    }
+
+    let mut input = String::new();
+    if let Err(e) = io::stdin().read_to_string(&mut input) {
+        eprintln!("read stdin: {e}");
+        std::process::exit(1);
+    }
+    for line in input.lines().filter(|l| !l.trim().is_empty()) {
+        let response = handle_line(line);
+        println!(
+            "{}",
+            serde_json::to_string(&response).unwrap_or_else(|_| "{}".into())
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_allowlisted_action() {
+        let line = r#"{"v":1,"id":"abc","nonce":"n","action":"net.flush_dns","params":{},"timeout_ms":30000}"#;
+        let r = handle_line(line);
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["id"], "abc");
+    }
+
+    #[test]
+    fn rejects_unknown_action() {
+        let line = r#"{"v":1,"id":"abc","nonce":"n","action":"cmd.exe","params":{}}"#;
+        let r = handle_line(line);
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"]["code"], "E_FORBIDDEN_ACTION");
+    }
+
+    #[test]
+    fn rejects_missing_nonce() {
+        let line = r#"{"v":1,"id":"abc","action":"net.flush_dns"}"#;
+        let r = handle_line(line);
+        assert_eq!(r["error"]["code"], "E_PROTOCOL");
+    }
+}

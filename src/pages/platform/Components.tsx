@@ -1,0 +1,545 @@
+import { useEffect, useRef, useState, type ComponentType } from 'react'
+import {
+  Activity,
+  CheckCircle2,
+  Cloud,
+  Clapperboard,
+  Download,
+  FileText,
+  Film,
+  Globe2,
+  HardDrive,
+  HeartPulse,
+  Music2,
+  Package,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from 'lucide-react'
+import { Badge, Button, Card, IconTile, PageHeader, Progress, SectionHeading, Switch, cn } from '../../components/ui'
+import { useApp } from '../../lib/app-context'
+
+type CompId = 'mihomo' | 'aria2c' | 'openlist' | 'ytdlp' | 'ncmdump' | 'ffmpeg' | 'pandoc'
+
+interface ComponentState {
+  id: CompId
+  name: string
+  description: string
+  version: string
+  latest?: string
+  path: string
+  sizeMB: number
+  port?: number
+  icon: ComponentType<{ className?: string; strokeWidth?: number }>
+  installed: boolean
+  running: boolean
+  updatable: boolean
+  heavy?: boolean
+}
+
+const INITIAL_COMPONENTS: ComponentState[] = [
+  {
+    id: 'mihomo',
+    name: 'mihomo',
+    description: '代理内核 · 规则分流',
+    version: 'v1.19.12',
+    path: './bin/mihomo.exe',
+    sizeMB: 18.4,
+    port: 7890,
+    icon: Globe2,
+    installed: true,
+    running: true,
+    updatable: false,
+  },
+  {
+    id: 'aria2c',
+    name: 'aria2c',
+    description: '下载内核 · HTTP / BT',
+    version: 'v1.37.0',
+    path: './bin/aria2c.exe',
+    sizeMB: 5.2,
+    port: 6800,
+    icon: Download,
+    installed: true,
+    running: true,
+    updatable: false,
+  },
+  {
+    id: 'openlist',
+    name: 'OpenList',
+    description: '网盘挂载 · WebDAV',
+    version: 'v4.1.0',
+    path: './bin/openlist.exe',
+    sizeMB: 42.6,
+    port: 5244,
+    icon: Cloud,
+    installed: true,
+    running: true,
+    updatable: false,
+  },
+  {
+    id: 'ytdlp',
+    name: 'yt-dlp',
+    description: '网页视频解析',
+    version: 'v2026.11.18',
+    latest: 'v2026.12.01',
+    path: './bin/yt-dlp.exe',
+    sizeMB: 3.1,
+    icon: Clapperboard,
+    installed: true,
+    running: false,
+    updatable: true,
+  },
+  {
+    id: 'ncmdump',
+    name: 'ncmdump',
+    description: '音乐文件解锁',
+    version: 'v1.9.3',
+    latest: 'v1.10.0',
+    path: './bin/ncmdump.exe',
+    sizeMB: 1.2,
+    icon: Music2,
+    installed: true,
+    running: false,
+    updatable: true,
+  },
+  {
+    id: 'ffmpeg',
+    name: 'ffmpeg',
+    description: '音视频转码引擎',
+    version: 'v7.1.1',
+    path: './bin/ffmpeg.exe',
+    sizeMB: 186,
+    icon: Film,
+    installed: false,
+    running: false,
+    updatable: false,
+    heavy: true,
+  },
+  {
+    id: 'pandoc',
+    name: 'pandoc',
+    description: '文档格式转换',
+    version: 'v3.6.4',
+    path: './bin/pandoc.exe',
+    sizeMB: 32,
+    icon: FileText,
+    installed: false,
+    running: false,
+    updatable: false,
+  },
+]
+
+interface DownloadTask {
+  id: CompId
+  name: string
+  path: string
+  totalMB: number
+  pct: number
+  speed: number
+  status: 'downloading' | 'done'
+}
+
+const TICK_MS = 350
+
+export function Components() {
+  const { toast } = useApp()
+  const [components, setComponents] = useState<ComponentState[]>(() => INITIAL_COMPONENTS.map((c) => ({ ...c })))
+  const [tasks, setTasks] = useState<DownloadTask[]>([])
+  const [checking, setChecking] = useState(false)
+  const announcedRef = useRef<Set<string>>(new Set())
+
+  const installedCount = components.filter((c) => c.installed).length
+  const runningCount = components.filter((c) => c.running).length
+  const updatableCount = components.filter((c) => c.updatable).length
+  const installedSize = components.filter((c) => c.installed).reduce((sum, c) => sum + c.sizeMB, 0)
+  const activeCount = tasks.filter((t) => t.status === 'downloading').length
+  const runningNames = components.filter((c) => c.running).map((c) => c.name).join(' · ')
+  const updatableNames = components.filter((c) => c.updatable).map((c) => c.name).join(' · ')
+
+  /* ---- download ticker: advances every active task every 350 ms ---- */
+  useEffect(() => {
+    if (activeCount === 0) return
+    const timer = window.setInterval(() => {
+      setTasks((prev) =>
+        prev.map((t) => {
+          if (t.status !== 'downloading') return t
+          const next = t.pct + ((t.speed * (TICK_MS / 1000)) / t.totalMB) * 100
+          return next >= 100 ? { ...t, pct: 100, status: 'done' as const } : { ...t, pct: next }
+        }),
+      )
+    }, TICK_MS)
+    return () => window.clearInterval(timer)
+  }, [activeCount])
+
+  /* ---- when a task finishes, mark the component installed once ---- */
+  useEffect(() => {
+    const finished = tasks.filter((t) => t.status === 'done' && !announcedRef.current.has(t.id))
+    if (finished.length === 0) return
+    for (const t of finished) {
+      announcedRef.current.add(t.id)
+      toast(`${t.name} 下载完成 · 已安装到 ${t.path}`, 'success')
+    }
+    setComponents((prev) =>
+      prev.map((c) => (finished.some((t) => t.id === c.id) ? { ...c, installed: true, running: false } : c)),
+    )
+  }, [tasks, toast])
+
+  const startDownload = (c: ComponentState) => {
+    setTasks((prev) =>
+      prev.some((t) => t.id === c.id)
+        ? prev
+        : [
+            ...prev,
+            {
+              id: c.id,
+              name: c.name,
+              path: c.path,
+              totalMB: c.sizeMB,
+              pct: 0,
+              speed: Number((c.sizeMB / 7).toFixed(1)),
+              status: 'downloading',
+            },
+          ],
+    )
+    toast(`开始下载 ${c.name} · ${c.sizeMB} MB`, 'info')
+  }
+
+  const cancelDownload = (id: CompId) => {
+    const t = tasks.find((x) => x.id === id)
+    setTasks((prev) => prev.filter((x) => x.id !== id))
+    if (t) toast(`已取消下载 ${t.name}`, 'info')
+  }
+
+  const dismissTask = (id: CompId) => {
+    setTasks((prev) => prev.filter((x) => x.id !== id))
+  }
+
+  const toggleService = (c: ComponentState) => {
+    setComponents((prev) => prev.map((x) => (x.id === c.id ? { ...x, running: !x.running } : x)))
+    toast(c.running ? `已停止 ${c.name}` : `已启动 ${c.name}`, c.running ? 'info' : 'success')
+  }
+
+  const applyUpdate = (c: ComponentState) => {
+    if (!c.latest) return
+    setComponents((prev) => prev.map((x) => (x.id === c.id ? { ...x, version: c.latest as string, updatable: false } : x)))
+    toast(`${c.name} 已更新至 ${c.latest}`, 'success')
+  }
+
+  const checkUpdates = () => {
+    if (updatableCount > 0) {
+      toast(`检测完成：${updatableCount} 个组件有可用更新（${updatableNames}）`, 'warning')
+    } else {
+      toast('检测完成：7 个组件均为最新版本', 'success')
+    }
+  }
+
+  const runHealth = () => {
+    if (checking) return
+    setChecking(true)
+    window.setTimeout(() => {
+      setChecking(false)
+      toast(`健康检测完成：${installedCount} 个已安装组件正常 · ${7 - installedCount} 个待下载`, 'success')
+    }, 800)
+  }
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="底座与设置 · COMPONENTS"
+        title="组件管理"
+        description="7 个核心组件，按需下载、随用随启。所有二进制都在程序目录的 ./bin 下，离线可用。"
+        actions={
+          <>
+            <Button variant="secondary" onClick={checkUpdates} data-testid="check-updates">
+              <RefreshCw className="h-4 w-4" />
+              检测更新
+            </Button>
+            <Button variant="primary" onClick={runHealth} disabled={checking}>
+              <HeartPulse className="h-4 w-4" />
+              {checking ? '健康检测中…' : '健康检测'}
+            </Button>
+          </>
+        }
+      />
+
+      {/* ---- summary strip ---- */}
+      <section className="grid grid-cols-4 gap-4" aria-label="组件摘要">
+        <Card className="flex items-center gap-4 p-4">
+          <IconTile tone="card">
+            <Package className="h-[18px] w-[18px]" strokeWidth={1.7} />
+          </IconTile>
+          <div className="min-w-0">
+            <div className="type-caption-upper text-muted">已安装 {installedCount}/7</div>
+            <div className="ut-tnum type-display-sm text-ink">{installedCount}/7</div>
+            <div className="text-[12px] text-muted">{7 - installedCount} 个待下载 · ./bin</div>
+          </div>
+        </Card>
+        <Card tone="dark" className="flex items-center gap-4 p-4">
+          <IconTile tone="dark">
+            <Activity className="h-[18px] w-[18px]" strokeWidth={1.7} />
+          </IconTile>
+          <div className="min-w-0">
+            <div className="type-caption-upper text-on-dark-soft">运行中 {runningCount}</div>
+            <div className="ut-tnum type-display-sm text-on-dark">{runningCount}</div>
+            <div className="flex items-center gap-1.5 truncate text-[12px] text-on-dark-soft">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-teal ut-pulse" />
+              {runningNames || '暂无服务运行'}
+            </div>
+          </div>
+        </Card>
+        <Card className="flex items-center gap-4 p-4">
+          <IconTile tone="card">
+            <RefreshCw className="h-[18px] w-[18px]" strokeWidth={1.7} />
+          </IconTile>
+          <div className="min-w-0">
+            <div className="type-caption-upper text-muted">可更新 {updatableCount}</div>
+            <div className="ut-tnum type-display-sm text-ink">{updatableCount}</div>
+            <div className="truncate text-[12px] text-muted">{updatableNames || '全部为最新版本'}</div>
+          </div>
+        </Card>
+        <Card className="flex items-center gap-4 p-4">
+          <IconTile tone="card">
+            <HardDrive className="h-[18px] w-[18px]" strokeWidth={1.7} />
+          </IconTile>
+          <div className="min-w-0">
+            <div className="type-caption-upper text-muted">已安装占用</div>
+            <div className="ut-tnum type-display-sm text-ink">{installedSize.toFixed(1)} MB</div>
+            <div className="text-[12px] text-muted">二进制目录 ./bin</div>
+          </div>
+        </Card>
+      </section>
+
+      {/* ---- component table ---- */}
+      <Card className="mt-4 overflow-hidden">
+        <div className="flex items-center justify-between gap-3 border-b border-hairline-soft px-5 py-4">
+          <div>
+            <h2 className="type-title-md text-ink">核心组件</h2>
+            <p className="mt-0.5 text-[12.5px] text-muted">7 个组件 · 随程序分发 · 不写入系统目录</p>
+          </div>
+          <div className="flex items-center gap-1.5 text-[12px] text-muted">
+            <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" />
+            {runningCount} 个服务运行中
+          </div>
+        </div>
+
+        <div className="grid grid-cols-[minmax(220px,1.3fr)_104px_150px_158px_70px_150px] items-center gap-3 border-b border-hairline-soft bg-surface-soft px-5 py-2 type-caption-upper text-muted">
+          <span>组件</span>
+          <span>版本</span>
+          <span>状态</span>
+          <span>路径</span>
+          <span className="text-right">大小</span>
+          <span className="text-right">操作</span>
+        </div>
+
+        {components.map((c) => {
+          const task = tasks.find((t) => t.id === c.id)
+          const isDownloading = task?.status === 'downloading'
+          const Icon = c.icon
+
+          return (
+            <div
+              key={c.id}
+              data-testid={`component-row-${c.id}`}
+              className={cn(
+                'grid grid-cols-[minmax(220px,1.3fr)_104px_150px_158px_70px_150px] items-center gap-3 border-b border-hairline-soft px-5 py-3 transition-colors last:border-b-0',
+                isDownloading ? 'bg-surface-soft' : 'hover:bg-surface-soft',
+              )}
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <IconTile tone={c.running ? 'strong' : 'card'}>
+                  <Icon className="h-[18px] w-[18px]" strokeWidth={1.7} />
+                </IconTile>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[14px] font-medium text-ink">{c.name}</span>
+                    {c.heavy && <Badge tone="amber">重型</Badge>}
+                  </div>
+                  <div className="mt-0.5 truncate text-[12px] text-muted">
+                    {c.description}
+                    {typeof c.port === 'number' && ` · 端口 ${c.port}`}
+                  </div>
+                  {isDownloading && task && (
+                    <div className="mt-1.5 flex max-w-[230px] items-center gap-2">
+                      <Progress value={task.pct} className="flex-1" height={4} />
+                      <span className="ut-tnum w-9 shrink-0 text-right font-mono text-[11px] text-muted">
+                        {Math.round(task.pct)}%
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <span className="ut-tnum font-mono text-[12px] text-ink">{c.version}</span>
+                {c.updatable && c.latest && <div className="mt-0.5 text-[11px] text-muted">最新 {c.latest}</div>}
+              </div>
+
+              <div>
+                {isDownloading ? (
+                  <Badge tone="warning">下载中</Badge>
+                ) : c.running ? (
+                  <Badge tone="success" dot>
+                    运行中
+                  </Badge>
+                ) : !c.installed ? (
+                  <Badge tone="outline">未安装</Badge>
+                ) : c.updatable ? (
+                  <span className="flex flex-wrap items-center gap-1">
+                    <Badge>已安装</Badge>
+                    <Badge tone="warning">可更新</Badge>
+                  </span>
+                ) : c.port !== undefined ? (
+                  <Badge>已停止</Badge>
+                ) : (
+                  <Badge>已安装</Badge>
+                )}
+              </div>
+
+              <span className="whitespace-nowrap font-mono text-[12px] text-body">{c.path}</span>
+
+              <span className="ut-tnum text-right font-mono text-[12px] text-body">{c.sizeMB} MB</span>
+
+              <div className="flex justify-end gap-2">
+                {c.installed && c.port !== undefined && (
+                  <span className="flex items-center gap-2" data-testid={`component-toggle-${c.id}`}>
+                    <span className="text-[11px] text-muted">{c.running ? '运行中' : '已停止'}</span>
+                    <Switch checked={c.running} onChange={() => toggleService(c)} label={`启动或停止 ${c.name}`} />
+                  </span>
+                )}
+                {c.installed && c.updatable && (
+                  <Button size="sm" variant="secondary" onClick={() => applyUpdate(c)}>
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    更新
+                  </Button>
+                )}
+                {!c.installed && !isDownloading && (
+                  <Button size="sm" variant="primary" onClick={() => startDownload(c)} data-testid={`component-download-${c.id}`}>
+                    <Download className="h-3.5 w-3.5" />
+                    下载
+                  </Button>
+                )}
+                {isDownloading && (
+                  <Button size="sm" variant="ghost" onClick={() => cancelDownload(c.id)}>
+                    <X className="h-3.5 w-3.5" />
+                    取消
+                  </Button>
+                )}
+                {c.installed && !c.updatable && c.port === undefined && !isDownloading && (
+                  <span className="inline-flex items-center gap-1 text-[12px] text-muted">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    已就绪
+                  </span>
+                )}
+              </div>
+            </div>
+          )
+        })}
+      </Card>
+
+      {/* ---- downloads + health check ---- */}
+      <section className="mt-5 grid grid-cols-12 gap-4">
+        <div className="col-span-8">
+          <SectionHeading
+            title="下载任务"
+            description="按需下载 · 实时显示进度、速度与剩余时间"
+            action={
+              <Badge tone={activeCount > 0 ? 'warning' : 'neutral'}>{activeCount > 0 ? `${activeCount} 个进行中` : '空闲'}</Badge>
+            }
+          />
+          <Card className="overflow-hidden" data-testid="download-tasks">
+            {tasks.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-1.5 px-5 py-8 text-center">
+                <Download className="h-5 w-5 text-muted-soft" strokeWidth={1.6} />
+                <p className="text-[13px] text-muted">暂无下载任务</p>
+                <p className="text-[12px] text-muted-soft">在上方组件列表点击「下载」，进度、速度与 ETA 会显示在这里。</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-hairline-soft">
+                {tasks.map((t) => {
+                  const etaSec = Math.max(0, Math.ceil((t.totalMB * (1 - t.pct / 100)) / Math.max(t.speed, 0.1)))
+                  const done = t.status === 'done'
+                  return (
+                    <div key={t.id} className="px-5 py-4" data-testid={`download-task-${t.id}`}>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="text-[13.5px] font-medium text-ink">{t.name}</span>
+                          <span className="truncate font-mono text-[12px] text-muted">{t.path}</span>
+                          {done ? (
+                            <Badge tone="success" dot>
+                              已完成
+                            </Badge>
+                          ) : (
+                            <Badge tone="warning">下载中</Badge>
+                          )}
+                        </div>
+                        <span className="ut-tnum shrink-0 font-mono text-[13px] text-ink">{Math.round(t.pct)}%</span>
+                      </div>
+                      <div className="mt-2 flex items-center gap-3">
+                        <Progress value={t.pct} tone={done ? 'success' : 'primary'} className="flex-1" height={6} />
+                      </div>
+                      <div className="mt-1.5 flex items-center gap-4 text-[12px] text-muted">
+                        <span className="ut-tnum">
+                          {done ? `已写入 ${t.totalMB} MB` : `${(t.totalMB * (t.pct / 100)).toFixed(1)} / ${t.totalMB} MB`}
+                        </span>
+                        {!done && (
+                          <>
+                            <span className="ut-tnum">速度 {t.speed.toFixed(1)} MB/s</span>
+                            <span className="ut-tnum">ETA {etaSec} 秒</span>
+                          </>
+                        )}
+                        <span className="ml-auto">
+                          {done ? (
+                            <button type="button" onClick={() => dismissTask(t.id)} className="text-[12px] text-muted underline-offset-2 hover:text-ink hover:underline">
+                              移除记录
+                            </button>
+                          ) : (
+                            <button type="button" onClick={() => cancelDownload(t.id)} className="text-[12px] text-muted underline-offset-2 hover:text-ink hover:underline">
+                              取消下载
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </Card>
+        </div>
+
+        <div className="col-span-4">
+          <SectionHeading title="健康检测" description="本地自检 · 不联网" />
+          <Card className="p-5">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-accent-teal" strokeWidth={1.8} />
+              <span className="type-caption text-ink">上次检测：2 分钟前</span>
+              <span className="ml-auto flex items-center gap-1.5 text-[12px] text-muted">
+                <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                全部通过
+              </span>
+            </div>
+            <div className="mt-3 divide-y divide-hairline-soft">
+              {[
+                ['二进制完整性', `${installedCount} / 7 通过`],
+                ['端口监听', '7890 · 6800 · 5244'],
+                ['签名校验', '通过'],
+                ['可执行权限', '正常'],
+              ].map(([k, v]) => (
+                <div key={k} className="flex items-center justify-between py-2 text-[12.5px]">
+                  <span className="text-muted">{k}</span>
+                  <span className="ut-tnum font-mono text-[12px] text-ink">{v}</span>
+                </div>
+              ))}
+            </div>
+            <Button variant="secondary" size="sm" className="mt-3 w-full" onClick={runHealth} disabled={checking}>
+              <HeartPulse className="h-3.5 w-3.5" />
+              {checking ? '检测中…' : '重新检测'}
+            </Button>
+            <p className="mt-2 text-[11px] text-muted-soft">检查可执行权限、端口占用与二进制签名。</p>
+          </Card>
+        </div>
+      </section>
+    </>
+  )
+}

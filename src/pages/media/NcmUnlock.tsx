@@ -1,0 +1,498 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  FileMusic,
+  FolderOutput,
+  Info,
+  LoaderCircle,
+  Music2,
+  Play,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  UploadCloud,
+} from 'lucide-react'
+import { RingGauge } from '../../components/charts'
+import {
+  Badge,
+  Button,
+  Card,
+  Field,
+  Input,
+  PageHeader,
+  SectionHeading,
+  Select,
+  Switch,
+  cn,
+} from '../../components/ui'
+import { useApp } from '../../lib/app-context'
+
+/* --------------------------------------------------------------------------
+   Data
+   -------------------------------------------------------------------------- */
+
+type NcmStatus = 'waiting' | 'decrypting' | 'done'
+
+interface NcmFile {
+  id: string
+  name: string
+  size: string
+  sizeMB: number
+  status: NcmStatus
+  output: string
+}
+
+const SAMPLE_NCM: NcmFile[] = [
+  { id: 'ncm-01', name: '晴天 - 周杰伦.ncm', size: '32.4 MB', sizeMB: 32.4, status: 'waiting', output: '晴天 - 周杰伦.flac' },
+  { id: 'ncm-02', name: '夜曲 - 周杰伦.ncm', size: '28.1 MB', sizeMB: 28.1, status: 'waiting', output: '夜曲 - 周杰伦.flac' },
+  { id: 'ncm-03', name: '稻香 - 周杰伦.ncm', size: '37.9 MB', sizeMB: 37.9, status: 'waiting', output: '稻香 - 周杰伦.flac' },
+]
+
+const NCM_STATUS: Record<NcmStatus, { label: string; tone: 'neutral' | 'teal' | 'success' }> = {
+  waiting: { label: '等待', tone: 'neutral' },
+  decrypting: { label: '解密中', tone: 'teal' },
+  done: { label: '已完成', tone: 'success' },
+}
+
+/* --------------------------------------------------------------------------
+   Small local controls
+   -------------------------------------------------------------------------- */
+
+function IconButton({
+  label,
+  onClick,
+  children,
+  disabled = false,
+}: {
+  label: string
+  onClick: () => void
+  children: ReactNode
+  disabled?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-cream-strong hover:text-error disabled:pointer-events-none disabled:opacity-35"
+    >
+      {children}
+    </button>
+  )
+}
+
+function OptionSwitch({
+  title,
+  desc,
+  checked,
+  onChange,
+}: {
+  title: string
+  desc: string
+  checked: boolean
+  onChange: (value: boolean) => void
+}) {
+  return (
+    <div className="flex items-start justify-between gap-4">
+      <div className="min-w-0">
+        <div className="text-[13px] text-ink">{title}</div>
+        <div className="mt-0.5 text-[12px] leading-[1.5] text-muted">{desc}</div>
+      </div>
+      <Switch checked={checked} onChange={onChange} label={title} />
+    </div>
+  )
+}
+
+function Bullet({ children }: { children: ReactNode }) {
+  return (
+    <li className="flex items-start gap-1.5 text-[12.5px] leading-[1.55] text-body">
+      <Check className="mt-[3px] h-3.5 w-3.5 shrink-0 text-success" strokeWidth={2.2} />
+      {children}
+    </li>
+  )
+}
+
+/* --------------------------------------------------------------------------
+   Page
+   -------------------------------------------------------------------------- */
+
+export function NcmUnlock() {
+  const { toast } = useApp()
+  const [files, setFiles] = useState<NcmFile[]>([])
+  const [running, setRunning] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const [outDir, setOutDir] = useState('D:\\Music\\Unlocked')
+  const [keepMeta, setKeepMeta] = useState(true)
+  const [recursive, setRecursive] = useState(false)
+  const [conflict, setConflict] = useState('rename')
+
+  const timers = useRef<number[]>([])
+  useEffect(() => {
+    return () => {
+      for (const id of timers.current) window.clearTimeout(id)
+    }
+  }, [])
+
+  const doneCount = files.filter((f) => f.status === 'done').length
+  const waitingCount = files.filter((f) => f.status === 'waiting').length
+  const allDone = files.length > 0 && files.every((f) => f.status === 'done')
+  const overallPct =
+    files.length === 0
+      ? 0
+      : Math.round(files.reduce((sum, f) => sum + (f.status === 'done' ? 100 : f.status === 'decrypting' ? 50 : 0), 0) / SAMPLE_NCM.length)
+  const totalSize = files.reduce((sum, f) => sum + f.sizeMB, 0)
+
+  const addSamples = () => {
+    if (running) {
+      toast('解锁进行中，请稍候…', 'info')
+      return
+    }
+    const existing = new Set(files.map((f) => f.name))
+    const adding = SAMPLE_NCM.filter((f) => !existing.has(f.name)).map((f) => ({ ...f }))
+    if (adding.length === 0) {
+      toast('3 个示例文件已经在队列里了', 'info')
+      return
+    }
+    setFiles((prev) => [...prev, ...adding])
+    toast(`已添加 ${adding.length} 个 .ncm 示例文件 · ${adding.reduce((s, f) => s + f.sizeMB, 0).toFixed(1)} MB`, 'success')
+  }
+
+  const clearFiles = () => {
+    if (running) {
+      toast('解锁进行中，暂时不能清空列表', 'info')
+      return
+    }
+    if (files.length === 0) return
+    setFiles([])
+    toast('已清空文件队列', 'info')
+  }
+
+  const removeFile = (id: string) => {
+    if (running) {
+      toast('解锁进行中，暂时不能移除文件', 'info')
+      return
+    }
+    setFiles((prev) => prev.filter((f) => f.id !== id))
+  }
+
+  const startUnlock = () => {
+    if (running) return
+    if (files.length === 0) {
+      toast('请先拖入 .ncm 文件，或点击拖拽区载入示例文件', 'warning')
+      return
+    }
+    const pendingIds = files.filter((f) => f.status === 'waiting').map((f) => f.id)
+    if (pendingIds.length === 0) {
+      toast(allDone ? '所有文件都已解锁' : '没有等待解锁的文件', 'info')
+      return
+    }
+
+    setRunning(true)
+    let i = 0
+    const step = () => {
+      if (i >= pendingIds.length) {
+        setRunning(false)
+        toast('解锁完成：3 个文件 · 98.4 MB · 4.2 秒', 'success')
+        return
+      }
+      const id = pendingIds[i]
+      setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, status: 'decrypting' } : f)))
+      const t1 = window.setTimeout(() => {
+        setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, status: 'done' } : f)))
+        i += 1
+        const t2 = window.setTimeout(step, 300)
+        timers.current.push(t2)
+      }, 1100)
+      timers.current.push(t1)
+    }
+    step()
+  }
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="传输与媒体 · NCM UNLOCK"
+        title="音乐解锁"
+        description="网易云音乐 .ncm 加密文件一键还原为 FLAC / MP3。ncmdump 在本机离线运行，文件不会离开这台电脑。"
+        actions={
+          <>
+            <span className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted">
+              <ShieldCheck className="h-3.5 w-3.5 text-success" /> ncmdump 1.9.3 · 本地引擎
+            </span>
+            <Button variant="secondary" onClick={() => toast('ncmdump 1.9.3 已是最新版本', 'info')}>
+              <Info className="h-4 w-4" />
+              版本说明
+            </Button>
+          </>
+        }
+      />
+
+      {/* Drop zone + completion stats */}
+      <section className="grid grid-cols-12 gap-4">
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label="选择或拖入 .ncm 文件"
+          onClick={addSamples}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              addSamples()
+            }
+          }}
+          onDragOver={(e) => {
+            e.preventDefault()
+            setDragging(true)
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault()
+            setDragging(false)
+            addSamples()
+          }}
+          className={cn(
+            'ut-dash col-span-8 flex min-h-[248px] cursor-pointer flex-col items-center justify-center rounded-lg border-[1.5px] px-6 py-8 text-center transition-colors',
+            dragging ? 'border-primary' : 'border-hairline bg-canvas hover:bg-surface-soft',
+          )}
+          style={dragging ? { backgroundColor: 'var(--c-glow)' } : undefined}
+        >
+          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-card text-ink">
+            <UploadCloud className="h-6 w-6" strokeWidth={1.6} />
+          </span>
+          <h2 className="mt-3 type-title-md text-ink">
+            {dragging ? '松开鼠标，添加这些 .ncm 文件' : '把 .ncm 文件拖到这里'}
+          </h2>
+          <p className="mt-1 text-[13px] text-muted">或点击此区域选择文件 · 支持批量添加 · 单文件最大 500 MB</p>
+          <div className="mt-3 flex items-center gap-2 text-[12px] text-muted-soft">
+            <FileMusic className="h-3.5 w-3.5" /> 仅支持 .ncm 格式 · 输出 .flac / .mp3
+            <span>·</span>
+            <span>点击载入 3 个示例文件（98.4 MB）</span>
+          </div>
+        </div>
+
+        <div className="col-span-4 flex flex-col rounded-lg bg-surface-dark p-5 text-on-dark">
+          <div className="flex items-center justify-between">
+            <span className="type-caption-upper text-on-dark-soft">完成统计</span>
+            <span className="text-[12px] text-on-dark-soft">
+              {allDone ? '本次完成' : running ? '解锁中…' : '等待开始'}
+            </span>
+          </div>
+          <div className="mt-3 flex items-center gap-5">
+            <RingGauge
+              value={overallPct}
+              size={96}
+              stroke={8}
+              color="var(--c-accent-teal)"
+              trackColor="rgba(250,249,245,0.12)"
+              ariaLabel={`总体进度 ${overallPct}%`}
+            >
+              <span className="ut-tnum type-title-md text-on-dark">{overallPct}%</span>
+            </RingGauge>
+            <div>
+              <div className="ut-tnum type-display-sm text-on-dark">
+                {doneCount}
+                <span className="ml-1 text-[13px] text-on-dark-soft">/ 3 个文件</span>
+              </div>
+              <div className="mt-1 text-[12px] text-on-dark-soft">等待 → 解密中 → 已完成</div>
+            </div>
+          </div>
+          <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/10 pt-3">
+            <div>
+              <div className="type-caption-upper text-on-dark-soft">文件</div>
+              <div className="ut-tnum type-title-sm text-on-dark">3 个</div>
+            </div>
+            <div>
+              <div className="type-caption-upper text-on-dark-soft">总大小</div>
+              <div className="ut-tnum type-title-sm text-on-dark">98.4 MB</div>
+            </div>
+            <div>
+              <div className="type-caption-upper text-on-dark-soft">用时</div>
+              <div className="ut-tnum type-title-sm text-on-dark">4.2 秒</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* File table */}
+      <Card className="mt-4 overflow-hidden">
+        <div className="flex items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <h2 className="type-title-md text-ink">文件队列</h2>
+            <Badge tone="neutral">{files.length} 个文件</Badge>
+            {files.length > 0 && (
+              <span className="ut-tnum text-[12px] text-muted">合计 {totalSize.toFixed(1)} MB</span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={clearFiles}>
+              清空列表
+            </Button>
+            <Button variant="primary" onClick={startUnlock} disabled={running}>
+              {running ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+              {running ? `解锁中… ${doneCount}/${files.length}` : '开始解锁'}
+            </Button>
+          </div>
+        </div>
+
+        {files.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-1.5 px-5 py-12 text-center">
+            <FileMusic className="h-6 w-6 text-muted-soft" />
+            <p className="text-[13px] text-muted">队列是空的</p>
+            <p className="text-[12px] text-muted-soft">点击上方拖拽区，自动添加 3 个 .ncm 示例文件</p>
+          </div>
+        ) : (
+          <table className="w-full table-fixed border-collapse text-left">
+            <thead>
+              <tr className="border-b border-hairline-soft">
+                <th className="py-2.5 pl-5 pr-3 type-caption-upper text-muted">文件名称</th>
+                <th className="w-[88px] py-2.5 pr-3 type-caption-upper text-muted">大小</th>
+                <th className="w-[110px] py-2.5 pr-3 type-caption-upper text-muted">状态</th>
+                <th className="w-[230px] py-2.5 pr-3 type-caption-upper text-muted">输出</th>
+                <th className="w-[56px] py-2.5 pr-3 text-right type-caption-upper text-muted">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {files.map((f) => {
+                const meta = NCM_STATUS[f.status]
+                return (
+                  <tr key={f.id} className="border-b border-hairline-soft last:border-b-0 hover:bg-surface-soft">
+                    <td className="py-3 pl-5 pr-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-surface-card text-muted">
+                          <Music2 className="h-4 w-4" strokeWidth={1.7} />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block truncate text-[13px] font-medium text-ink">{f.name}</span>
+                          <span className="block text-[11.5px] text-muted-soft">网易云音乐加密音频 · ncm</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td className="ut-tnum py-3 pr-3 text-[12.5px] text-body">{f.size}</td>
+                    <td className="py-3 pr-3">
+                      {f.status === 'decrypting' ? (
+                        <span
+                          className="inline-flex items-center gap-1.5 rounded-pill px-3 py-[4px] type-caption text-ink"
+                          style={{ backgroundColor: 'var(--c-teal-soft)' }}
+                        >
+                          <LoaderCircle className="h-3.5 w-3.5 animate-spin text-accent-teal" />
+                          解密中
+                        </span>
+                      ) : (
+                        <Badge tone={meta.tone} dot={f.status === 'done'}>
+                          {meta.label}
+                        </Badge>
+                      )}
+                    </td>
+                    <td className="py-3 pr-3">
+                      {f.status === 'done' ? (
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
+                          <span className="truncate font-mono text-[12px] text-ink">{f.output}</span>
+                        </span>
+                      ) : f.status === 'decrypting' ? (
+                        <span className="text-[12px] text-muted">正在写入 → {f.output}</span>
+                      ) : (
+                        <span className="truncate font-mono text-[12px] text-muted-soft">{f.output}</span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-3">
+                      <div className="flex justify-end">
+                        <IconButton label={`移除 ${f.name}`} onClick={() => removeFile(f.id)} disabled={running}>
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </IconButton>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
+        <div className="flex items-center justify-between border-t border-hairline-soft bg-surface-soft px-5 py-2.5 text-[12px] text-muted">
+          <span>
+            {files.length === 0
+              ? '等待添加文件 · 支持拖放 或 点击选择'
+              : `${doneCount} / ${files.length} 已完成 · ${waitingCount} 个等待中`}
+          </span>
+          <span className="flex items-center gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5 text-success" /> 全程本地处理 · 不上传任何文件
+          </span>
+        </div>
+      </Card>
+
+      {/* Options + legal notice */}
+      <section className="mt-4 grid grid-cols-12 gap-4">
+        <Card className="col-span-7 p-5">
+          <SectionHeading title="解锁选项" description="修改后对下一次解锁生效" />
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="输出目录" htmlFor="ncm-out-dir" hint="解锁后的 FLAC / MP3 保存在这里">
+              <Input
+                id="ncm-out-dir"
+                value={outDir}
+                onChange={(e) => setOutDir(e.target.value)}
+                className="font-mono text-[13px]"
+              />
+            </Field>
+            <Field label="同名文件处理" htmlFor="ncm-conflict" hint="目标目录存在同名文件时">
+              <Select id="ncm-conflict" value={conflict} onChange={(e) => setConflict(e.target.value)}>
+                <option value="rename">自动重命名（追加序号）</option>
+                <option value="overwrite">直接覆盖</option>
+                <option value="skip">跳过</option>
+              </Select>
+            </Field>
+          </div>
+          <div className="mt-4 space-y-3 border-t border-hairline-soft pt-4">
+            <OptionSwitch
+              title="保留元数据"
+              desc="保留歌名、歌手、专辑、年度与内嵌封面（ID3v2 / FLAC Vorbis Comment）"
+              checked={keepMeta}
+              onChange={setKeepMeta}
+            />
+            <OptionSwitch
+              title="递归子文件夹"
+              desc="自动扫描所选目录下的所有子文件夹，批量找出其中的 .ncm 文件"
+              checked={recursive}
+              onChange={setRecursive}
+            />
+          </div>
+          <div className="mt-4 flex items-center gap-2 rounded-md bg-surface-soft px-3 py-2 font-mono text-[11.5px] text-muted">
+            <FolderOutput className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              ncmdump {keepMeta ? '--preserve-meta ' : ''}
+              {recursive ? '--recursive ' : ''}-o &quot;{outDir}&quot;
+            </span>
+            <span className="ml-auto shrink-0 text-muted-soft">{conflict === 'rename' ? '--rename' : conflict === 'overwrite' ? '--force' : '--skip-existing'}</span>
+          </div>
+        </Card>
+
+        <Card className="col-span-5 flex flex-col justify-between bg-surface-cream-strong p-5">
+          <div>
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="h-[18px] w-[18px] text-warning" strokeWidth={1.8} />
+              <h2 className="type-title-md text-ink">合法使用提醒</h2>
+            </div>
+            <p className="mt-2 text-[13px] leading-[1.65] text-body">
+              请只解锁您本人合法拥有，或已获得授权使用的音乐文件。本工具只做本地格式转换，不提供内容下载与传播；请勿将解锁后的文件用于商业分发或侵犯版权。
+            </p>
+            <ul className="mt-3 space-y-1.5">
+              <Bullet>只读取本机选择的 .ncm 文件，不联网、不上传</Bullet>
+              <Bullet>不内置任何音乐资源，不提供搜索或下载</Bullet>
+              <Bullet>解锁结果请仅用于个人学习与备份</Bullet>
+            </ul>
+          </div>
+          <div className="mt-4 flex items-center gap-2 border-t border-hairline pt-3 text-[12px] text-muted">
+            <Info className="h-3.5 w-3.5" />
+            了解 ncmdump 的开源许可与处理流程
+            <ArrowRight className="ml-auto h-3.5 w-3.5" />
+            <ChevronRight className="-ml-2 h-3.5 w-3.5" />
+          </div>
+        </Card>
+      </section>
+    </>
+  )
+}

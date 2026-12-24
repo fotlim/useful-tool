@@ -1,0 +1,329 @@
+@import "tailwindcss";
+@import "./styles/tokens.css";
+
+@theme inline {
+  --color-canvas: var(--c-bg);
+  --color-surface-soft: var(--c-bg-soft);
+  --color-surface-card: var(--c-bg-card);
+  --color-surface-cream-strong: var(--c-bg-strong);
+  --color-ink: var(--c-fg);
+  --color-body: var(--c-fg-body);
+  --color-body-strong: var(--c-fg-strong);
+  --color-muted: var(--c-muted);
+  --color-muted-soft: var(--c-muted-soft);
+  --color-hairline: var(--c-hairline);
+  --color-hairline-soft: var(--c-hairline-soft);
+  --color-primary: var(--c-primary);
+  --color-primary-active: var(--c-primary-active);
+  --color-primary-disabled: var(--c-primary-disabled);
+  --color-on-primary: var(--c-on-primary);
+  --color-accent-teal: var(--c-accent-teal);
+  --color-accent-amber: var(--c-accent-amber);
+  --color-success: var(--c-success);
+  --color-warning: var(--c-warning);
+  --color-error: var(--c-error);
+  --color-surface-dark: var(--c-surface-dark);
+  --color-surface-dark-elevated: var(--ut-surface-dark-elevated);
+  --color-surface-dark-soft: var(--ut-surface-dark-soft);
+  --color-on-dark: var(--ut-on-dark);
+  --color-on-dark-soft: var(--ut-on-dark-soft);
+
+  --font-sans: var(--ut-font-sans);
+  --font-display: var(--ut-font-display);
+  --font-mono: var(--ut-font-mono);
+
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 9999px;
+}
+
+/* --------------------------------------------------------------------------
+   Base
+   -------------------------------------------------------------------------- */
+* {
+  border-color: var(--c-hairline);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--c-bg);
+  color: var(--c-fg);
+  font-family: var(--ut-font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  font-variant-numeric: lining-nums tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+::selection {
+  background: rgba(204, 120, 92, 0.24);
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--ut-ring);
+}
+
+/* Scrollbar — hairline-thin, same tokens */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-hairline) transparent;
+}
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--c-hairline);
+  border-radius: 9999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* --------------------------------------------------------------------------
+   Typography scale — exactly the DESIGN.md hierarchy
+   -------------------------------------------------------------------------- */
+.type-display-xl {
+  font-family: var(--ut-font-display);
+  font-size: 64px;
+  font-weight: 500;
+  line-height: 1.05;
+  letter-spacing: -1.5px;
+}
+.type-display-lg {
+  font-family: var(--ut-font-display);
+  font-size: 48px;
+  font-weight: 500;
+  line-height: 1.1;
+  letter-spacing: -1px;
+}
+.type-display-md {
+  font-family: var(--ut-font-display);
+  font-size: 36px;
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -0.5px;
+}
+.type-display-sm {
+  font-family: var(--ut-font-display);
+  font-size: 28px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.3px;
+}
+.type-title-lg {
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+.type-title-md {
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.type-title-sm {
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.type-body-md {
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.55;
+}
+.type-body-sm {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.55;
+}
+.type-caption {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.type-caption-upper {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+}
+.type-code {
+  font-family: var(--ut-font-mono);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.6;
+}
+.type-button {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+}
+.type-nav {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+/* KPI digits: Cormorant's default old-style figures make 37% / 5 / 7 jump up and down.
+   lining-nums makes every digit sit on the same cap-height; tabular-nums locks the advance width.
+   The feature is present in Cormorant Garamond (verified in browser: 1 switches to full height). */
+.type-display-xl,
+.type-display-lg,
+.type-display-md,
+.type-display-sm {
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+/* Dark surface scope: tokens.css re-binds ink / muted / hairline / soft fills to the dark palette
+   inside .bg-surface-dark and [data-surface="dark"]. The same 1px hairline outline applies in both
+   themes so a local dark card in light mode matches the dark-mode 34 号图. */
+.bg-surface-dark,
+[data-surface="dark"] {
+  outline: 1px solid var(--c-hairline);
+  outline-offset: -1px;
+}
+
+/* --------------------------------------------------------------------------
+   Motion — subtle, never decorative noise
+   -------------------------------------------------------------------------- */
+@keyframes ut-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.ut-fade-up {
+  animation: ut-fade-up 180ms ease-out both;
+}
+
+@keyframes ut-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+.ut-indeterminate {
+  animation: ut-indeterminate 1.1s ease-in-out infinite;
+}
+
+@keyframes ut-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.ut-pulse {
+  animation: ut-pulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ut-fade-up,
+  .ut-indeterminate,
+  .ut-pulse {
+    animation: none;
+  }
+}
+
+/* Slider — token-driven track + thumb (same-origin extension) */
+.ut-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  width: 100%;
+}
+.ut-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--c-primary) 0%,
+    var(--c-primary) var(--ut-range-fill, 0%),
+    var(--c-hairline) var(--ut-range-fill, 0%),
+    var(--c-hairline) 100%
+  );
+}
+.ut-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 9999px;
+  border: 2px solid var(--c-primary);
+  background: var(--c-bg);
+  cursor: pointer;
+}
+.ut-range::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--c-hairline);
+}
+.ut-range::-moz-range-progress {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--c-primary);
+}
+.ut-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  border: 2px solid var(--c-primary);
+  background: var(--c-bg);
+}
+
+/* Number tabular for metrics */
+.ut-tnum {
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+/* dashed drag zone: border stays token-driven */
+.ut-dash {
+  border-style: dashed;
+}
+
+/* Prevent long paths from breaking table layout */
+.ut-codepath {
+  font-family: var(--ut-font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
+}

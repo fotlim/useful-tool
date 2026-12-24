@@ -1,0 +1,387 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronRight,
+  CircleAlert,
+  Info,
+  Minus,
+  Moon,
+  Search,
+  Square,
+  Sun,
+  TriangleAlert,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
+import { useApp } from '../lib/app-context'
+import { bridge, isTauri } from '../lib/bridge'
+import { NAV_GROUPS, ROUTE_META, isRouteId, type RouteId } from '../lib/routes'
+import { Kbd, cn } from './ui'
+
+/* --------------------------------------------------------------------------
+   Brand mark — the radial spike glyph from DESIGN.md (as inline SVG)
+   -------------------------------------------------------------------------- */
+export function SpikeMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden className={className}>
+      <g stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
+        <path d="M12 2.5v19" />
+        <path d="M2.5 12h19" />
+        <path d="M5.3 5.3l13.4 13.4" />
+        <path d="M18.7 5.3L5.3 18.7" />
+      </g>
+    </svg>
+  )
+}
+
+export function BrandWordmark({ compact = false }: { compact?: boolean }) {
+  return (
+    <span className="inline-flex items-center gap-2.5">
+      <SpikeMark className="h-[22px] w-[22px] text-ink" />
+      <span className={cn('type-title-lg whitespace-nowrap text-ink', compact && 'text-[17px]')}>Useful Tool</span>
+    </span>
+  )
+}
+
+/* --------------------------------------------------------------------------
+   Sidebar
+   -------------------------------------------------------------------------- */
+function Sidebar() {
+  const { route, navigate } = useApp()
+  return (
+    <aside className="flex w-[248px] shrink-0 flex-col border-r border-hairline bg-canvas">
+      <div className="flex h-16 shrink-0 items-center justify-between border-b border-hairline px-5">
+        <BrandWordmark />
+        <span className="rounded-pill bg-primary px-2 py-[3px] text-[9px] font-semibold uppercase tracking-[1.2px] text-on-primary">Web</span>
+      </div>
+
+      <nav className="flex-1 overflow-y-auto px-3 py-1" aria-label="主导航">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.id}>
+            <div className="px-3 pb-0.5 pt-1 type-caption-upper leading-[1.2] text-muted-soft">{group.label}</div>
+            <div className="flex flex-col">
+              {group.items.map((item) => {
+                const active = route === item.id
+                const Icon = item.icon
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-nav={item.id}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => navigate(item.id)}
+                    className={cn(
+                      'relative flex h-8 w-full items-center gap-2.5 rounded-md px-3 text-left type-nav transition-colors',
+                      active ? 'bg-surface-card text-ink' : 'text-muted hover:bg-surface-soft hover:text-ink',
+                    )}
+                  >
+                    {active && <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full bg-primary" aria-hidden />}
+                    <Icon className={cn('h-[17px] w-[17px] shrink-0', active ? 'text-ink' : 'text-muted')} strokeWidth={1.8} />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      <div className="shrink-0 border-t border-hairline p-4">
+        <div className="rounded-lg bg-surface-dark p-4 text-on-dark" data-surface="dark">
+          <div className="flex items-center justify-between">
+            <span className="type-caption-upper text-on-dark-soft">核心引擎</span>
+            <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" />
+              3 / 3 运行中
+            </span>
+          </div>
+          <p className="mt-2 font-mono text-[12px] leading-[1.5] text-on-dark-soft">mihomo · aria2 · OpenList</p>
+        </div>
+        <div className="mt-3 flex items-center justify-between px-1">
+          <span className="text-[11px] text-muted-soft">v0.1.0 · Phase 0 原型</span>
+          <button type="button" onClick={() => navigate('design-system')} className="text-[11px] text-muted underline-offset-2 hover:text-ink hover:underline">
+            设计规范
+          </button>
+        </div>
+      </div>
+    </aside>
+  )
+}
+
+/* --------------------------------------------------------------------------
+   Top bar
+   -------------------------------------------------------------------------- */
+function TopBar() {
+  const { route, resolvedTheme, setTheme, setCommandOpen, toast } = useApp()
+  const meta = ROUTE_META[route]
+  const crumbs = meta.breadcrumb ?? (meta.group === meta.label ? [meta.label] : [meta.group, meta.label])
+
+  const fail = (label: string) => toast(`${label}：原型演示，桌面端由 Tauri 窗口接管`, 'info')
+
+  return (
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-canvas px-6">
+      <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+        {crumbs.map((c, i) => (
+          <span key={c} className="flex items-center gap-1.5">
+            {i > 0 && <ChevronRight className="h-3.5 w-3.5 text-muted-soft" />}
+            <span className={i === crumbs.length - 1 ? 'text-ink' : 'text-muted'}>{c}</span>
+          </span>
+        ))}
+      </div>
+
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          data-testid="open-command"
+          onClick={() => setCommandOpen(true)}
+          className="flex h-9 w-[260px] items-center gap-2 rounded-md border border-hairline bg-canvas px-3 text-left text-[13px] text-muted transition-colors hover:bg-surface-soft"
+        >
+          <Search className="h-4 w-4 shrink-0" strokeWidth={1.8} />
+          <span className="flex-1">搜索工具与设置…</span>
+          <Kbd>Ctrl K</Kbd>
+        </button>
+
+        <button
+          type="button"
+          data-testid="quick-theme-toggle"
+          aria-label={resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+          title={resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+          onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
+          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-hairline text-ink transition-colors hover:bg-surface-soft"
+        >
+          {resolvedTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </button>
+
+        <div className="mx-1 h-5 w-px bg-hairline" aria-hidden />
+
+        <div className="flex items-center" aria-label="窗口控制">
+          <button type="button" aria-label="最小化" onClick={() => (isTauri() ? void bridge.window.minimize() : fail('最小化'))} className="flex h-8 w-8 items-center justify-center text-muted hover:text-ink">
+            <Minus className="h-4 w-4" />
+          </button>
+          <button type="button" aria-label="最大化" onClick={() => (isTauri() ? void bridge.window.toggleMaximize() : fail('最大化'))} className="flex h-8 w-8 items-center justify-center text-muted hover:text-ink">
+            <Square className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" aria-label="关闭" onClick={() => (isTauri() ? void bridge.window.close() : fail('关闭窗口'))} className="flex h-8 w-8 items-center justify-center text-muted hover:text-error">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+    </header>
+  )
+}
+
+/* --------------------------------------------------------------------------
+   Command palette — Ctrl K
+   -------------------------------------------------------------------------- */
+interface PaletteItem {
+  id: string
+  label: string
+  hint: string
+  icon: LucideIcon
+  run: () => void
+}
+
+function CommandPalette() {
+  const { commandOpen, setCommandOpen, navigate, setTheme, resolvedTheme } = useApp()
+  const [query, setQuery] = useState('')
+  const [index, setIndex] = useState(0)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCommandOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [setCommandOpen])
+
+  useEffect(() => {
+    if (commandOpen) {
+      setQuery('')
+      setIndex(0)
+      window.setTimeout(() => inputRef.current?.focus(), 20)
+    }
+  }, [commandOpen])
+
+  const items = useMemo<PaletteItem[]>(() => {
+    const list: PaletteItem[] = []
+    for (const g of NAV_GROUPS) {
+      for (const it of g.items) {
+        list.push({ id: it.id, label: it.label, hint: g.label, icon: it.icon, run: () => navigate(it.id) })
+      }
+    }
+    list.push({ id: 'design-system', label: '设计规范', hint: '底座与设置', icon: Search, run: () => navigate('design-system') })
+    list.push({
+      id: 'toggle-theme',
+      label: resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题',
+      hint: '快捷操作',
+      icon: resolvedTheme === 'dark' ? Sun : Moon,
+      run: () => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'),
+    })
+    return list
+  }, [navigate, resolvedTheme, setTheme])
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return items
+    return items.filter((it) => `${it.label} ${it.hint} ${it.id}`.toLowerCase().includes(q))
+  }, [items, query])
+
+  useEffect(() => {
+    setIndex(0)
+  }, [query])
+
+  if (!commandOpen) return null
+
+  const run = (item: PaletteItem | undefined) => {
+    if (!item) return
+    item.run()
+    setCommandOpen(false)
+  }
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex justify-center p-6 pt-[12vh]"
+      style={{ backgroundColor: 'var(--c-overlay)' }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) setCommandOpen(false)
+      }}
+    >
+      <div className="ut-fade-up h-fit w-full max-w-[620px] overflow-hidden rounded-lg border border-hairline bg-canvas shadow-xl">
+        <div className="flex items-center gap-3 border-b border-hairline-soft px-4 py-3">
+          <Search className="h-4 w-4 text-muted" />
+          <input
+            ref={inputRef}
+            data-testid="command-input"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setIndex((i) => Math.min(i + 1, filtered.length - 1))
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setIndex((i) => Math.max(i - 1, 0))
+              } else if (e.key === 'Enter') {
+                e.preventDefault()
+                run(filtered[index])
+              } else if (e.key === 'Escape') {
+                setCommandOpen(false)
+              }
+            }}
+            placeholder="搜索页面、工具或设置…"
+            className="flex-1 bg-transparent text-[15px] text-ink outline-none placeholder:text-muted-soft"
+          />
+          <Kbd>ESC</Kbd>
+        </div>
+        <div className="max-h-[420px] overflow-y-auto p-2">
+          {filtered.length === 0 ? (
+            <div className="px-4 py-10 text-center text-[13px] text-muted">没有找到匹配内容</div>
+          ) : (
+            filtered.map((it, i) => {
+              const Icon = it.icon
+              return (
+                <button
+                  key={it.id}
+                  type="button"
+                  data-palette-item={it.id}
+                  onMouseEnter={() => setIndex(i)}
+                  onClick={() => run(it)}
+                  className={cn(
+                    'flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left',
+                    i === index ? 'bg-surface-card text-ink' : 'text-body',
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
+                  <span className="flex-1 text-[14px]">{it.label}</span>
+                  <span className="text-[12px] text-muted-soft">{it.hint}</span>
+                  {i === index && <ArrowUpRight className="h-3.5 w-3.5 text-muted" />}
+                </button>
+              )
+            })
+          )}
+        </div>
+        <div className="flex items-center gap-4 border-t border-hairline-soft px-4 py-2.5 text-[11px] text-muted-soft">
+          <span className="flex items-center gap-1.5"><Kbd>↑</Kbd><Kbd>↓</Kbd> 选择</span>
+          <span className="flex items-center gap-1.5"><Kbd>↵</Kbd> 打开</span>
+          <span className="ml-auto">{filtered.length} 个结果</span>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
+/* --------------------------------------------------------------------------
+   Toast host
+   -------------------------------------------------------------------------- */
+function ToastHost() {
+  const { toasts, dismissToast } = useApp()
+  return (
+    <div className="pointer-events-none fixed bottom-5 right-5 z-[70] flex flex-col items-end gap-2" aria-live="polite">
+      {toasts.map((t) => {
+        const Icon = t.kind === 'success' ? CheckCircle2 : t.kind === 'warning' ? TriangleAlert : t.kind === 'error' ? CircleAlert : Info
+        const color = t.kind === 'success' ? 'text-accent-teal' : t.kind === 'warning' ? 'text-accent-amber' : t.kind === 'error' ? 'text-error' : 'text-on-dark-soft'
+        return (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => dismissToast(t.id)}
+            className="ut-fade-up pointer-events-auto flex max-w-[420px] items-center gap-2.5 rounded-lg border border-white/10 bg-surface-dark px-4 py-3 text-left text-[13px] text-on-dark shadow-lg"
+          >
+            <Icon className={cn('h-4 w-4 shrink-0', color)} strokeWidth={1.8} />
+            <span>{t.message}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+export function AppShell({ children }: { children: ReactNode }) {
+  const { route, toast } = useApp()
+  useEffect(() => {
+    document.getElementById('ut-main')?.scrollTo({ top: 0 })
+  }, [route])
+
+  // Tauri v2 onDragDropEvent (works only because the main process stays a normal user).
+  useEffect(() => {
+    let dispose: (() => void) | undefined
+    let cancelled = false
+    void bridge.onDragDrop(({ paths }) => {
+      if (!cancelled) toast(`已收到 ${paths.length} 个拖入文件（Tauri onDragDropEvent）`, 'info')
+    }).then((unlisten) => {
+      dispose = unlisten
+    })
+    return () => {
+      cancelled = true
+      dispose?.()
+    }
+  }, [toast])
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-canvas font-sans text-ink antialiased">
+      <Sidebar />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <TopBar />
+        <main id="ut-main" className="min-h-0 flex-1 overflow-y-auto">
+          <div key={route} className="ut-fade-up mx-auto w-full max-w-[1280px] px-8 pb-16 pt-7">
+            {children}
+          </div>
+        </main>
+      </div>
+      <CommandPalette />
+      <ToastHost />
+    </div>
+  )
+}
+
+export function routeFromHash(): RouteId {
+  const raw = window.location.hash.replace(/^#\/?/, '')
+  return isRouteId(raw) ? raw : 'dashboard'
+}
