@@ -26,6 +26,12 @@ async function test(name, fn) {
 const browser = await chromium.launch({ executablePath: EDGE, headless: true })
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
 const page = await context.newPage()
+await page.addInitScript(() => {
+  window.__utWidgetActions = []
+  window.addEventListener('useful-tool://widget-action', (event) => {
+    window.__utWidgetActions.push(event.detail)
+  })
+})
 const consoleErrors = []
 page.on('pageerror', (e) => consoleErrors.push(`pageerror: ${e}`))
 page.on('console', (m) => {
@@ -182,62 +188,58 @@ await test('二维码：输入 → 生成 → 已生成 25×25 矩阵', async ()
 
 console.log('\n[8] Phase 0 定稿微调专项')
 
-await test('暗色态 surface-dark 卡片：surface-dark-soft 底 + 1px hairline outline', async () => {
-  await page.evaluate(() => localStorage.setItem('ut-theme', 'dark'))
+await test('Bento 三语义材质：control 暖米 / telemetry 暖炭（.bg-surface-dark）/ content 细描边，浅深色均成立', async () => {
+  await page.evaluate(() => localStorage.setItem('ut-theme', 'light'))
   await go('dashboard')
   await page.reload({ waitUntil: 'networkidle' })
-  await page.waitForTimeout(250)
-  const cards = await page.evaluate(() =>
-    [...document.querySelectorAll('.bg-surface-dark')].map((el) => {
-      const c = getComputedStyle(el)
-      return { bg: c.backgroundColor, width: c.outlineWidth, style: c.outlineStyle, color: c.outlineColor }
-    }),
-  )
-  assert.ok(cards.length >= 3, 'expected dashboard dark cards to exist')
-  for (const card of cards) {
-    assert.equal(card.bg, 'rgb(31, 30, 27)') // surface-dark-soft #1f1e1b
-    assert.equal(card.width, '1px')
-    assert.equal(card.style, 'solid')
-    assert.ok(card.color.includes('250, 249, 245') && card.color.includes('0.14'))
-  }
+  await page.waitForTimeout(600)
+  const readSurfaces = () =>
+    page.evaluate(() =>
+      ['core.proxy', 'core.memory', 'core.downloads'].map((key) => {
+        const el = document.querySelector(`[data-widget-key="${key}"]`)
+        const c = getComputedStyle(el)
+        return { key, surface: el.getAttribute('data-surface'), bg: c.backgroundColor, color: c.color, border: c.borderTopWidth }
+      }),
+    )
+  let s = await readSurfaces()
+  assert.equal(s[0].surface, 'cream')
+  assert.equal(s[0].bg, 'rgb(239, 233, 222)')
+  assert.equal(s[1].surface, 'dark')
+  assert.equal(s[1].bg, 'rgb(31, 30, 27)')
+  assert.equal(s[1].color, 'rgb(250, 249, 245)')
+  assert.equal(s[2].surface, 'outline')
+  assert.equal(s[2].bg, 'rgb(250, 249, 245)')
+  assert.equal(s[2].border, '1px')
+
+  await page.evaluate(() => localStorage.setItem('ut-theme', 'dark'))
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(800)
+  s = await readSurfaces()
+  assert.equal(s[0].bg, 'rgb(37, 35, 32)')
+  assert.equal(s[0].color, 'rgb(250, 249, 245)')
+  assert.equal(s[1].bg, 'rgb(31, 30, 27)')
+  assert.equal(s[1].color, 'rgb(250, 249, 245)')
+  assert.equal(s[2].bg, 'rgb(24, 23, 21)')
+  assert.equal(s[2].color, 'rgb(250, 249, 245)')
   await page.evaluate(() => localStorage.setItem('ut-theme', 'light'))
   await page.reload({ waitUntil: 'networkidle' })
-  const lightBg = await page.evaluate(() => getComputedStyle(document.querySelector('.bg-surface-dark')).backgroundColor)
-  assert.equal(lightBg, 'rgb(31, 30, 27)') // light 的局部暗卡也走 dark surface scope → surface-dark-soft
+  await page.waitForTimeout(300)
 })
 
-await test('浅色 .bg-surface-dark 内 Badge 与次级文本的计算文字色为浅色', async () => {
-  await page.evaluate(() => localStorage.setItem('ut-theme', 'light'))
+await test('暖炭 .bg-surface-dark 卡片：surface-dark-soft 底 + 1px hairline outline + 白字对比语义', async () => {
   await go('dashboard')
-  await page.reload({ waitUntil: 'networkidle' })
-  await page.waitForTimeout(250)
-  const s = await page.evaluate(() => {
-    const root = [...document.querySelectorAll('.bg-surface-dark')].find((el) => (el.textContent || '').includes('可清理'))
-    const badge = [...root.querySelectorAll('span')].find((el) => (el.textContent || '').trim() === '可清理')
-    const secondary = [...root.querySelectorAll('div, span, p')].find(
-      (el) => el.children.length === 0 && (el.textContent || '').trim() === '已用 · 系统缓存 2.4 GB',
-    )
-    const button = [...root.querySelectorAll('button')].find((el) => (el.textContent || '').includes('释放 2.4 GB'))
-    const bc = getComputedStyle(badge)
-    const sc = getComputedStyle(secondary)
-    const btc = getComputedStyle(button)
-    return {
-      badgeColor: bc.color,
-      badgeBg: bc.backgroundColor,
-      secondaryColor: sc.color,
-      buttonBg: btc.backgroundColor,
-      buttonColor: btc.color,
-      buttonBorder: btc.borderTopColor,
-      buttonBorderWidth: btc.borderTopWidth,
-    }
+  const dark = await page.evaluate(() => {
+    const el = document.querySelector('[data-widget-key="core.memory"]')
+    const c = getComputedStyle(el)
+    const leaf = [...el.querySelectorAll('span,div')].find((x) => (x.textContent || '').includes('37%') && x.children.length <= 1)
+    return { bg: c.backgroundColor, width: c.outlineWidth, style: c.outlineStyle, color: c.outlineColor, text: c.color, leaf: leaf ? getComputedStyle(leaf).color : '' }
   })
-  assert.equal(s.badgeColor, 'rgb(250, 249, 245)')
-  assert.equal(s.badgeBg, 'rgba(93, 184, 166, 0.16)')
-  assert.equal(s.secondaryColor, 'rgb(160, 157, 150)')
-  assert.equal(s.buttonBg, 'rgb(37, 35, 32)')
-  assert.equal(s.buttonColor, 'rgb(250, 249, 245)')
-  assert.ok(s.buttonBorder.includes('250, 249, 245') && s.buttonBorder.includes('0.14'))
-  assert.equal(s.buttonBorderWidth, '1px')
+  assert.equal(dark.bg, 'rgb(31, 30, 27)')
+  assert.equal(dark.width, '1px')
+  assert.equal(dark.style, 'solid')
+  assert.ok(dark.color.includes('250, 249, 245') && dark.color.includes('0.14'))
+  assert.equal(dark.text, 'rgb(250, 249, 245)')
+  assert.equal(dark.leaf, 'rgb(250, 249, 245)')
 })
 
 await test('KPI 数值：全部 display 字号启用 lining-nums tabular-nums', async () => {
@@ -287,7 +289,7 @@ await test('1440×900 侧边栏：暖灰细滚动导航可达 + 核心引擎卡�
   }
 })
 
-await test('工作台去重与数据自洽：1 个释放入口；37% 对应 11.8·31.9；默认通用问候语', async () => {
+await test('Bento 默认数据自洽：8 张卡上墙、1 个释放入口；37% ↔ 11.8 / 31.9；默认通用问候语', async () => {
   await go('dashboard')
   const state = await page.evaluate(() => {
     const text = document.body.innerText
@@ -296,8 +298,9 @@ await test('工作台去重与数据自洽：1 个释放入口；37% 对应 11.8
       releaseButtons: [...document.querySelectorAll('main button')].filter((b) => (b.textContent || '').includes('释放')).length,
       n37: (text.match(/37%/g) || []).length,
       nmem: (text.match(/11\.8 \/ 31\.9/g) || []).length,
-      nspeed: (text.match(/12\.4 MB\/s/g) || []).length,
+      nspeed: (text.match(/12\.7 MB\/s/g) || []).length,
       ndl: (text.match(/活跃下载/g) || []).length,
+      cards: document.querySelectorAll('[data-widget-key]').length,
     }
   })
   assert.equal(state.h1, '你好，欢迎回来。')
@@ -306,6 +309,7 @@ await test('工作台去重与数据自洽：1 个释放入口；37% 对应 11.8
   assert.equal(state.nmem, 1)
   assert.equal(state.nspeed, 1)
   assert.equal(state.ndl, 1)
+  assert.equal(state.cards, 8)
 })
 
 await test('工作台问候语可在设置里配置并持久化', async () => {
@@ -389,7 +393,14 @@ await test('字体舒适度：正文 15px、caption 13.5px，最小文字字号 
       .filter((el) => el.children.length === 0 && (el.textContent || '').trim())
       .map((el) => parseFloat(getComputedStyle(el).fontSize))
       .filter((n) => !Number.isNaN(n))
-    return { body: getComputedStyle(document.body).fontSize, caption: getComputedStyle(document.querySelector('.type-caption')).fontSize, min: Math.min(...sizes) }
+    const probe = document.createElement('div')
+    probe.className = 'type-caption'
+    probe.style.position = 'absolute'
+    probe.style.visibility = 'hidden'
+    document.body.appendChild(probe)
+    const caption = getComputedStyle(probe).fontSize
+    probe.remove()
+    return { body: getComputedStyle(document.body).fontSize, caption, min: Math.min(...sizes) }
   })
   assert.equal(fonts.body, '15px')
   assert.equal(fonts.caption, '13.5px')
@@ -773,7 +784,7 @@ await test('严格隔离拦截外部 native 插件并显示原因；切回宽松
   assert.equal(await page.locator('[data-testid="plugin-row-local-evil-native"]').count(), 0)
 })
 
-await test('跨页联动：禁用校园网/书签插件 → 侧栏+工作台状态卡/书签卡隐藏、组件归属降权、托盘预览隐藏', async () => {
+await test('跨页联动：禁用校园网/书签插件 → 侧栏+Bento 校园/书签卡隐藏自动紧凑、托盘预览隐藏', async () => {
   await go('plugins')
   await page.locator('[data-testid="plugin-toggle-campus-auth"]').click()
   await page.locator('[data-testid="plugin-toggle-bookmarks"]').click()
@@ -781,12 +792,10 @@ await test('跨页联动：禁用校园网/书签插件 → 侧栏+工作台状�
   await go('dashboard')
   assert.equal(await page.locator('[data-plugin-nav="campus-auth"]').count(), 0)
   assert.equal(await page.locator('[data-plugin-nav="bookmarks"]').count(), 0)
-  assert.equal(await page.locator('[data-testid="dashboard-status-campus-auth"]').count(), 0)
-  assert.equal(await page.locator('[data-testid="dashboard-bookmark-card"]').count(), 0)
-  assert.ok((await page.locator('[data-testid="dashboard-status-plugins"]').innerText()).includes('9 / 11'))
-  const cols = await page.evaluate(() => getComputedStyle(document.querySelector('[aria-label="全局状态"]')).gridTemplateColumns.split(' ').length)
-  assert.equal(cols, 3)
-  assert.ok((await page.locator('[data-testid="dashboard-clipboard-card"]').getAttribute('class')).includes('col-span-12'))
+  assert.equal(await page.locator('[data-widget-key="useful.campus-auth:campus-auth"]').count(), 0)
+  assert.equal(await page.locator('[data-widget-key="useful.bookmarks:bookmarks"]').count(), 0)
+  assert.ok((await page.locator('[data-testid="bento-summary"]').innerText()).includes('6 张卡片上墙'))
+  assert.ok((await page.locator('[data-testid="bento-summary"]').innerText()).includes('已启用 9 / 11 个插件'))
   await go('settings')
   assert.equal(await page.locator('[data-testid="tray-preview-campus"]').count(), 0)
   await go('plugins')
@@ -794,8 +803,8 @@ await test('跨页联动：禁用校园网/书签插件 → 侧栏+工作台状�
   await page.locator('[data-testid="plugin-toggle-bookmarks"]').click()
   await page.waitForTimeout(150)
   await go('dashboard')
-  assert.equal(await page.locator('[data-testid="dashboard-status-campus-auth"]').count(), 1)
-  assert.equal(await page.locator('[data-testid="dashboard-bookmark-card"]').count(), 1)
+  assert.equal(await page.locator('[data-widget-key="useful.campus-auth:campus-auth"]').count(), 1)
+  assert.equal(await page.locator('[data-widget-key="useful.bookmarks:bookmarks"]').count(), 1)
   await go('settings')
   assert.equal(await page.locator('[data-testid="tray-preview-campus"]').count(), 1)
 })
@@ -828,7 +837,374 @@ await test('组件归属标注：mihomo/aria2c 核心自带，其余 5 个归属
   await page.waitForTimeout(150)
 })
 
-console.log('\n[11] 控制台错误汇总')
+console.log('\n[11] Phase 1.7 Bento 工作台与卡片 Co-Design 专项')
+
+const readBentoLayout = () =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('[data-widget-key]')].map((el) => ({
+      key: el.getAttribute('data-widget-key'),
+      x: Number(el.getAttribute('data-x')),
+      y: Number(el.getAttribute('data-y')),
+      w: Number(el.getAttribute('data-w')),
+      h: Number(el.getAttribute('data-h')),
+    })),
+  )
+const assertBentoNoOverlap = (cards) => {
+  for (let i = 0; i < cards.length; i++) {
+    for (let j = i + 1; j < cards.length; j++) {
+      const a = cards[i]
+      const b = cards[j]
+      const hit = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+      assert.equal(hit, false, `bento overlap: ${a.key} / ${b.key}`)
+    }
+  }
+  for (const c of cards) assert.ok(c.x >= 0 && c.x + c.w <= 4 && c.y >= 0, `bento out of range: ${c.key}`)
+}
+const resetDashboardLayout = async () => {
+  await go('dashboard')
+  if ((await page.locator('[data-testid="bento-edit-toggle"]').innerText()).includes('编辑工作台')) {
+    await page.locator('[data-testid="bento-edit-toggle"]').click()
+    await page.waitForTimeout(120)
+  }
+  await page.locator('[data-testid="bento-reset-layout"]').click()
+  await page.waitForTimeout(150)
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.waitForTimeout(120)
+}
+
+await test('WidgetContract 基础：18 张卡（7 核心 + 11 插件）、window.usefulTool.widget 五方法、默认 8 张上墙', async () => {
+  await go('dashboard')
+  const info = await page.evaluate(() => ({
+    cards: document.querySelectorAll('[data-widget-key]').length,
+    sdk: Object.keys(window.usefulTool?.widget ?? {}).sort(),
+    cols: document.querySelector('[data-testid="bento-canvas"]').getAttribute('data-cols'),
+    editing: document.querySelector('[data-testid="bento-canvas"]').getAttribute('data-editing'),
+  }))
+  assert.equal(info.cards, 8)
+  assert.equal(info.cols, '4')
+  assert.equal(info.editing, 'false')
+  assert.deepEqual(info.sdk, ['emitState', 'getSize', 'invokeAction', 'navigateToPlugin', 'onSizeChange'])
+  const grid = await page.evaluate(() => {
+    const e = document.querySelector('[data-testid="bento-canvas"]')
+    const s = getComputedStyle(e)
+    return { cols: s.gridTemplateColumns.split(' ').length, row: s.gridAutoRows }
+  })
+  assert.equal(grid.cols, 4)
+  assert.equal(grid.row, '168px')
+})
+
+await test('卡片内微交互走 WidgetContract.onAction：代理快切 / 内存释放 / 剪贴板回贴 / 校园网重连', async () => {
+  await go('dashboard')
+  assert.equal(await page.locator('[data-testid="proxy-mode-rule"]').getAttribute('aria-pressed'), 'true')
+  await page.locator('[data-testid="proxy-mode-global"]').click()
+  await page.waitForTimeout(120)
+  assert.equal(await page.locator('[data-testid="proxy-mode-global"]').getAttribute('aria-pressed'), 'true')
+  assert.equal(await page.locator('[data-testid="proxy-mode-rule"]').getAttribute('aria-pressed'), 'false')
+
+  await page.locator('[data-testid="core-memory-release"]').click()
+  await page.waitForTimeout(200)
+  assert.ok((await page.locator('[data-widget-key="core.memory"]').innerText()).includes('29.5%'))
+  assert.ok((await bodyText()).includes('已释放 2.4 GB'))
+
+  await page.locator('[data-testid="clipboard-item-0"]').click()
+  await page.waitForTimeout(120)
+  assert.ok((await bodyText()).includes('已回贴'))
+
+  await page.locator('[data-testid="campus-reconnect"]').click()
+  await page.waitForTimeout(150)
+  assert.ok((await page.locator('[data-testid="campus-status"]').innerText()).includes('重连中'))
+  await page.waitForTimeout(900)
+  assert.equal((await page.locator('[data-testid="campus-status"]').innerText()).trim(), '已认证')
+
+  const actions = await page.evaluate(() => window.__utWidgetActions.map((entry) => entry.actionId))
+  for (const actionId of ['set-mode', 'release-memory', 'paste-item', 'reconnect']) {
+    assert.ok(actions.includes(actionId), `missing widget action ${actionId}: ${actions}`)
+  }
+})
+
+await test('真实 Pointer 拖拽：暖珊瑚虚线 Ghost → 松手落位 → 被挤占卡自动下推不重叠 → 方向键/整理紧凑', async () => {
+  await resetDashboardLayout()
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.waitForTimeout(200)
+  const before = await readBentoLayout()
+  assert.deepEqual(before.find((c) => c.key === 'core.proxy'), { key: 'core.proxy', x: 0, y: 0, w: 1, h: 1 })
+  const handle = await page.locator('[data-testid="drag-handle-core-proxy"]').boundingBox()
+  await page.mouse.move(handle.x + 12, handle.y + 12)
+  await page.mouse.down()
+  await page.waitForTimeout(200)
+  await page.mouse.move(handle.x + 292, handle.y + 12, { steps: 8 })
+  await page.waitForTimeout(200)
+  const ghost = await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="bento-ghost"]')
+    if (!el) return null
+    const c = getComputedStyle(el)
+    return { cls: el.className, border: c.borderTopStyle }
+  })
+  assert.ok(ghost, 'drag ghost missing')
+  assert.ok(ghost.cls.includes('border-dashed') && ghost.cls.includes('border-primary'))
+  assert.equal(ghost.border, 'dashed')
+  assert.ok(Number(await page.locator('[data-widget-key="core.memory"]').getAttribute('data-y')) >= 1, 'preview must push memory live')
+  await page.mouse.up()
+  await page.waitForTimeout(350)
+  let after = await readBentoLayout()
+  assert.deepEqual(after.find((c) => c.key === 'core.proxy'), { key: 'core.proxy', x: 1, y: 0, w: 1, h: 1 })
+  assert.ok(after.find((c) => c.key === 'core.memory').y >= 1, 'memory should be pushed downward')
+  assertBentoNoOverlap(after)
+
+  await page.locator('[data-testid="bento-nudge-left-core-proxy"]').click()
+  await page.waitForTimeout(200)
+  assert.equal(Number(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-x')), 0)
+  const beforeCompact = await readBentoLayout()
+  const beforeBottom = Math.max(...beforeCompact.map((c) => c.y + c.h))
+  await page.locator('[data-testid="bento-compact-button"]').click()
+  await page.waitForTimeout(350)
+  after = await readBentoLayout()
+  assertBentoNoOverlap(after)
+  const afterBottom = Math.max(...after.map((c) => c.y + c.h))
+  assert.ok(afterBottom < beforeBottom, `compact should reduce bottom ${beforeBottom} → ${afterBottom}`)
+  await page.locator('[data-testid="bento-reset-layout"]').click()
+  await page.waitForTimeout(200)
+  assert.deepEqual((await readBentoLayout()).find((c) => c.key === 'core.proxy'), { key: 'core.proxy', x: 0, y: 0, w: 1, h: 1 })
+})
+
+await test('右下角拖拽缩放：2 × 1 徽标 → 磁吸到 supportedSizes；尺寸胶囊快切 bookmarks 2×2→4×1', async () => {
+  await resetDashboardLayout()
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.waitForTimeout(200)
+  const handle = await page.locator('[data-testid="resize-handle-core-proxy"]').boundingBox()
+  const cx = handle.x + handle.width - 4
+  const cy = handle.y + handle.height - 4
+  await page.mouse.move(cx, cy)
+  await page.mouse.down()
+  await page.waitForTimeout(220)
+  await page.mouse.move(cx + 280, cy, { steps: 10 })
+  await page.waitForTimeout(180)
+  assert.equal((await page.locator('[data-testid="bento-resize-badge"]').innerText()).trim(), '2 × 1')
+  await page.mouse.up()
+  await page.waitForTimeout(300)
+  let after = await readBentoLayout()
+  assert.deepEqual(after.find((c) => c.key === 'core.proxy'), { key: 'core.proxy', x: 0, y: 0, w: 2, h: 1 })
+  assert.ok(after.find((c) => c.key === 'core.memory').y >= 1 || after.find((c) => c.key === 'core.memory').x >= 2)
+  assertBentoNoOverlap(after)
+  assert.equal(await page.locator('[data-testid="size-pill-core-proxy-4x1"]').count(), 0)
+
+  await page.locator('[data-testid="size-pill-useful-bookmarks-bookmarks-4x1"]').click()
+  await page.waitForTimeout(250)
+  after = await readBentoLayout()
+  const bm = after.find((c) => c.key === 'useful.bookmarks:bookmarks')
+  assert.equal(bm.w, 4)
+  assert.equal(bm.h, 1)
+  assertBentoNoOverlap(after)
+  await page.locator('[data-testid="bento-reset-layout"]').click()
+  await page.waitForTimeout(180)
+})
+
+await test('画布美化：backdrop / gap / radius 可切换且刷新持久化；三套 Presets 一键应用并恢复默认', async () => {
+  await resetDashboardLayout()
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.waitForTimeout(150)
+  await page.locator('[data-testid="bento-beauty-button"]').click()
+  await page.waitForTimeout(200)
+  assert.equal(await page.locator('[data-testid="bento-beauty-drawer"]').count(), 1)
+  await page.locator('[data-testid="bento-backdrop-dot-grid"]').click()
+  await page.locator('[data-testid="bento-gap-compact"]').click()
+  await page.locator('[data-testid="bento-radius-xl"]').click()
+  await page.waitForTimeout(200)
+  let c = await page.evaluate(() => {
+    const e = document.querySelector('[data-testid="bento-canvas"]')
+    const s = getComputedStyle(e)
+    return { attrs: [e.dataset.backdrop, e.dataset.gap, e.dataset.radius], gap: s.gap, bg: s.backgroundImage, cfg: JSON.parse(localStorage.getItem('ut-config-v1')).dashboardLayout }
+  })
+  assert.deepEqual(c.attrs, ['dot-grid', 'compact', 'xl'])
+  assert.equal(c.gap, '12px')
+  assert.ok(c.bg.includes('radial-gradient'))
+  assert.equal(c.cfg.gap, 'compact')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(120)
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(300)
+  assert.deepEqual(await page.evaluate(() => { const e = document.querySelector('[data-testid="bento-canvas"]'); return [e.dataset.backdrop, e.dataset.gap, e.dataset.radius] }), ['dot-grid', 'compact', 'xl'])
+
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.waitForTimeout(120)
+  await page.locator('[data-testid="bento-beauty-button"]').click()
+  await page.waitForTimeout(150)
+  await page.locator('[data-testid="bento-preset-focus"]').click()
+  await page.waitForTimeout(200)
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-surface'), 'outline')
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-compact-header'), 'true')
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-hide-subtitle'), 'true')
+  await page.locator('[data-testid="bento-preset-telemetry"]').click()
+  await page.waitForTimeout(200)
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-surface'), 'dark')
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-accent'), 'teal')
+  await page.locator('[data-testid="bento-preset-reset"]').click()
+  await page.waitForTimeout(200)
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-surface'), 'cream')
+  assert.equal(await page.locator('[data-testid="bento-canvas"]').getAttribute('data-backdrop'), 'plain')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(100)
+})
+
+await test('单卡美化：dark / outline / coral 材质 + accent + compactHeader/hideSubtitle 持久化；coral #cc785c/#fff 对比达设计 token', async () => {
+  await resetDashboardLayout()
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.waitForTimeout(150)
+  await page.locator('[data-testid="card-style-button-core-proxy"]').click()
+  await page.waitForTimeout(200)
+  assert.equal(await page.locator('[data-testid="card-style-overlay"]').count(), 1)
+  await page.locator('[data-testid="card-surface-dark"]').click()
+  await page.waitForTimeout(160)
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-surface'), 'dark')
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').evaluate((e) => getComputedStyle(e).backgroundColor), 'rgb(31, 30, 27)')
+  await page.locator('[data-testid="card-accent-teal"]').click()
+  await page.locator('[data-testid="card-style-compact-header"] [role="switch"]').click()
+  await page.locator('[data-testid="card-style-hide-subtitle"] [role="switch"]').click()
+  await page.waitForTimeout(150)
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-accent'), 'teal')
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-compact-header'), 'true')
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-hide-subtitle'), 'true')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(100)
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(300)
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-surface'), 'dark')
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-accent'), 'teal')
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.waitForTimeout(150)
+  await page.locator('[data-testid="card-style-button-core-proxy"]').click()
+  await page.waitForTimeout(150)
+  await page.locator('[data-testid="card-surface-coral"]').click()
+  await page.waitForTimeout(160)
+  const coral = await page.locator('[data-widget-key="core.proxy"]').evaluate((e) => {
+    const s = getComputedStyle(e)
+    const t = getComputedStyle(e.querySelector('button'))
+    return { bg: s.backgroundColor, fg: s.color, title: t.color }
+  })
+  assert.equal(coral.bg, 'rgb(204, 120, 92)')
+  assert.equal(coral.fg, 'rgb(255, 255, 255)')
+  assert.equal(coral.title, 'rgb(255, 255, 255)')
+  const ratio = await page.evaluate(() => {
+    const rgb = (v) => v.map((x) => { const c = x / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4) })
+    const l = (a) => { const c = rgb(a); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
+    const source = getComputedStyle(document.querySelector('[data-widget-key="core.proxy"]')).backgroundColor.match(/\d+/g).slice(0,3).map(Number)
+    return (1.05) / (l(source) + 0.05)
+  })
+  assert.ok(ratio >= 3, `coral contrast ${ratio}`)
+  await page.locator('[data-testid="card-style-reset"]').click()
+  await page.waitForTimeout(150)
+  assert.equal(await page.locator('[data-widget-key="core.proxy"]').getAttribute('data-surface'), 'cream')
+  await page.keyboard.press('Escape')
+})
+
+await test('卡片库：18 张全量、核心/已启用插件分组，一键添加 QR/LAN 到空位并移出；禁用插件自动从库隐藏', async () => {
+  await resetDashboardLayout()
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.waitForTimeout(150)
+  await page.locator('[data-testid="bento-add-button"]').click()
+  await page.waitForTimeout(200)
+  assert.equal(await page.locator('[data-testid="bento-library-drawer"]').count(), 1)
+  assert.equal(await page.locator('[data-testid^="widget-library-item-"]').count(), 18)
+  assert.equal(await page.locator('[data-testid="widget-library-group-core"]').count(), 1)
+  assert.equal(await page.locator('[data-testid="widget-library-group-plugin"]').count(), 1)
+  assert.ok((await page.locator('[data-testid="widget-library-item-useful-qr-kit-qr-kit"]').innerText()).includes('快捷二维码'))
+  assert.ok((await page.locator('[data-testid="widget-library-item-useful-lan-share-lan-share"]').innerText()).includes('局域网快传'))
+
+  await page.locator('[data-testid="widget-library-toggle-useful-qr-kit-qr-kit"]').click()
+  await page.waitForTimeout(200)
+  assert.equal(await page.locator('[data-widget-key="useful.qr-kit:qr-kit"]').count(), 1)
+  let after = await readBentoLayout()
+  assertBentoNoOverlap(after)
+  await page.locator('[data-testid="widget-library-toggle-useful-lan-share-lan-share"]').click()
+  await page.waitForTimeout(200)
+  assert.equal(await page.locator('[data-widget-key="useful.lan-share:lan-share"]').count(), 1)
+  after = await readBentoLayout()
+  assertBentoNoOverlap(after)
+  await page.locator('[data-testid="widget-library-toggle-useful-qr-kit-qr-kit"]').click()
+  await page.waitForTimeout(180)
+  assert.equal(await page.locator('[data-widget-key="useful.qr-kit:qr-kit"]').count(), 0)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(100)
+
+  await go('plugins')
+  await page.locator('[data-testid="plugin-toggle-qr"]').click()
+  await page.waitForTimeout(150)
+  await go('dashboard')
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.waitForTimeout(120)
+  await page.locator('[data-testid="bento-add-button"]').click()
+  await page.waitForTimeout(180)
+  assert.equal(await page.locator('[data-testid="widget-library-item-useful-qr-kit-qr-kit"]').count(), 0)
+  await page.keyboard.press('Escape')
+  await go('plugins')
+  await page.locator('[data-testid="plugin-toggle-qr"]').click()
+  await page.waitForTimeout(150)
+  await resetDashboardLayout()
+})
+
+await test('0 插件极简模式：关闭全部 11 插件 → 仅 6 核心卡紧凑自愈（无重叠/无残缺/零报错），115%/125% 2 列无溢出', async () => {
+  await go('plugins')
+  const toggles = await page.locator('[data-testid^="plugin-toggle-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))
+  assert.equal(toggles.length, 11)
+  for (const id of toggles) {
+    await page.locator(`[data-testid="${id}"]`).click()
+    await page.waitForTimeout(25)
+  }
+  await page.waitForTimeout(200)
+  await go('dashboard')
+  const zero = await readBentoLayout()
+  assert.equal(zero.length, 6)
+  assert.deepEqual(new Set(zero.map((c) => c.key)), new Set(['core.proxy', 'core.memory', 'core.downloads', 'core.clipboard', 'platform.components', 'platform.plugins']))
+  assertBentoNoOverlap(zero)
+  assert.ok(Math.max(...zero.map((c) => c.y + c.h)) <= 3, 'zero-plugin core should compact up')
+  assert.equal(await page.locator('[data-testid="bento-zero-plugin-note"]').count(), 1)
+  assert.ok((await page.locator('[data-testid="bento-summary"]').innerText()).includes('已启用 0 / 11 个插件'))
+  assert.equal(await page.locator('[data-widget-key^="useful."]').count(), 0)
+
+  await go('settings')
+  await page.locator('[data-testid="zoom-125"]').click()
+  await page.waitForTimeout(200)
+  await go('dashboard')
+  const responsive = await page.evaluate(() => {
+    const e = document.querySelector('[data-testid="bento-canvas"]')
+    return { cols: e.dataset.cols, gridCols: getComputedStyle(e).gridTemplateColumns.split(' ').length, scrollW: document.documentElement.scrollWidth, innerW: innerWidth }
+  })
+  assert.equal(responsive.cols, '2')
+  assert.equal(responsive.gridCols, 2)
+  assert.ok(responsive.scrollW <= responsive.innerW + 1)
+  await go('settings')
+  await page.locator('[data-testid="zoom-100"]').click()
+  await page.waitForTimeout(150)
+  // restore all 11 plugins enabled for subsequent checks
+  await go('plugins')
+  for (const id of toggles) {
+    await page.locator(`[data-testid="${id}"]`).click()
+    await page.waitForTimeout(25)
+  }
+  await page.waitForTimeout(150)
+})
+
+await test('插件中心 v1.3 联动：11 行卡片数与支持尺寸徽章；Manifest 抽屉完整 dashboardWidgets；dev Tab v1.3 术语', async () => {
+  await go('plugins')
+  assert.equal((await page.locator('[data-testid="plugin-widget-count-campus-auth"]').innerText()).trim(), '卡片 1')
+  assert.equal((await page.locator('[data-testid="plugin-widget-sizes-campus-auth"]').innerText()).trim(), '1×1 / 2×1')
+  assert.equal((await page.locator('[data-testid="plugin-widget-sizes-bookmarks"]').innerText()).trim(), '2×1 / 2×2 / 4×1')
+  assert.equal((await page.locator('[data-testid="plugin-widget-sizes-video"]').innerText()).trim(), '2×1 / 4×1')
+  assert.equal(await page.locator('[data-testid^="plugin-widget-count-"]').count(), 11)
+  await page.locator('[data-testid="plugin-manifest-campus-auth"]').click()
+  await page.waitForTimeout(200)
+  const detail = await page.locator('[data-testid="plugin-widgets-detail"]').innerText()
+  for (const term of ['dashboardWidgets', 'useful.campus-auth:campus-auth', '1×1', '2×1', 'reconnect', 'disconnect', 'control']) assert.ok(detail.includes(term), `drawer widget detail missing ${term}`)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(120)
+  await page.getByRole('tab', { name: '开发与规范' }).click()
+  await page.waitForTimeout(200)
+  const dev = await bodyText()
+  for (const term of ['v1.3', 'Co-Design Mandate', 'dashboardWidgets', 'PluginWidgetContract', 'getSnapshot', 'onAction', 'onResize', 'onVisibilityChange', 'emitState', 'invokeAction', 'navigateToPlugin', 'getSize', 'onSizeChange', 'refreshIntervalMs', 'supportedSizes', 'defaultVisible']) assert.ok(dev.includes(term), `dev tab missing ${term}`)
+  await page.getByRole('tab', { name: '已安装' }).click()
+})
+
+console.log('\n[12] 控制台错误汇总')
 await test('无 pageerror / console.error（全程）', async () => {
   assert.deepEqual(consoleErrors, [])
 })

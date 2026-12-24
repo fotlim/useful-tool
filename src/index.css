@@ -364,3 +364,38 @@ button:disabled {
 .ut-sidebar-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--c-muted);
 }
+
+/* --------------------------------------------------------------------------
+   Phase 1.7 · Bento canvas — only DESIGN.md tokens, no new hue
+   -------------------------------------------------------------------------- */
+.bento-backdrop-dot {
+  background-image: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--c-muted-soft) 18%, transparent) 1px,
+    transparent 1.2px
+  );
+  background-size: 16px 16px;
+}
+
+.bento-backdrop-grid {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--c-muted-soft) 12%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--c-muted-soft) 12%, transparent) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* callout-card-coral scope: same coral / on-primary pair as DESIGN.md; semantic text
+   variables become white so nested text-ink / text-muted stay contrast-safe. */
+.bento-surface-coral {
+  --c-fg: var(--ut-on-primary);
+  --c-fg-strong: var(--ut-on-primary);
+  --c-fg-body: var(--ut-on-primary);
+  --c-muted: color-mix(in srgb, var(--ut-on-primary) 84%, transparent);
+  --c-muted-soft: color-mix(in srgb, var(--ut-on-primary) 72%, transparent);
+  --c-hairline: color-mix(in srgb, var(--ut-on-primary) 34%, transparent);
+  --c-hairline-soft: color-mix(in srgb, var(--ut-on-primary) 20%, transparent);
+  --c-bg: var(--ut-primary);
+  --c-bg-soft: color-mix(in srgb, var(--ut-primary) 82%, var(--ut-on-primary));
+  --c-bg-card: color-mix(in srgb, var(--ut-primary) 86%, var(--ut-on-primary));
+  color: var(--ut-on-primary);
+}

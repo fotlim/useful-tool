@@ -11,5 +11,21 @@
   "nativeBindings": ["dpapi:campus-auth", "helper:network"],
   "permissions": ["network.local", "storage.kv"],
   "hostApi": ["theme.tokens", "tray.notify"],
-  "keywords": ["drcom", "校园网", "自动登录", "心跳", "认证", "campus"]
+  "keywords": ["drcom", "校园网", "自动登录", "心跳", "认证", "campus"],
+  "dashboardWidgets": [
+    {
+      "id": "campus-auth",
+      "title": "校园网认证",
+      "description": "当前认证状态与心跳，一键重连或断开。",
+      "entry": "widgets/campus-auth.html",
+      "surface": "control",
+      "supportedSizes": ["1x1", "2x1"],
+      "defaultSize": "1x1",
+      "defaultVisible": true,
+      "order": 10,
+      "refreshMode": "poll",
+      "refreshIntervalMs": 5000,
+      "actions": ["reconnect", "disconnect"]
+    }
+  ]
 }

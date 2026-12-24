@@ -10,5 +10,20 @@
   "capabilityScope": "sandbox",
   "permissions": ["clipboard.read", "fs.write"],
   "hostApi": ["theme.tokens"],
-  "keywords": ["二维码", "qrcode", "qr", "扫码", "生成"]
+  "keywords": ["二维码", "qrcode", "qr", "扫码", "生成"],
+  "dashboardWidgets": [
+    {
+      "id": "qr-kit",
+      "title": "快捷二维码",
+      "description": "从剪贴板生成二维码，或快速识别图片二维码。",
+      "entry": "widgets/qr-kit.html",
+      "surface": "content",
+      "supportedSizes": ["1x1", "2x1"],
+      "defaultSize": "1x1",
+      "defaultVisible": false,
+      "order": 110,
+      "refreshMode": "manual",
+      "actions": ["from-clipboard"]
+    }
+  ]
 }

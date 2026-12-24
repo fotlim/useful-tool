@@ -11,5 +11,20 @@
   "nativeBindings": ["helper:network", "helper:hosts"],
   "permissions": ["network.local", "storage.kv"],
   "hostApi": ["theme.tokens"],
-  "keywords": ["端口", "hosts", "dns", "winsock", "网络修复", "网络工具", "network"]
+  "keywords": ["端口", "hosts", "dns", "winsock", "网络修复", "网络工具", "network"],
+  "dashboardWidgets": [
+    {
+      "id": "network-tools",
+      "title": "网络快修与端口",
+      "description": "一键刷新 DNS、切换 Hosts 与端口占用概览。",
+      "entry": "widgets/network-tools.html",
+      "surface": "control",
+      "supportedSizes": ["1x1", "2x1"],
+      "defaultSize": "1x1",
+      "defaultVisible": false,
+      "order": 30,
+      "refreshMode": "manual",
+      "actions": ["flush-dns", "switch-hosts"]
+    }
+  ]
 }

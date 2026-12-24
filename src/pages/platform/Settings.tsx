@@ -691,9 +691,9 @@ export function Settings() {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <span className="type-title-md text-ink">Useful Tool</span>
-                <Badge tone="coral">Phase 1.6</Badge>
+                <Badge tone="coral">Phase 1.7</Badge>
               </div>
-              <p className="mt-0.5 text-[12px] text-muted">v0.1.0 · Phase 1.6</p>
+              <p className="mt-0.5 text-[12px] text-muted">v0.1.0 · Phase 1.7</p>
             </div>
           </div>
           <p className="mt-3 text-[13px] text-body">把复杂留给底层，把简单留给桌面。</p>
@@ -713,7 +713,7 @@ export function Settings() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => toast('当前已是最新版本 v0.1.0（Phase 1.6）', 'success')}
+              onClick={() => toast('当前已是最新版本 v0.1.0（Phase 1.7）', 'success')}
             >
               <RefreshCw className="h-3.5 w-3.5" />
               检查更新

@@ -48,6 +48,125 @@ export interface PluginState {
 /** Phase 1.6：插件信任策略（AppConfig 持久化，默认个人宽松）。 */
 export type PluginTrustMode = 'permissive' | 'strict'
 
+/* --------------------------------------------------------------------------
+   Phase 1.7：Bento 工作台布局 / 卡片样式 / dashboardWidgets 契约类型
+   -------------------------------------------------------------------------- */
+
+export const DASHBOARD_WIDGET_SIZES = ['1x1', '2x1', '1x2', '2x2', '4x1'] as const
+export type DashboardWidgetSize = (typeof DASHBOARD_WIDGET_SIZES)[number]
+
+export const DASHBOARD_WIDGET_SURFACES = ['control', 'telemetry', 'content'] as const
+export type DashboardWidgetSurface = (typeof DASHBOARD_WIDGET_SURFACES)[number]
+
+export const DASHBOARD_WIDGET_REFRESH_MODES = ['push', 'poll', 'manual'] as const
+export type DashboardWidgetRefreshMode = (typeof DASHBOARD_WIDGET_REFRESH_MODES)[number]
+
+/** manifest.json `dashboardWidgets[]` v1.3 schema. */
+export interface DashboardWidgetSpec {
+  id: string
+  title: string
+  description: string
+  entry: string
+  surface: DashboardWidgetSurface
+  supportedSizes: DashboardWidgetSize[]
+  defaultSize: DashboardWidgetSize
+  defaultVisible: boolean
+  order?: number
+  refreshMode: DashboardWidgetRefreshMode
+  refreshIntervalMs?: number
+  actions: string[]
+}
+
+export const DASHBOARD_BACKDROPS = ['plain', 'dot-grid', 'fine-grid'] as const
+export type DashboardBackdrop = (typeof DASHBOARD_BACKDROPS)[number]
+export const DASHBOARD_GAPS = ['compact', 'normal', 'relaxed'] as const
+export type DashboardGap = (typeof DASHBOARD_GAPS)[number]
+export const DASHBOARD_RADII = ['md', 'lg', 'xl'] as const
+export type DashboardRadius = (typeof DASHBOARD_RADII)[number]
+export type DashboardPreset = 'classic' | 'focus' | 'telemetry' | 'custom'
+
+export const DASHBOARD_GAP_PX: Record<DashboardGap, number> = { compact: 12, normal: 16, relaxed: 20 }
+export const DASHBOARD_RADIUS_PX: Record<DashboardRadius, number> = { md: 8, lg: 12, xl: 16 }
+export const DASHBOARD_ROW_HEIGHT = 168
+export const DASHBOARD_COLS = 4
+
+export const WIDGET_SURFACE_OVERRIDES = ['auto', 'cream', 'dark', 'outline', 'coral'] as const
+export type WidgetSurfaceOverride = (typeof WIDGET_SURFACE_OVERRIDES)[number]
+export const WIDGET_ACCENTS = ['primary', 'teal', 'amber', 'ink'] as const
+export type WidgetAccent = (typeof WIDGET_ACCENTS)[number]
+
+export interface DashboardCardStyle {
+  surfaceOverride: WidgetSurfaceOverride
+  accent: WidgetAccent
+  compactHeader: boolean
+  hideSubtitle: boolean
+}
+
+export interface DashboardCardLayout {
+  key: string
+  x: number
+  y: number
+  w: number
+  h: number
+  visible: boolean
+  style: DashboardCardStyle
+}
+
+export interface DashboardLayoutConfig {
+  backdrop: DashboardBackdrop
+  gap: DashboardGap
+  radius: DashboardRadius
+  preset: DashboardPreset
+  cards: DashboardCardLayout[]
+}
+
+const defaultCardStyle = (): DashboardCardStyle => ({
+  surfaceOverride: 'auto',
+  accent: 'primary',
+  compactHeader: false,
+  hideSubtitle: false,
+})
+
+const defaultCard = (
+  key: string,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  visible: boolean,
+): DashboardCardLayout => ({ key, x, y, w, h, visible, style: defaultCardStyle() })
+
+/**
+ * 经典平衡（默认）布局：4 列 x 4 行的核心/预装可见卡刚好铺满、无空洞。
+ * 隐藏卡保留默认尺寸；从卡片库添加时由引擎寻找空位。
+ */
+export const DEFAULT_DASHBOARD_LAYOUT: DashboardLayoutConfig = {
+  backdrop: 'plain',
+  gap: 'normal',
+  radius: 'lg',
+  preset: 'classic',
+  cards: [
+    defaultCard('core.proxy', 0, 0, 1, 1, true),
+    defaultCard('core.memory', 1, 0, 2, 1, true),
+    defaultCard('platform.components', 3, 0, 1, 1, true),
+    defaultCard('core.downloads', 0, 1, 2, 1, true),
+    defaultCard('useful.campus-auth:campus-auth', 2, 1, 1, 1, true),
+    defaultCard('platform.plugins', 3, 1, 1, 1, true),
+    defaultCard('core.clipboard', 0, 2, 2, 2, true),
+    defaultCard('useful.bookmarks:bookmarks', 2, 2, 2, 2, true),
+    defaultCard('platform.logs', 0, 4, 2, 1, false),
+    defaultCard('useful.network-tools:network-tools', 0, 5, 1, 1, false),
+    defaultCard('useful.video-downloader:video-downloader', 1, 5, 2, 1, false),
+    defaultCard('useful.ncm-unlock:ncm-unlock', 3, 5, 1, 1, false),
+    defaultCard('useful.cloud-drive:cloud-drive', 0, 6, 1, 1, false),
+    defaultCard('useful.file-converter:file-converter', 1, 6, 1, 1, false),
+    defaultCard('useful.startup-manager:startup-manager', 2, 6, 1, 1, false),
+    defaultCard('useful.hash-check:hash-check', 3, 6, 1, 1, false),
+    defaultCard('useful.lan-share:lan-share', 0, 7, 1, 1, false),
+    defaultCard('useful.qr-kit:qr-kit', 1, 7, 1, 1, false),
+  ],
+}
+
 /** sidebar.group 五槽位；workspace / platform 为受保护分组，不允许插件声明。 */
 export const PLUGIN_SIDEBAR_GROUPS = ['network', 'media', 'files', 'system', 'extra'] as const
 export type PluginSidebarGroup = (typeof PLUGIN_SIDEBAR_GROUPS)[number]
@@ -178,6 +297,8 @@ export interface AppConfig {
   pluginTrustMode: PluginTrustMode
   /** 侧栏五个业务分组折叠状态（network / media / files / system / extra）。 */
   sidebarCollapsed: SidebarCollapsed
+  /** Phase 1.7：Bento 工作台坐标、显隐与同源美化。 */
+  dashboardLayout: DashboardLayoutConfig
   /** 七个引擎的常用图形化设置。 */
   engineSettings: EngineSettings
   /** 七个引擎的高级原生配置片段与 Extra CLI Args。 */
@@ -226,6 +347,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   pluginStates: DEFAULT_PLUGIN_STATES,
   pluginTrustMode: 'permissive',
   sidebarCollapsed: { network: false, media: false, files: false, system: false, extra: false },
+  dashboardLayout: DEFAULT_DASHBOARD_LAYOUT,
   engineSettings: {
     mihomo: {
       mixedPort: 7890,
@@ -400,6 +522,29 @@ export function normalizeAppConfig(raw: unknown): AppConfig {
     delete collapsed.extensions
   }
   for (const group of PLUGIN_SIDEBAR_GROUPS) collapsed[group] = Boolean(collapsed[group])
+  if (
+    !merged.dashboardLayout ||
+    typeof merged.dashboardLayout !== 'object' ||
+    !Array.isArray(merged.dashboardLayout.cards) ||
+    merged.dashboardLayout.cards.length === 0
+  ) {
+    merged.dashboardLayout = structuredClone(DEFAULT_DASHBOARD_LAYOUT)
+  } else {
+    if (!(DASHBOARD_BACKDROPS as readonly string[]).includes(merged.dashboardLayout.backdrop)) merged.dashboardLayout.backdrop = 'plain'
+    if (!(DASHBOARD_GAPS as readonly string[]).includes(merged.dashboardLayout.gap)) merged.dashboardLayout.gap = 'normal'
+    if (!(DASHBOARD_RADII as readonly string[]).includes(merged.dashboardLayout.radius)) merged.dashboardLayout.radius = 'lg'
+    if (!['classic', 'focus', 'telemetry', 'custom'].includes(merged.dashboardLayout.preset)) merged.dashboardLayout.preset = 'custom'
+    const byKey = new Map(merged.dashboardLayout.cards.filter((c) => c && typeof c.key === 'string').map((c) => [c.key, c]))
+    merged.dashboardLayout.cards = DEFAULT_DASHBOARD_LAYOUT.cards.map((fallback) => {
+      const incoming = byKey.get(fallback.key)
+      if (!incoming) return structuredClone(fallback)
+      return {
+        ...fallback,
+        ...incoming,
+        style: { ...fallback.style, ...(incoming.style ?? {}) },
+      }
+    })
+  }
   for (const id of ENGINE_IDS) {
     const settings = merged.engineSettings as unknown as Record<string, unknown>
     const advanced = merged.engineAdvanced as Record<string, unknown>

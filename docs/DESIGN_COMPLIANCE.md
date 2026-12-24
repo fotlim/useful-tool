@@ -1,4 +1,4 @@
-# Useful Tool · 设计合规与信息架构（Phase 0 → Phase 1.6）
+# Useful Tool · 设计合规与信息架构（Phase 0 → Phase 1.7）
 
 > 唯一设计依据：`docs/DESIGN.md`（`C:\Users\LinOcean\Downloads\DESIGN.md` 的逐字归档副本，v: alpha，589 行；SHA-256 一致）。
 > 本文只记录「从规范到桌面原型」的映射规则，不新增品牌色，不引入第二套视觉语言。
@@ -154,3 +154,11 @@
 - **插件中心**：保留 Phase1.5 管理台风格和唯一珊瑚橙「安装本地插件」主按钮；增加目标分组（全部分组/网络中心/传输与媒体/文件与效率/系统维护/拓展工具）、状态组合筛选、keywords 搜索、`→ 挂载位置`徽章、`原生绑定` 能力层标签、strict 来源 `预装/外部` 与拦截原因。开发与规范 Tab 更新 v1.2。
 - **跨页联动**：禁用 `useful.campus-auth` → 工作台校园网状态卡隐藏且 4→3 列自洽、设置托盘预览与 Rust 托盘菜单同步隐藏；禁用 `useful.bookmarks` → 工作台「常用书签·快捷启动」卡隐藏且最近剪贴板扩为 12 列；组件管理 7 行标归属：mihomo/aria2c 核心自带，openlist→useful.cloud-drive、ytdlp→useful.video-downloader、ncmdump→useful.ncm-unlock、ffmpeg/pandoc→useful.file-converter，所属插件关闭时行降权并显示「对应插件未启用」。
 - **兼容**：先版 `sidebarCollapsed.extensions` 自动迁到 `extra`，其余 AppConfig 字段/插件状态向后兼容；既有 21 条路由开箱即用，115%/125% 缩放无横向溢出。
+
+## 7. Phase 1.7 · Bento 工作台与插件卡片 Co-Design
+
+- **规范层**：`PLUGIN_SPEC.md` v1.3 增设「工作台卡片与接口同步设计规范（Co-Design Mandate）」：任何具备 `entry` 的插件必须同步交付 `dashboardWidgets`（1–2 项，不想占首页则 `defaultVisible:false`）、覆盖全部 `supportedSizes` 的响应式视图，以及 `PluginWidgetContract<TState>` 数据/动作接口。字段 fail-closed：id `a-z0-9-` 且同插件唯一（全局 key `pluginId:widgetId`）、`surface∈control|telemetry|content`、`supportedSizes` 非空去重枚举、`defaultSize∈supportedSizes`、`refreshMode∈push|poll|manual` 且 poll 的 `refreshIntervalMs≥2000`、`actions` 白名单 `a-z0-9-`。卡片离画布 / 插件禁用 / 窗口最小化到托盘 → 宿主 suspend，插件必须停止轮询或高频动画（`onVisibilityChange(false)`）。
+- **Bento 网格**：`Dashboard.tsx` 重生于 `src/pages/workspace/Dashboard.tsx`；`BentoCanvas` 桌面 4 列、单格基准高 168px（gap `compact 12 / normal 16 / relaxed 20`），每卡保存 `{ key,x,y,w,h,visible,style }` 至 `AppConfig.dashboardLayout`（`config.json` + `localStorage`）。Pointer Events 拖拽：暖珊瑚虚线 Ghost + 自动磁吸，`moveCard` 将被挤占卡逐行下推、绝不重叠；`resize-handle` 右下角拖拽吸附 `supportedSizes` 并实时显示 `W × H` 徽标；`size-pill` 一键变形；每卡「← ↑ ↓ →」无障碍微调与「一键整理紧凑」；125%/窄视口用 `responsiveDisplayCards` 派生 2 列渲染但绝不改写底层 4 列持久坐标。
+- **三语义材质（同源 Token）**：`control → cream`（light `surface-card #efe9de` / dark `#252320`）；`telemetry → dark`（`.bg-surface-dark` 暖炭 `#1f1e1b` + `rgba(250,249,245,.14)` 1px outline + `#faf9f5` 字）；`content → outline`（canvas 底 + 1px hairline）。`surfaceOverride` 可覆盖为 `auto|cream|dark|outline|coral`；`coral` 固定 `callout-card-coral #cc785c` + `#ffffff` 字（仅此焦点卡高饱和，建议全页最多一张）；`accent` 仅 `primary #cc785c / teal #5db8a6 / amber #e8a55a / ink`。新增 CSS `.bento-backdrop-dot` 6% 暖灰点阵 / `.bento-backdrop-grid` 淡细网格 / `.bento-surface-coral` 语义变量作用域，全部来自 tokens，无新色相、无随机壁纸、无廉价渐变。
+- **美化系统**：单卡画笔浮层（材质/点缀/compactHeader/hideSubtitle/恢复）、画布美化抽屉（backdrop `plain|dot-grid|fine-grid` / gap / radius `md 8 | lg 12 | xl 16`）、三套版面预设「经典平衡（默认）」「极简专注（全细描边+精简核心卡）」「暗色遥测风（高对比暗卡重心）」+ 恢复默认布局，全部写 `AppConfig.dashboardLayout` 并刷新持久化。
+- **卡片库与 0 插件自愈**：`+ 添加卡片` 抽屉按「核心自带」7 / 「已启用插件」11 分组，显示 defaultSize 与默认材质，添加找空位/移出回库；被禁用或严格策略拦截的插件卡自动隐藏。禁用全部 11 插件后仅 6 张默认核心卡，`compactLayout` 自动紧凑、无重叠无残缺、零 pageerror；`platform.logs` 等默认入库核心卡仍可添加。插件中心行新增「卡片 1」+ 支持尺寸徽章，Manifest 抽屉展示完整 `dashboardWidgets` 声明与 `PluginWidgetContract` v1.3 开发规范。

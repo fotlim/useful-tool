@@ -293,6 +293,112 @@ impl Default for MemoryCleanConfig {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WidgetStyleConfig {
+    pub surface_override: String,
+    pub accent: String,
+    pub compact_header: bool,
+    pub hide_subtitle: bool,
+}
+
+impl Default for WidgetStyleConfig {
+    fn default() -> Self {
+        Self {
+            surface_override: "auto".into(),
+            accent: "primary".into(),
+            compact_header: false,
+            hide_subtitle: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DashboardCardLayout {
+    pub key: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub visible: bool,
+    pub style: WidgetStyleConfig,
+}
+
+impl Default for DashboardCardLayout {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            visible: false,
+            style: WidgetStyleConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DashboardLayoutConfig {
+    pub backdrop: String,
+    pub gap: String,
+    pub radius: String,
+    pub preset: String,
+    pub cards: Vec<DashboardCardLayout>,
+}
+
+impl Default for DashboardLayoutConfig {
+    fn default() -> Self {
+        let specs: [(&str, i32, i32, u32, u32, bool); 18] = [
+            ("core.proxy", 0, 0, 1, 1, true),
+            ("core.memory", 1, 0, 2, 1, true),
+            ("platform.components", 3, 0, 1, 1, true),
+            ("core.downloads", 0, 1, 2, 1, true),
+            ("useful.campus-auth:campus-auth", 2, 1, 1, 1, true),
+            ("platform.plugins", 3, 1, 1, 1, true),
+            ("core.clipboard", 0, 2, 2, 2, true),
+            ("useful.bookmarks:bookmarks", 2, 2, 2, 2, true),
+            ("platform.logs", 0, 4, 2, 1, false),
+            ("useful.network-tools:network-tools", 0, 5, 1, 1, false),
+            (
+                "useful.video-downloader:video-downloader",
+                1,
+                5,
+                2,
+                1,
+                false,
+            ),
+            ("useful.ncm-unlock:ncm-unlock", 3, 5, 1, 1, false),
+            ("useful.cloud-drive:cloud-drive", 0, 6, 1, 1, false),
+            ("useful.file-converter:file-converter", 1, 6, 1, 1, false),
+            ("useful.startup-manager:startup-manager", 2, 6, 1, 1, false),
+            ("useful.hash-check:hash-check", 3, 6, 1, 1, false),
+            ("useful.lan-share:lan-share", 0, 7, 1, 1, false),
+            ("useful.qr-kit:qr-kit", 1, 7, 1, 1, false),
+        ];
+        Self {
+            backdrop: "plain".into(),
+            gap: "normal".into(),
+            radius: "lg".into(),
+            preset: "classic".into(),
+            cards: specs
+                .into_iter()
+                .map(|(key, x, y, w, h, visible)| DashboardCardLayout {
+                    key: key.into(),
+                    x,
+                    y,
+                    w,
+                    h,
+                    visible,
+                    style: WidgetStyleConfig::default(),
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
@@ -312,6 +418,7 @@ pub struct AppConfig {
     pub plugin_states: HashMap<String, PluginState>,
     pub plugin_trust_mode: String,
     pub sidebar_collapsed: HashMap<String, bool>,
+    pub dashboard_layout: DashboardLayoutConfig,
     pub engine_settings: EngineSettings,
     pub engine_advanced: HashMap<String, EngineAdvanced>,
     pub memory_clean: MemoryCleanConfig,
@@ -415,6 +522,7 @@ impl Default for AppConfig {
             plugin_states: default_plugin_states(),
             plugin_trust_mode: "permissive".into(),
             sidebar_collapsed: default_sidebar_collapsed(),
+            dashboard_layout: DashboardLayoutConfig::default(),
             engine_settings: EngineSettings::default(),
             engine_advanced: default_engine_advanced(),
             memory_clean: MemoryCleanConfig::default(),
@@ -444,6 +552,51 @@ impl AppConfig {
         }
         for group in ["network", "media", "files", "system", "extra"] {
             self.sidebar_collapsed.entry(group.into()).or_insert(false);
+        }
+        let layout_defaults = DashboardLayoutConfig::default();
+        if !["plain", "dot-grid", "fine-grid"].contains(&self.dashboard_layout.backdrop.as_str()) {
+            self.dashboard_layout.backdrop = layout_defaults.backdrop.clone();
+        }
+        if !["compact", "normal", "relaxed"].contains(&self.dashboard_layout.gap.as_str()) {
+            self.dashboard_layout.gap = layout_defaults.gap.clone();
+        }
+        if !["md", "lg", "xl"].contains(&self.dashboard_layout.radius.as_str()) {
+            self.dashboard_layout.radius = layout_defaults.radius.clone();
+        }
+        if !["classic", "focus", "telemetry", "custom"]
+            .contains(&self.dashboard_layout.preset.as_str())
+        {
+            self.dashboard_layout.preset = "custom".into();
+        }
+        if self.dashboard_layout.cards.is_empty() {
+            self.dashboard_layout = layout_defaults;
+        } else {
+            for fallback in &layout_defaults.cards {
+                if !self
+                    .dashboard_layout
+                    .cards
+                    .iter()
+                    .any(|c| c.key == fallback.key)
+                {
+                    self.dashboard_layout.cards.push(fallback.clone());
+                }
+            }
+            for card in &mut self.dashboard_layout.cards {
+                if card.w == 0 {
+                    card.w = 1;
+                }
+                if card.h == 0 {
+                    card.h = 1;
+                }
+                if !["auto", "cream", "dark", "outline", "coral"]
+                    .contains(&card.style.surface_override.as_str())
+                {
+                    card.style.surface_override = "auto".into();
+                }
+                if !["primary", "teal", "amber", "ink"].contains(&card.style.accent.as_str()) {
+                    card.style.accent = "primary".into();
+                }
+            }
         }
         let allowed = MEMORY_AREA_IDS;
         let mut seen = Vec::new();
@@ -701,6 +854,8 @@ mod tests {
         assert_eq!(cfg.component_root, "bin");
         assert_eq!(cfg.plugin_states.len(), 11);
         assert_eq!(cfg.plugin_trust_mode, "permissive");
+        assert_eq!(cfg.dashboard_layout.cards.len(), 18);
+        assert_eq!(cfg.dashboard_layout.backdrop, "plain");
         assert_eq!(cfg.sidebar_collapsed.get("extensions"), Some(&true));
         assert_eq!(cfg.engine_settings.mihomo.dns_mode, "fake-ip");
         assert_eq!(cfg.memory_clean.areas.len(), 5);
@@ -757,5 +912,81 @@ mod tests {
         let normalized = cfg.normalize();
         assert_eq!(normalized.sidebar_collapsed.get("extra"), Some(&true));
         assert!(!normalized.sidebar_collapsed.contains_key("extensions"));
+    }
+
+    #[test]
+    fn phase17_dashboard_layout_defaults_have_coords_and_styles() {
+        let layout = AppConfig::default().dashboard_layout;
+        assert_eq!(layout.backdrop, "plain");
+        assert_eq!(layout.gap, "normal");
+        assert_eq!(layout.radius, "lg");
+        assert_eq!(layout.cards.len(), 18);
+        assert_eq!(layout.cards.iter().filter(|c| c.visible).count(), 8);
+        let memory = layout
+            .cards
+            .iter()
+            .find(|c| c.key == "core.memory")
+            .unwrap();
+        assert_eq!((memory.x, memory.y, memory.w, memory.h), (1, 0, 2, 1));
+        assert_eq!(memory.style.surface_override, "auto");
+        assert_eq!(memory.style.accent, "primary");
+        assert!(!memory.style.compact_header);
+        assert!(!memory.style.hide_subtitle);
+        let bookmarks = layout
+            .cards
+            .iter()
+            .find(|c| c.key == "useful.bookmarks:bookmarks")
+            .unwrap();
+        assert_eq!((bookmarks.w, bookmarks.h, bookmarks.visible), (2, 2, true));
+        let qr = layout
+            .cards
+            .iter()
+            .find(|c| c.key == "useful.qr-kit:qr-kit")
+            .unwrap();
+        assert!(!qr.visible);
+    }
+
+    #[test]
+    fn phase17_dashboard_layout_roundtrip_and_backward_compatible() {
+        let dir = std::env::temp_dir().join(format!(
+            "useful-tool-appstate-layout-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = AppState::from_data_dir(dir.clone(), true);
+        let mut cfg = AppConfig::default();
+        cfg.dashboard_layout.backdrop = "dot-grid".into();
+        cfg.dashboard_layout.gap = "compact".into();
+        cfg.dashboard_layout.radius = "xl".into();
+        cfg.dashboard_layout.preset = "custom".into();
+        let proxy = cfg
+            .dashboard_layout
+            .cards
+            .iter_mut()
+            .find(|c| c.key == "core.proxy")
+            .unwrap();
+        proxy.x = 2;
+        proxy.y = 3;
+        proxy.w = 2;
+        proxy.style.surface_override = "dark".into();
+        proxy.style.accent = "teal".into();
+        proxy.style.compact_header = true;
+        proxy.style.hide_subtitle = true;
+        state.save(&cfg).unwrap();
+        let loaded = AppState::from_data_dir(dir.clone(), true)
+            .snapshot()
+            .config
+            .dashboard_layout;
+        assert_eq!(loaded.backdrop, "dot-grid");
+        assert_eq!(loaded.gap, "compact");
+        assert_eq!(loaded.radius, "xl");
+        let p = loaded.cards.iter().find(|c| c.key == "core.proxy").unwrap();
+        assert_eq!((p.x, p.y, p.w), (2, 3, 2));
+        assert_eq!(p.style.surface_override, "dark");
+        assert_eq!(p.style.accent, "teal");
+        assert!(p.style.compact_header && p.style.hide_subtitle);
+        let _ = std::fs::remove_dir_all(dir);
+        let old: AppConfig = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(old.dashboard_layout.cards.len(), 18);
+        assert_eq!(old.dashboard_layout.gap, "normal");
     }
 }

@@ -1,10 +1,11 @@
-# Useful Tool 插件规范 v1.2（Phase 1.6）
+# Useful Tool 插件规范 v1.3（Phase 1.7）
 
-> 状态：Phase 1.6 已实现 `plugins::scan_plugins` / `scan_plugins_with_origin` / `scan_plugins_with_policy` / `plugin_validate_json`（`src-tauri/src/plugins.rs`）。
+> 状态：Phase 1.7 已实现 `dashboardWidgets` 校验（`src-tauri/src/plugins.rs::validate_dashboard_widgets`）与工作台卡片接口契约（`src/lib/widget-sdk.ts`）。
 > 适用：`plugins-builtin/` 十一个官方内置插件 + 用户本地插件。
 > 核心原则：**扩展不割裂** —— 插件不是另一个应用，必须继承宿主同一套 DESIGN.md Token、组件与交互。
-> v1.2 变更：新增 `sidebar.group` 分组（§2.1）、`capabilityScope` / `nativeBindings` 能力范围（§2.2）、`keywords`（§2.3）、`PluginOrigin` 与 `PluginPolicy` 信任策略（§5.2）；内置插件由 3 个扩为 11 个（§6）。
-> v1.1 变更：新增六项权限（§3）、`sidebar.defaultPinned` 与 `allowedHosts` 字段（§2）、六项新权限的 Host IPC SDK 契约与安全红线（§4）。
+> v1.3 变更：新增 `dashboardWidgets[]`（§2.6）与「工作台卡片与接口同步设计规范（Co-Design Mandate）」（§3）：`DashboardWidgetSpec` / `widget_global_key` / `DASHBOARD_WIDGET_SURFACES` / `DASHBOARD_WIDGET_SIZES` / `DASHBOARD_REFRESH_MODES`；11 个内置插件各配 1 张工作台卡片（§3.6）。
+> v1.2 变更：新增 `sidebar.group` 分组（§2.1）、`capabilityScope` / `nativeBindings` 能力范围（§2.2）、`keywords`（§2.3）、`PluginOrigin` 与 `PluginPolicy` 信任策略（§6.2）；内置插件由 3 个扩为 11 个（§7）。
+> v1.1 变更：新增六项权限（§4）、`sidebar.defaultPinned` 与 `allowedHosts` 字段（§2）、六项新权限的 Host IPC SDK 契约与安全红线（§5）。
 
 ## 1. 目录约定
 
@@ -12,6 +13,7 @@
 plugins-builtin/<目录名>/
 ├─ manifest.json     # 必需；本文件定义的插件清单
 ├─ ui/index.html      # manifest.entry 指向的入口视图
+├─ widgets/<widgetId>.html  # v1.3 工作台卡片视图（dashboardWidgets[].entry 指向）
 └─ icon.svg           # manifest.icon 可选
 ```
 
@@ -19,7 +21,7 @@ plugins-builtin/<目录名>/
 - 用户本地插件安装到 `<dataDir>/plugins/<id>/`，`origin = local`（`dataDir` 见 `app_state::AppSnapshot.data_dir`）。`plugins::local_plugins_root()` 返回 `USEFUL_TOOL_PLUGINS_LOCAL_DIR`（若设置）或 `app_state::default_data_dir().join("plugins")`。
 - 一个插件一个独立目录，目录名建议用 `id` 的最后一段（`campus-auth`、`hash-check` 等，非强制）。
 - `entry` 只能是插件目录内的相对路径，禁止 `..`、盘符和绝对路径。
-- `origin` 是扫描器按物理来源根目录（`plugins-builtin/` vs `<dataDir>/plugins`）赋的硬元数据，**绝不从 manifest 读取**（§5.2）。
+- `origin` 是扫描器按物理来源根目录（`plugins-builtin/` vs `<dataDir>/plugins`）赋的硬元数据，**绝不从 manifest 读取**（§6.2）。
 
 ## 2. manifest.json 字段
 
@@ -36,14 +38,16 @@ plugins-builtin/<目录名>/
 | `capabilityScope` | string | 否 | 能力范围：`sandbox`（缺省）或 `native`（§2.2） |
 | `nativeBindings` | string[] | 否 | 原生能力绑定声明；仅 `capabilityScope: "native"` 时允许且必须非空；`sandbox` 时禁止声明（§2.2） |
 | `keywords` | string[] | 否 | 搜索关键词（Ctrl K / 命令面板）；选择提供时必须 1–24 条、每条去空白非空、≤32 字符、无控制符、忽略大小写不重复（§2.3） |
-| `permissions` | string[] | 是 | 最小权限声明（见 §3 白名单） |
-| `hostApi` | string[] | 否 | 用到的宿主 IPC 能力（见 §4 白名单） |
+| `permissions` | string[] | 是 | 最小权限声明（见 §4 白名单） |
+| `hostApi` | string[] | 否 | 用到的宿主 IPC 能力（见 §5 白名单） |
 | `allowedHosts` | string[] | 否 | `http.proxy` 的域名 / 本地主机:端口白名单；只能与 `http.proxy` 一同声明（校验规则见 §2.5） |
 | `executable` | string | 否 | 可选本地可执行入口：插件目录内相对路径；只允许通过 Host SDK 受控调用 |
+| `dashboardWidgets` | DashboardWidgetSpec[] | 是（v1.3） | 工作台卡片声明：任何 `entry` 非空的 manifest 必须 1–2 项（0 项或 >2 项 → `dashboardWidgets must contain 1..=2 item(s)`）；每项字段约束见 §3.2 |
 
 > Rust 侧结构见 `src-tauri/src/plugins.rs::PluginManifest`（`serde(rename_all = "camelCase")`）。
 > 校验失败时 `PluginView.valid=false`，`errors` 列出全部原因；未知权限 / hostApi 一律拒绝。
 > 所有 v1.2 新字段都 `#[serde(default)]`：旧 manifest 不写也合法（`group` 缺省 `extra`、`capabilityScope` 缺省 `sandbox`、`nativeBindings` 缺省空、`keywords` 缺省空）。
+> v1.3 的 `dashboardWidgets` 同样 `#[serde(default)]`（缺省 `[]`），但 `entry` 非空的 manifest 必须声明 1–2 项，否则校验失败（§3）。
 
 ### 2.1 `sidebar.group`（v1.2）
 
@@ -107,7 +111,7 @@ plugins-builtin/<目录名>/
 | 其他任意字符串 | — | 错误 `invalid capabilityScope: <value>` |
 
 - 有效 scope = `capability_scope.as_deref().unwrap_or("sandbox")`；`PluginView.capability_scope` 始终是有效值字符串（省略时为 `"sandbox"`，不写 null）。
-- `nativeBindings` 只是**声明**；是否放行由 `PluginPolicy` 再判（§5.2）。
+- `nativeBindings` 只是**声明**；是否放行由 `PluginPolicy` 再判（§6.2）。
 
 ### 2.3 `keywords`（v1.2）
 
@@ -136,7 +140,107 @@ plugins-builtin/<目录名>/
 - 主机名标签只允许 ASCII 字母数字与 `-`，1–63 字符，首尾不得为 `-`，不得出现 `..`；非 `localhost` 至少含一个 `.`。
 - 匹配：URL 的 host + port 与白名单条目精确匹配（域名大小写不敏感；`*.open-meteo.com` 只匹配其子域，不匹配 apex `open-meteo.com`；未写端口的条目只匹配协议默认端口）；重定向逐跳重新校验。
 
-## 3. 权限白名单（`permissions`）
+### 2.6 `dashboardWidgets`（v1.3）
+
+`dashboardWidgets` 是 v1.3 新增的 manifest 顶层字段，类型 `DashboardWidgetSpec[]`（serde `camelCase`，`#[serde(default)]`）。任何 `entry` 非空的 manifest 必须声明 **1–2 项**；0 项或 >2 项 → `dashboardWidgets must contain 1..=2 item(s)`。字段约束、运行时 `PluginWidgetContract<TState>`、`window.usefulTool.widget` SDK、低占用 suspend 契约与 11 个内置插件卡片表见 §3。Rust 侧对应 `DashboardWidgetSpec` 与 `PluginView.dashboard_widgets`（`#[serde(default)]`）。
+
+## 3. 工作台卡片与接口同步设计规范（Co-Design Mandate）
+
+> Phase 1.7 起，工作台（Bento Dashboard）是插件的第一展示面。**插件与宿主是同一份设计的两个面：有前端入口的插件，必须在同一次交付里把工作台卡片一起设计好**，不能只做 `ui/index.html` 主页面。
+
+### 3.1 强制交付（Co-Design Mandate）
+
+**任何带有前端 `entry` 的插件必须同时交付以下三项，缺一即视为不完整插件（manifest 校验 fail-closed）：**
+
+1. **`dashboardWidgets` 1–2 项**：在 `manifest.json` 顶层声明 1–2 个 `DashboardWidgetSpec`。如果不是“默认就要占工作台”的卡片，`defaultVisible` 必须为 `false`（不默认占用工作台）；`defaultVisible: true` 只留给核心入口（内置插件只有校园网认证、书签管理为 `true`）。
+2. **覆盖 `supportedSizes` 全部尺寸的响应式视图**：`entry` 指向的卡片 HTML 必须对 `supportedSizes` 中每一个尺寸都有可用布局，`defaultSize` 是首次放置尺寸。不能声明做不到的尺寸，也不得漏掉已适配的尺寸（`supportedSizes` 必须非空、无重复，且 `defaultSize ∈ supportedSizes`）。
+3. **宿主契约快照 + 动作**：按 `src/lib/widget-sdk.ts` 的 `PluginWidgetContract<TState>` 实现 `getSnapshot(ctx)` 与 `onAction(actionId, payload?)`；可选的 `onResize(size)` / `onVisibilityChange(active)` 也要按语义实现。所有可点击微交互必须先在 `actions` 白名单里登记。
+
+「接口同步」的底线：`manifest.json` 的 `dashboardWidgets`、`src/lib/app-config.ts` 的 `DashboardWidgetSpec`、`src/lib/widget-sdk.ts` 的类型三者必须同版本同步修改；改名或增删 action 时一起改，不允许 manifest 声明 `actions: []` 却在页面里偷偷 `invokeAction`。
+
+### 3.2 `dashboardWidgets[]` 字段约束（`DashboardWidgetSpec`，serde `camelCase`）
+
+| 字段 | 类型 | 约束 |
+|---|---|---|
+| `id` | string | 必填；非空，只能 `a-z` / `0-9` / `-`；同一插件内唯一（重复 → `duplicate dashboardWidgets id: <id>`）。全局 key = `<pluginId>:<widgetId>`：`widget_global_key(plugin_id, widget_id)` / `DashboardWidgetSpec::global_key(plugin_id)`，与 `DashboardCardLayout.key` 同值（如 `useful.campus-auth:campus-auth`）。 |
+| `title` | string | 必填，`trim()` 后非空（卡片标题） |
+| `description` | string | 必填，`trim()` 后非空（卡片副标题 / 无障碍描述） |
+| `entry` | string | 必填，插件目录内安全相对路径：无 `..` 段、无绝对路径、无盘符（`widget.entry must be a safe relative path without traversal`），指向 `widgets/<widgetId>.html` 的卡片视图文件。 |
+| `surface` | string | 必填，只能是 `DASHBOARD_WIDGET_SURFACES = ["control", "telemetry", "content"]`（否则 `invalid dashboardWidgets surface: <value>`）。**surface 由宿主统一映射材质，插件不得自定义颜色 / 皮肤**：`control` → 暖米实底控制型微控制台；`telemetry` → 暖炭黑高对比数据遥测卡；`content` → 画布底极简细描边内容卡。 |
+| `supportedSizes` | string[] | 必填，非空（`supportedSizes must be non-empty`）；每项必须是 `DASHBOARD_WIDGET_SIZES = ["1x1", "2x1", "1x2", "2x2", "4x1"]` 之一（`invalid dashboardWidget size: <value>`），不得重复（`duplicate supportedSizes: <value>`）；必须覆盖该卡片实际适配的全部尺寸。 |
+| `defaultSize` | string | 必填，必须是 `DASHBOARD_WIDGET_SIZES` 之一且属于 `supportedSizes`（否则 `defaultSize must be in supportedSizes`） |
+| `defaultVisible` | boolean | 必填 boolean；默认工作台是否放这张卡。非默认卡片必须 `false`。 |
+| `order` | number? | 可选整数；卡片库中的排序（内置插件用 10–110，步长 10） |
+| `refreshMode` | string | 必填，只能是 `DASHBOARD_REFRESH_MODES = ["push", "poll", "manual"]`（否则 `invalid dashboardWidgets refreshMode: <value>`）：`push` 由插件 `emitState` 主动推；`poll` 由宿主按周期取 `getSnapshot`；`manual` 只在挂载 / 可见 / 用户操作时刷新。 |
+| `refreshIntervalMs` | number? | `refreshMode == "poll"` 时必须提供且 `>= 2000`，否则 `refreshIntervalMs must be >= 2000 when refreshMode is poll`；非 poll 可选（若提供也不得 < 2000） |
+| `actions` | string[] | 必填，可为空数组（表示无微交互）；每项非空且只能 `a-z` / `0-9` / `-`（`invalid dashboardWidget action: <value>`），不得重复（`duplicate dashboardWidget action: <value>`）。这是宿主唯一认可的动作白名单。 |
+
+补充：顶层 `dashboardWidgets` 长度必须 `1..=2`（`dashboardWidgets must contain 1..=2 item(s)`），对所有 `entry` 非空的 manifest 强制。`DashboardWidgetSpec` 的 `Default` 全空：`id` / `title` / `description` / `entry` / `surface` / `supportedSizes` / `defaultSize` / `refreshMode` / `actions` 为空、`defaultVisible=false`、`order=None`、`refreshIntervalMs=None`。所有枚举值**精确匹配、区分大小写**，fail-closed 累计进 `PluginView.errors`。
+
+### 3.3 运行时卡片接口 `PluginWidgetContract<TState>`
+
+`src/lib/widget-sdk.ts` 定义了每个工作台卡片必须实现的接口：
+
+```ts
+export interface WidgetSnapshotContext {
+  key: string; pluginId: string; widgetId: string;
+  size: DashboardWidgetSize; visible: boolean;
+}
+
+export interface PluginWidgetContract<TState = unknown> {
+  getSnapshot(ctx: WidgetSnapshotContext): TState | Promise<TState>
+  onAction(actionId: string, payload?: unknown): unknown | Promise<unknown>
+  onResize?(size: DashboardWidgetSize): void
+  onVisibilityChange?(active: boolean): void
+}
+```
+
+- `getSnapshot(ctx)`：返回最新快照；宿主在挂载、可见性变化、手动刷新和每次 poll 时调用。`ctx` 带 `key` / `pluginId` / `widgetId` / `size` / `visible`。
+- `onAction(actionId, payload?)`：宿主**先**按该卡片 `actions` 白名单校验并写审计日志（pluginId、widgetId、actionId、结果、耗时）**后**才交给它；不在白名单的 action 一律拒绝，不得执行。页面侧只能经 `window.usefulTool.widget.invokeAction` 调宿主，不能绕过。
+- `onResize?(size)`：卡片从 `supportedSizes` 中任一尺寸吸附 / 切换时被调用；用它切换响应式布局，不能假设只有 `defaultSize`。
+- `onVisibilityChange?(active)`：`active=false` 即宿主发出 **suspend**（见 §3.5）；`active=true` 时恢复并在必要时重新 `getSnapshot`。
+
+### 3.4 宿主 SDK：`window.usefulTool.widget`
+
+| 方法 | 签名 | 说明 |
+|---|---|---|
+| `emitState` | `emitState(state: unknown): void` | 把最新状态推给卡片外框（`useful-tool://widget-state`） |
+| `invokeAction` | `invokeAction(actionId: string, payload?: unknown): unknown \| Promise<unknown>` | 请求宿主执行动作；宿主先校验 `actions` 白名单 + 审计日志，再调 `onAction` |
+| `navigateToPlugin` | `navigateToPlugin(): void` | 跳到该插件完整页面（「打开插件」） |
+| `getSize` | `getSize(): DashboardWidgetSize` | 当前卡片尺寸 |
+| `onSizeChange` | `onSizeChange(listener: (size: DashboardWidgetSize) => void): () => void` | 订阅尺寸变化，返回取消订阅函数 |
+
+`widget-sdk.ts` 还导出 `defineWidgetContract<TState>()`、`isWidgetSize()`、`WIDGET_SURFACE_META` 与 `installUsefulToolWidgetSdk()`（宿主安装 `window.usefulTool.widget`，幂等）。卡片必须使用 `data-dashboard-widget` 容器并读取宿主 CSS 变量（`--c-*`），不得硬编码颜色 / 字体 / 第二套 UI 库。工作台只是插件的「另一个视图」，`window.usefulTool` 的其余命名空间照常可用（§5），权限同样按 `permissions` / `hostApi` 校验。
+
+### 3.5 低占用与挂起（suspend）
+
+**低占用是硬要求，不是优化项。** 以下任一情况，宿主向卡片发送 suspend（调用 `onVisibilityChange(false)`）：
+
+- 卡片从工作台画布上被移除 / 隐藏（`visible=false` / 被卸载）；
+- 该插件被禁用（`enabled=false`）；
+- 主窗口最小化到系统托盘（最小化 ≠ 退出）。
+
+收到 suspend 后，卡片**必须立即停止轮询（`poll` / `setInterval`）、停止高频动画（`requestAnimationFrame` / CSS 无限动画）、注销订阅**，不得在后台继续耗电占 CPU。重新可见时宿主调用 `onVisibilityChange(true)`，卡片才可恢复刷新并重新 `getSnapshot(ctx)`。`refreshMode: "poll"` 的 `refreshIntervalMs` 是活跃期节奏（≥ 2000ms），不得在 suspend 状态空转；宿主也有权在 suspend 时停止对 poll 卡片的调度。所有卡片都必须实现这条低占用契约：卡片不在画布上，就不应该有任何后台工作。
+
+### 3.6 11 个内置插件的 dashboardWidgets 一览
+
+| key（`<pluginId>:<widgetId>`） | title | surface | supportedSizes | defaultSize | defaultVisible | order | actions | refreshMode | refreshIntervalMs |
+|---|---|---|---:|---:|---|---:|---|---:|---:|
+| `useful.campus-auth:campus-auth` | 校园网认证 | `control` | `1x1`, `2x1` | `1x1` | `true` | 10 | `reconnect`, `disconnect` | `poll` | `5000` |
+| `useful.network-tools:network-tools` | 网络快修与端口 | `control` | `1x1`, `2x1` | `1x1` | `false` | 30 | `flush-dns`, `switch-hosts` | `manual` | — |
+| `useful.video-downloader:video-downloader` | 快捷视频解析 | `content` | `2x1`, `4x1` | `2x1` | `false` | 40 | `quick-parse` | `manual` | — |
+| `useful.ncm-unlock:ncm-unlock` | NCM 快捷解锁 | `content` | `1x1`, `2x1` | `1x1` | `false` | 50 | `pick-ncm` | `manual` | — |
+| `useful.cloud-drive:cloud-drive` | 多网盘与 WebDAV | `control` | `1x1`, `2x1` | `1x1` | `false` | 60 | `toggle-webdav` | `manual` | — |
+| `useful.file-converter:file-converter` | 格式快转 | `content` | `1x1`, `2x1` | `1x1` | `false` | 70 | `pick-convert` | `manual` | — |
+| `useful.bookmarks:bookmarks` | 常用书签 · 快捷启动 | `content` | `2x1`, `2x2`, `4x1` | `2x2` | `true` | 20 | `open-bookmark` | `manual` | — |
+| `useful.startup-manager:startup-manager` | 开机项概览 | `control` | `1x1`, `2x1` | `1x1` | `false` | 80 | `rescan-startup` | `manual` | — |
+| `useful.hash-check:hash-check` | 文件哈希快验 | `content` | `1x1`, `2x1` | `1x1` | `false` | 90 | `pick-file-hash` | `manual` | — |
+| `useful.lan-share:lan-share` | 局域网快传 | `control` | `1x1`, `2x1` | `1x1` | `false` | 100 | `toggle-receive`, `copy-addr` | `manual` | — |
+| `useful.qr-kit:qr-kit` | 快捷二维码 | `content` | `1x1`, `2x1` | `1x1` | `false` | 110 | `from-clipboard` | `manual` | — |
+
+上表与 `src/lib/routes.ts::PLUGIN_WIDGET_SPECS` 逐字段一致。11 张卡片视图位于 `plugins-builtin/<目录>/widgets/<widgetId>.html`；`defaultVisible: true` 只有 `campus-auth` 与 `bookmarks` 两张（与 `DEFAULT_DASHBOARD_LAYOUT` 的初始可见插件卡一致）。
+
+## 4. 权限白名单（`permissions`）
 
 | 权限 | 含义 | 约束 |
 |---|---|---|
@@ -160,9 +264,9 @@ plugins-builtin/<目录名>/
 **默认拒绝（deny by default）**：未在 `permissions` 声明或不在上表的能力一律不授权。
 安装时逐项展示给用户，确认后写入许可记录；未知权限直接使 manifest 校验失败。
 
-v1.1 的六项新权限全部是 **opt-in**：安装时逐项向用户确认，只有插件启用（enabled）时才激活；插件停用 / 卸载时宿主立即回收全部能力（见 §4）。任何权限都不提供 raw shell / 驱动接口。
+v1.1 的六项新权限全部是 **opt-in**：安装时逐项向用户确认，只有插件启用（enabled）时才激活；插件停用 / 卸载时宿主立即回收全部能力（见 §5）。任何权限都不提供 raw shell / 驱动接口。
 
-## 4. 宿主 IPC SDK（Host IPC SDK）
+## 5. 宿主 IPC SDK（Host IPC SDK）
 
 宿主向 `data-plugin-view` 容器注入统一 CSS 变量（`--c-*` `--ut-*`）与下面的只读全局对象 `window.usefulTool`：
 
@@ -182,7 +286,7 @@ v1.1 的六项新权限全部是 **opt-in**：安装时逐项向用户确认，�
 - `theme.tokens()` 返回当前主题的 `--c-*` 快照；主题切换时宿主派发 `useful-tool://theme-changed`，插件无需重载页面。
 - v1.1 六项新权限的 SDK 命名空间同样挂在 `window.usefulTool` 下，调用前宿主必须已验证对应 permission 且插件处于 enabled 状态。
 
-### 4.1 v1.1 新增权限的 Host IPC SDK 契约
+### 5.1 v1.1 新增权限的 Host IPC SDK 契约
 
 | 权限 | Host API | 契约 |
 |---|---|---|
@@ -193,7 +297,7 @@ v1.1 的六项新权限全部是 **opt-in**：安装时逐项向用户确认，�
 | `vault.fs` | `vault.read(name)` / `vault.write(name, data)` / `vault.import()` / `vault.export(name)` | 只能读写该插件专属的加密 vault 目录（`<dataDir>/vault/<pluginId>/`）；`name` 只接受逻辑文件名，拒绝 `..`、路径分隔符与绝对路径（禁止直接文件路径穿越）；import / export 必须走用户确认的系统文件对话框；数据加密存储。 |
 | `http.proxy` | `http.request({ url, method, headers, body, timeoutMs })` → `{ status, headers, body }` | 只允许 http/https URL；URL 的 host + port 必须与 manifest `allowedHosts` 的条目精确匹配（见 §2）。每次重定向逐跳重新校验，指向非白名单 host 的跳转直接拒绝；宿主强制 timeout 与响应体大小上限。 |
 
-### 4.2 v1.1 安全红线
+### 5.2 v1.1 安全红线
 
 - **默认拒绝（deny by default）**：未在 `permissions` 声明、未在安装时逐项向用户确认的权限一律 `E_PERMISSION_DENIED`；未知权限使 manifest 校验失败。
 - **opt-in，仅启用时生效**：权限只在插件 enabled 时激活；插件停用 / 卸载立即卸载全部资源（overlay 关闭、快捷键注销、monitor 订阅取消、剪贴板守卫定时器停止），重新启用须重新检查许可记录。
@@ -205,12 +309,12 @@ v1.1 的六项新权限全部是 **opt-in**：安装时逐项向用户确认，�
 - **全量审计（all audit logged）**：所有 v1.1 新权限的 IPC 调用写宿主审计日志（插件 id、权限、API、结果、耗时），失败同样记录。
 - **没有例外通道**：不存在 raw shell、任意命令、驱动加载 / 内核接口；`process.exec` 仍只按既有受控白名单契约执行，新权限不得绕过。
 
-## 5. 加载、校验、策略与生命周期
+## 6. 加载、校验、策略与生命周期
 
-### 5.1 扫描、校验与 `PluginView`
+### 6.1 扫描、校验与 `PluginView`
 
 1. `plugins::scan_plugins(root)` → `scan_plugins_with_origin(root, PluginOrigin::Builtin)`（向后兼容，等同内置扫描）。
-2. `plugins::scan_plugins_with_origin(root, origin)`：读 `root` 下每个子目录的 `manifest.json` → `serde_json` → `validate_manifest`（id / semver / entry 存在 / 权限白名单 / hostApi 白名单 / `allowedHosts` 配套与格式 / `sidebar.group` / `capabilityScope` / `nativeBindings` / `keywords` / 路径逃逸）。成功行与解析失败行的 `origin` **都**取调用方传入的 `origin`。
+2. `plugins::scan_plugins_with_origin(root, origin)`：读 `root` 下每个子目录的 `manifest.json` → `serde_json` → `validate_manifest`（id / semver / entry 存在 / 权限白名单 / hostApi 白名单 / `allowedHosts` 配套与格式 / `sidebar.group` / `capabilityScope` / `nativeBindings` / `keywords` / `dashboardWidgets`（1..=2 项，§3.2）/ 路径逃逸）。成功行与解析失败行的 `origin` **都**取调用方传入的 `origin`。
 3. `plugins::scan_plugins_with_policy(root, origin, policy)`：对 `scan_plugins_with_origin` 的每一行执行 `apply_policy(policy, plugin)`。
 4. `plugins::plugins_list(root)` 保持原行为：`default_plugins_root()` 的 builtin 扫描（`scan_plugins`）；`plugins::plugin_validate_json(raw)` 解析 manifest JSON。
 5. `valid=false` 的插件禁用且不可打开；`errors` 显示原因。`policy_blocked=true` 的插件同样被策略拦截（`policy_errors` 给出原因），两类状态相互独立：`valid` 只看 manifest 校验，`policyBlocked` 只看策略判定。
@@ -233,16 +337,17 @@ pub fn local_plugins_root() -> PathBuf;
 | `valid` | boolean | manifest 校验是否通过 |
 | `errors` | string[] | manifest 校验错误 |
 | `dir` | string | 物理目录 |
-| `origin` | `"builtin"` \| `"local"` | **硬物理目录元数据**：扫描器按来源根目录赋，绝不从 manifest 读（§5.2） |
+| `origin` | `"builtin"` \| `"local"` | **硬物理目录元数据**：扫描器按来源根目录赋，绝不从 manifest 读（§6.2） |
 | `capabilityScope` | string | 有效值；省略 manifest 字段时恒为 `"sandbox"` |
 | `nativeBindings` | string[] | 来自 manifest，缺省 `[]` |
 | `keywords` | string[] | 来自 manifest，`None` 归一为 `[]` |
+| `dashboardWidgets` | DashboardWidgetSpec[] | 来自 manifest，缺省 `[]`；解析失败行也是 `[]` |
 | `policyBlocked` | boolean | `apply_policy` 后 = `!decision.allowed`（扫描默认 false） |
 | `policyErrors` | string[] | `apply_policy` 后 = `decision.errors`（扫描默认 `[]`） |
 
-扫描成功行的新字段：`capability_scope` = 有效字符串、`native_bindings` / `keywords` 来自 manifest（`keywords.unwrap_or_default()`）、`policy_blocked=false`、`policy_errors=[]`。解析失败行也填默认：`capability_scope="sandbox"`、`native_bindings=[]`、`keywords=[]`、`policy_blocked=false`、`policy_errors=[]`，且 `origin` 同样有值。
+扫描成功行的新字段：`capability_scope` = 有效字符串、`native_bindings` / `keywords` 来自 manifest（`keywords.unwrap_or_default()`）、`dashboard_widgets` 来自 manifest（`m.dashboard_widgets.clone()`）、`policy_blocked=false`、`policy_errors=[]`。解析失败行也填默认：`capability_scope="sandbox"`、`native_bindings=[]`、`keywords=[]`、`dashboard_widgets=[]`、`policy_blocked=false`、`policy_errors=[]`，且 `origin` 同样有值。
 
-### 5.2 `PluginOrigin` 与 `PluginPolicy`（v1.2）
+### 6.2 `PluginOrigin` 与 `PluginPolicy`（v1.2）
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -275,7 +380,7 @@ pub fn apply_policy(policy: &dyn PluginPolicy, plugin: &mut PluginView);
 - `apply_policy(policy, plugin)`：`plugin.policy_errors = decision.errors`、`plugin.policy_blocked = !decision.allowed`，不得静默忽略判定。
 - 策略只影响 `policyBlocked` / `policyErrors`，不改 `valid` / `errors`；UI 与执行侧均须同时要求 `valid && !policyBlocked`。
 
-## 6. 官方内置插件（`plugins-builtin/`，共 11 个）
+## 7. 官方内置插件（`plugins-builtin/`，共 11 个）
 
 Phase 1.6 的导航是「**5 个业务核心 + 4 个平台底座**」常驻 + 11 个内置插件动态挂载：
 
@@ -283,7 +388,7 @@ Phase 1.6 的导航是「**5 个业务核心 + 4 个平台底座**」常驻 + 11
 - **4 个平台底座**（`platform`）：插件中心、组件管理、日志中心、全局设置。
 - 其余 8 个原业务页面与 3 个原示范插件全部由 `plugins-builtin/<name>/manifest.json` 的 `sidebar.group` 动态挂入五个可分配业务组：网络中心（`network`）2 个、传输与媒体（`media`）2 个、文件与效率（`files`）3 个、系统维护（`system`）1 个、拓展工具（`extra`）3 个。
 
-### 6.1 内置插件布局表（id / group / order / scope / bindings / keywords）
+### 7.1 内置插件布局表（id / group / order / scope / bindings / keywords）
 
 | 目录 | id | name | group | order | capabilityScope | nativeBindings | keywords |
 |---|---|---|---:|---|---|---|---|
@@ -301,7 +406,7 @@ Phase 1.6 的导航是「**5 个业务核心 + 4 个平台底座**」常驻 + 11
 
 `bookmarks` 是唯一显式写 `"capabilityScope": "sandbox"` 且**没有** `nativeBindings` 属性的新插件（其余 sandbox 插件缺省即 sandbox，也都不写 `nativeBindings`）。
 
-### 6.2 内置插件权限 / hostApi
+### 7.2 内置插件权限 / hostApi
 
 | 目录 | permissions | hostApi | sidebar.defaultPinned |
 |---|---|---|---:|
@@ -320,18 +425,25 @@ Phase 1.6 的导航是「**5 个业务核心 + 4 个平台底座**」常驻 + 11
 - 11 个内置插件 `version` 均为该 manifest 的当前版本（新 8 个为 `1.0.0`，`hash-check` `1.2.0`、`lan-share` `1.0.3`、`qr-kit` `1.1.0`），`defaultPinned` 均为 `true`（安装后默认固定在侧边栏）。
 - 完整示例见 [`plugins-builtin/hash-check/manifest.json`](../plugins-builtin/hash-check/manifest.json) 与 [`plugins-builtin/campus-auth/manifest.json`](../plugins-builtin/campus-auth/manifest.json)。
 
-## 7. 安全与合规
+### 7.3 内置插件工作台卡片
+
+11 个内置插件全部配齐 `dashboardWidgets`（每插件 1 张、合计 11 张）：完整对照表见 §3.6，卡片视图在 `plugins-builtin/<目录>/widgets/<widgetId>.html`。
+
+## 8. 安全与合规
 
 - 插件是**本地用户明确安装**的代码：不自动下载、不静默更新；安装包必须带 `manifest.json` 的 `sha256` 校验记录（Phase 2 实现）。
 - 插件视图与宿主共享同一个 WebView，所有能力经 Host SDK 代理；不给插件直接 Node/FS/Tauri 全局对象。
 - 插件不能声明 `admin`/`helper` 级权限；提权操作只经宿主 `helper_client` 的固定白名单，插件不可直接调用。
-- v1.1 六项新权限同为高风险能力：安装时逐项明示并确认；宿主按 §4.2 的专项红线逐调用校验并审计。
+- v1.1 六项新权限同为高风险能力：安装时逐项明示并确认；宿主按 §5.2 的专项红线逐调用校验并审计。
 - v1.2 `capabilityScope: "native"` 只是声明所需原生能力的门槛，不绕过 `permissions` / `hostApi` 白名单；`nativeBindings` 必须命中 `NATIVE_BINDINGS` 固定白名单（未知一律 fail-closed）。
 - v1.2 `origin` 是扫描器物理目录元数据，不接受 manifest 自报；`StrictSandboxPolicy` 只允许内置插件用 native，本地插件申请 native 即 `policyBlocked`。默认信任模式 `permissive` 面向个人自用，允许本地插件声明 native；公开分享场景请切 `strict`。
+- v1.3 `dashboardWidgets` / `actions` 只是声明，不授予任何能力；宿主对每个 action 先按 `actions` 白名单校验并写审计日志，再派发 `onAction`（§3.3）。
+- v1.3 工作台卡片必须遵守低占用 suspend 契约（§3.5）：卡片移出画布、插件被禁用或主窗口最小化到托盘时立即停止轮询与高频动画。
 - 文档与样例遵循 `DESIGN.md` 的 DESIGN Tokens（见 `docs/DESIGN_COMPLIANCE.md`）。
 
-## 8. 变更记录
+## 9. 变更记录
 
+- **v1.3（Phase 1.7）**：新增 `dashboardWidgets[]`（`DashboardWidgetSpec`、`DASHBOARD_WIDGET_SURFACES` / `DASHBOARD_WIDGET_SIZES` / `DASHBOARD_REFRESH_MODES`、`widget_global_key` / `DashboardWidgetSpec::global_key`）与 1..=2 项强制校验；新增「工作台卡片与接口同步设计规范（Co-Design Mandate）」（§3）与 `src/lib/widget-sdk.ts` 的 `PluginWidgetContract<TState>` / `window.usefulTool.widget`；11 个内置插件各配 1 张工作台卡片与 `widgets/<widgetId>.html` 视图。
 - **v1.2（Phase 1.6）**：新增 `sidebar.group`（`SIDEBAR_GROUPS` 五组 + `PROTECTED_SIDEBAR_GROUPS` 两组）、`capabilityScope` / `nativeBindings`（`CAPABILITY_SCOPES`、`NATIVE_BINDINGS` 十项）、`keywords` 校验、`PluginOrigin` / `PluginPolicy` / `policy_for_mode` / `apply_policy`、`scan_plugins_with_origin` / `scan_plugins_with_policy` / `local_plugins_root`；内置插件 3 → 11。
 - **v1.1（Phase 1.5）**：新增六项权限、`sidebar.defaultPinned`、`allowedHosts`、六项新权限的 SDK 契约与安全红线。
 - **v1.0（Phase 1）**：初版 manifest 校验与 3 个示范插件。

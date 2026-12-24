@@ -10,5 +10,20 @@
   "capabilityScope": "sandbox",
   "permissions": ["network.local", "fs.write"],
   "hostApi": ["theme.tokens", "tray.notify"],
-  "keywords": ["局域网", "文件互传", "局域网传输", "lan", "send"]
+  "keywords": ["局域网", "文件互传", "局域网传输", "lan", "send"],
+  "dashboardWidgets": [
+    {
+      "id": "lan-share",
+      "title": "局域网快传",
+      "description": "局域网快传状态、接收开关与地址复制。",
+      "entry": "widgets/lan-share.html",
+      "surface": "control",
+      "supportedSizes": ["1x1", "2x1"],
+      "defaultSize": "1x1",
+      "defaultVisible": false,
+      "order": 100,
+      "refreshMode": "manual",
+      "actions": ["toggle-receive", "copy-addr"]
+    }
+  ]
 }

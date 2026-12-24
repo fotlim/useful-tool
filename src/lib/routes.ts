@@ -21,7 +21,7 @@ import {
   Wifi,
   Wrench,
 } from 'lucide-react'
-import type { PluginSidebarGroup } from './app-config'
+import type { DashboardWidgetSpec, PluginSidebarGroup } from './app-config'
 import type { PluginCapabilityScope } from './plugin-policy'
 
 export type RouteId =
@@ -160,6 +160,7 @@ export interface PluginMeta {
   permissions: string[]
   hostApi: string[]
   allowedHosts?: string[]
+  dashboardWidgets?: DashboardWidgetSpec[]
 }
 
 export type PluginRouteId =
@@ -366,6 +367,178 @@ export const PLUGIN_META: Record<PluginRouteId, PluginMeta> = {
 }
 
 export const PLUGIN_ROUTE_KEYS = Object.keys(PLUGIN_META) as PluginRouteId[]
+
+const PLUGIN_WIDGET_SPECS: Record<PluginRouteId, DashboardWidgetSpec[]> = {
+  'campus-auth': [
+    {
+      id: 'campus-auth',
+      title: '校园网认证',
+      description: '当前认证状态与心跳，一键重连或断开。',
+      entry: 'widgets/campus-auth.html',
+      surface: 'control',
+      supportedSizes: ['1x1', '2x1'],
+      defaultSize: '1x1',
+      defaultVisible: true,
+      order: 10,
+      refreshMode: 'poll',
+      refreshIntervalMs: 5000,
+      actions: ['reconnect', 'disconnect'],
+    },
+  ],
+  'network-tools': [
+    {
+      id: 'network-tools',
+      title: '网络快修与端口',
+      description: '一键刷新 DNS、切换 Hosts 与端口占用概览。',
+      entry: 'widgets/network-tools.html',
+      surface: 'control',
+      supportedSizes: ['1x1', '2x1'],
+      defaultSize: '1x1',
+      defaultVisible: false,
+      order: 30,
+      refreshMode: 'manual',
+      actions: ['flush-dns', 'switch-hosts'],
+    },
+  ],
+  video: [
+    {
+      id: 'video-downloader',
+      title: '快捷视频解析',
+      description: '粘贴视频链接，快捷解析清晰度与字幕。',
+      entry: 'widgets/video-downloader.html',
+      surface: 'content',
+      supportedSizes: ['2x1', '4x1'],
+      defaultSize: '2x1',
+      defaultVisible: false,
+      order: 40,
+      refreshMode: 'manual',
+      actions: ['quick-parse'],
+    },
+  ],
+  ncm: [
+    {
+      id: 'ncm-unlock',
+      title: 'NCM 快捷解锁',
+      description: '选择 .ncm 文件，快速解锁为通用音频。',
+      entry: 'widgets/ncm-unlock.html',
+      surface: 'content',
+      supportedSizes: ['1x1', '2x1'],
+      defaultSize: '1x1',
+      defaultVisible: false,
+      order: 50,
+      refreshMode: 'manual',
+      actions: ['pick-ncm'],
+    },
+  ],
+  cloud: [
+    {
+      id: 'cloud-drive',
+      title: '多网盘与 WebDAV',
+      description: '网盘挂载状态与 WebDAV 服务快捷开关。',
+      entry: 'widgets/cloud-drive.html',
+      surface: 'control',
+      supportedSizes: ['1x1', '2x1'],
+      defaultSize: '1x1',
+      defaultVisible: false,
+      order: 60,
+      refreshMode: 'manual',
+      actions: ['toggle-webdav'],
+    },
+  ],
+  converter: [
+    {
+      id: 'file-converter',
+      title: '格式快转',
+      description: '选择格式，调用 FFmpeg / Pandoc 快速转换。',
+      entry: 'widgets/file-converter.html',
+      surface: 'content',
+      supportedSizes: ['1x1', '2x1'],
+      defaultSize: '1x1',
+      defaultVisible: false,
+      order: 70,
+      refreshMode: 'manual',
+      actions: ['pick-convert'],
+    },
+  ],
+  bookmarks: [
+    {
+      id: 'bookmarks',
+      title: '常用书签 · 快捷启动',
+      description: '最近书签快捷入口，点击直接打开。',
+      entry: 'widgets/bookmarks.html',
+      surface: 'content',
+      supportedSizes: ['2x1', '2x2', '4x1'],
+      defaultSize: '2x2',
+      defaultVisible: true,
+      order: 20,
+      refreshMode: 'manual',
+      actions: ['open-bookmark'],
+    },
+  ],
+  startup: [
+    {
+      id: 'startup-manager',
+      title: '开机项概览',
+      description: '开机启动项数量与风险概览，一键重新扫描。',
+      entry: 'widgets/startup-manager.html',
+      surface: 'control',
+      supportedSizes: ['1x1', '2x1'],
+      defaultSize: '1x1',
+      defaultVisible: false,
+      order: 80,
+      refreshMode: 'manual',
+      actions: ['rescan-startup'],
+    },
+  ],
+  'plugin-hash': [
+    {
+      id: 'hash-check',
+      title: '文件哈希快验',
+      description: '选择文件，快速计算 MD5 / SHA1 / SHA256。',
+      entry: 'widgets/hash-check.html',
+      surface: 'content',
+      supportedSizes: ['1x1', '2x1'],
+      defaultSize: '1x1',
+      defaultVisible: false,
+      order: 90,
+      refreshMode: 'manual',
+      actions: ['pick-file-hash'],
+    },
+  ],
+  'plugin-lan': [
+    {
+      id: 'lan-share',
+      title: '局域网快传',
+      description: '局域网快传状态、接收开关与地址复制。',
+      entry: 'widgets/lan-share.html',
+      surface: 'control',
+      supportedSizes: ['1x1', '2x1'],
+      defaultSize: '1x1',
+      defaultVisible: false,
+      order: 100,
+      refreshMode: 'manual',
+      actions: ['toggle-receive', 'copy-addr'],
+    },
+  ],
+  'plugin-qr': [
+    {
+      id: 'qr-kit',
+      title: '快捷二维码',
+      description: '从剪贴板生成二维码，或快速识别图片二维码。',
+      entry: 'widgets/qr-kit.html',
+      surface: 'content',
+      supportedSizes: ['1x1', '2x1'],
+      defaultSize: '1x1',
+      defaultVisible: false,
+      order: 110,
+      refreshMode: 'manual',
+      actions: ['from-clipboard'],
+    },
+  ],
+}
+
+for (const key of PLUGIN_ROUTE_KEYS) PLUGIN_META[key].dashboardWidgets = PLUGIN_WIDGET_SPECS[key]
+
 export const PLUGIN_INDEX_BY_ID: Record<string, PluginMeta> = Object.fromEntries(
   PLUGIN_ROUTE_KEYS.map((key) => [PLUGIN_META[key].id, PLUGIN_META[key]]),
 )

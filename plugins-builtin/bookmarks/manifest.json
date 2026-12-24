@@ -10,5 +10,20 @@
   "capabilityScope": "sandbox",
   "permissions": ["fs.read", "storage.kv"],
   "hostApi": ["theme.tokens"],
-  "keywords": ["书签", "死链", "重复", "chrome", "edge", "firefox", "bookmark"]
+  "keywords": ["书签", "死链", "重复", "chrome", "edge", "firefox", "bookmark"],
+  "dashboardWidgets": [
+    {
+      "id": "bookmarks",
+      "title": "常用书签 · 快捷启动",
+      "description": "最近书签快捷入口，点击直接打开。",
+      "entry": "widgets/bookmarks.html",
+      "surface": "content",
+      "supportedSizes": ["2x1", "2x2", "4x1"],
+      "defaultSize": "2x2",
+      "defaultVisible": true,
+      "order": 20,
+      "refreshMode": "manual",
+      "actions": ["open-bookmark"]
+    }
+  ]
 }

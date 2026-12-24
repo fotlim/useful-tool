@@ -19,7 +19,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context'
-import { PLUGIN_GROUP_LABELS, type PluginSidebarGroup, type PluginState } from '../../lib/app-config'
+import { PLUGIN_GROUP_LABELS, type DashboardWidgetSpec, type PluginSidebarGroup, type PluginState } from '../../lib/app-config'
 import { bridge } from '../../lib/bridge'
 import { PLUGIN_TRUST_MODE_COPY, pluginPolicyViolation, type PluginCapabilityScope, type PluginOrigin } from '../../lib/plugin-policy'
 import { PLUGIN_META, PLUGIN_ROUTE_KEYS, type RouteId } from '../../lib/routes'
@@ -62,6 +62,7 @@ interface PluginManifest {
   hostApi?: string[]
   allowedHosts?: string[]
   executable?: string
+  dashboardWidgets?: DashboardWidgetSpec[]
 }
 
 interface PluginRecord {
@@ -114,6 +115,11 @@ function permissionDescription(id: string): string {
   return PERMISSION_META[id]?.description ?? 'manifest.json 声明的权限。'
 }
 
+/** `1x1` (schema) → `1×1` (display). */
+function widgetSizeLabel(size: string): string {
+  return size.replace('x', '×')
+}
+
 /* -------------------------------------------------------------------------- */
 /* Builtin plugin data — mirrors plugins-builtin/<id>/manifest.json           */
 /* -------------------------------------------------------------------------- */
@@ -141,6 +147,7 @@ function builtinManifest(key: PluginRoute): PluginManifest {
     hostApi: meta.hostApi,
     keywords: meta.keywords,
     ...(meta.allowedHosts ? { allowedHosts: meta.allowedHosts } : {}),
+    dashboardWidgets: meta.dashboardWidgets ?? [],
   }
 }
 
@@ -192,6 +199,7 @@ function buildLocalPlugin(path: string, scope: PluginCapabilityScope = 'sandbox'
     permissions,
     hostApi: ['theme.tokens'],
     keywords,
+    dashboardWidgets: [],
   }
   return {
     id,
@@ -236,7 +244,7 @@ const GROUP_FILTERS: Array<{ id: PluginGroupFilter; label: string }> = [
 ]
 
 /* -------------------------------------------------------------------------- */
-/* Development & spec tab data — PLUGIN_SPEC.md v1.2                          */
+/* Development & spec tab data — PLUGIN_SPEC.md v1.3                          */
 /* -------------------------------------------------------------------------- */
 
 const MANIFEST_FIELDS: Array<{ field: string; type: string; required: string; note: string }> = [
@@ -258,13 +266,19 @@ const MANIFEST_FIELDS: Array<{ field: string; type: string; required: string; no
     field: 'sidebar.group',
     type: 'string',
     required: '可选',
-    note: 'v1.2 新增：挂载槽位 network / media / files / system / extra，缺省 extra；workspace / platform 是受保护分组，声明即拒绝。',
+    note: 'v1.2 起：挂载槽位 network / media / files / system / extra，缺省 extra；workspace / platform 是受保护分组，声明即拒绝。',
   },
   { field: 'permissions', type: 'string[]', required: '必填', note: '最小权限声明（见 §3 白名单）。' },
   { field: 'hostApi', type: 'string[]', required: '可选', note: '用到的宿主 IPC 能力（见 §4 白名单）。' },
-  { field: 'capabilityScope', type: 'string', required: '可选', note: 'v1.2 新增：能力层级，sandbox（默认）| native。' },
-  { field: 'nativeBindings', type: 'string[]', required: '条件必填', note: 'v1.2 新增：native 必填且非空；sandbox 禁止声明；条目必须在宿主 nativeBindings 白名单内。' },
-  { field: 'keywords', type: 'string[]', required: '可选', note: 'v1.2 新增：检索关键词（string[]），参与插件中心搜索 name + id + description + keywords。' },
+  { field: 'capabilityScope', type: 'string', required: '可选', note: 'v1.2 起：能力层级，sandbox（默认）| native。' },
+  { field: 'nativeBindings', type: 'string[]', required: '条件必填', note: 'v1.2 起：native 必填且非空；sandbox 禁止声明；条目必须在宿主 nativeBindings 白名单内。' },
+  { field: 'keywords', type: 'string[]', required: '可选', note: 'v1.2 起：检索关键词（string[]），参与插件中心搜索 name + id + description + keywords。' },
+  {
+    field: 'dashboardWidgets',
+    type: 'DashboardWidgetSpec[]',
+    required: '条件必填',
+    note: 'v1.3 新增：工作台卡片声明（1–2 张）。具备 entry 的插件必须同步交付；每项字段语义见下方「dashboardWidgets 工作台卡片契约」。',
+  },
   { field: 'allowedHosts', type: 'string[]', required: '条件必填', note: 'http.proxy 的域名 / 本地主机:端口白名单；仅可随 http.proxy 声明，不能为空。' },
   { field: 'executable', type: 'string', required: '可选', note: '本地可执行入口相对路径；只允许经 Host SDK 受控调用。' },
 ]
@@ -275,6 +289,46 @@ const HOST_SDK_ROWS: Array<{ api: string; signature: string; note: string }> = [
   { api: 'storage.kv', signature: 'storage.kv.get(key) / storage.kv.set(key, value)', note: '插件私有键值存储，卸载即清除' },
   { api: 'process.exec', signature: 'process.exec(command, args)', note: '受控子进程，须单独声明 process.exec 权限' },
   { api: 'theme.tokens', signature: 'theme.tokens()', note: '读取宿主注入的 --c-* 变量，浅色 / 深色自动换肤' },
+]
+
+/* Phase 1.7 · dashboardWidgets[] v1.3 schema fields and widget contract. */
+
+const WIDGET_SPEC_FIELDS: Array<{ field: string; type: string; required: string; note: string }> = [
+  { field: 'id', type: 'string', required: '必填', note: '插件内唯一的卡片 id（小写短横线）；全局 key 为 pluginId:widgetId，如 useful.campus-auth:campus-auth。' },
+  { field: 'title', type: 'string', required: '必填', note: '卡片标题，显示在工作台卡片头部。' },
+  { field: 'description', type: 'string', required: '必填', note: '一句话说明卡片展示什么、能做什么。' },
+  { field: 'entry', type: 'string', required: '必填', note: '卡片 HTML 入口相对路径，如 widgets/campus-auth.html；文件必须存在。' },
+  { field: 'surface', type: 'control | telemetry | content', required: '必填', note: '表面类型：control 控制台 / telemetry 遥测 / content 内容。' },
+  { field: 'supportedSizes', type: 'DashboardWidgetSize[]', required: '必填', note: '全部支持尺寸：1x1 / 2x1 / 1x2 / 2x2 / 4x1；卡片必须在每个 supportedSizes 下响应式适配。' },
+  { field: 'defaultSize', type: 'DashboardWidgetSize', required: '必填', note: '默认尺寸，必须命中 supportedSizes。' },
+  { field: 'defaultVisible', type: 'boolean', required: '必填', note: '是否默认出现在工作台（true / false）。' },
+  { field: 'order', type: 'number', required: '可选', note: '同插件多张卡片的排序号（升序）。' },
+  { field: 'refreshMode', type: 'push | poll | manual', required: '必填', note: '刷新方式：push 主动推送 / poll 轮询 / manual 手动。' },
+  { field: 'refreshIntervalMs', type: 'number', required: 'poll 必填', note: '轮询间隔毫秒；refresh poll >=2000（refreshIntervalMs >= 2000），低于 2000 校验失败。' },
+  { field: 'actions', type: 'string[]', required: '必填', note: '微交互 action 白名单，只允许小写 a-z0-9-（^[a-z0-9-]+$）；宿主校验后才交给 onAction。' },
+]
+
+const WIDGET_SPEC_RULES: string[] = [
+  'Co-Design Mandate：具备 entry 的插件必须同步交付 dashboardWidgets（1–2 张）+ 全 supportedSizes 响应式卡片 + PluginWidgetContract 数据与动作接口。',
+  'supportedSizes 只能取 1x1 / 2x1 / 1x2 / 2x2 / 4x1；defaultSize 必须命中 supportedSizes；卡片要在每个 supportedSizes 重新排版，不允许横向溢出。',
+  'refreshMode=poll 必须声明 refreshIntervalMs 且 >= 2000ms；push 由插件主动 emitState；manual 只在用户操作时刷新。',
+  'actions 只能使用小写 a-z0-9- 且不得重复；宿主只把 actions 白名单内的 actionId 交给 onAction。',
+  '低占用挂起（low-occupancy suspend）：onVisibilityChange(false) 时停止轮询与高频动画，恢复可见后再继续；onResize 收到尺寸变化时做响应式重排。',
+]
+
+const WIDGET_CONTRACT_ROWS: Array<{ api: string; signature: string; note: string }> = [
+  { api: 'getSnapshot', signature: 'getSnapshot(ctx: WidgetSnapshotContext): TState | Promise<TState>', note: '返回最新快照；宿主在挂载、可见性变化与刷新时调用。' },
+  { api: 'onAction', signature: 'onAction(actionId, payload?): unknown', note: '处理 actions[] 白名单内的微交互（宿主先校验 actionId）。' },
+  { api: 'onResize?', signature: 'onResize(size: DashboardWidgetSize): void', note: '可选：卡片吸附到受支持的尺寸时做响应式重排。' },
+  { api: 'onVisibilityChange?', signature: 'onVisibilityChange(active: boolean): void', note: '可选：低占用挂起（low-occupancy suspend），active=false 时停止轮询与高频动画。' },
+]
+
+const WIDGET_HOST_SDK_ROWS: Array<{ api: string; signature: string; note: string }> = [
+  { api: 'emitState', signature: 'window.usefulTool.widget.emitState(state)', note: '向宿主卡片框架提交最新状态快照。' },
+  { api: 'invokeAction', signature: 'window.usefulTool.widget.invokeAction(actionId, payload?)', note: '在 actions 白名单内触发一次微交互。' },
+  { api: 'navigateToPlugin', signature: 'window.usefulTool.widget.navigateToPlugin()', note: '跳转到该插件自己的完整页面。' },
+  { api: 'getSize', signature: 'window.usefulTool.widget.getSize()', note: '读取当前卡片尺寸（DashboardWidgetSize）。' },
+  { api: 'onSizeChange', signature: 'window.usefulTool.widget.onSizeChange(listener)', note: '订阅尺寸变化，返回取消订阅函数。' },
 ]
 
 const V12_EXTRA_PERMISSIONS: Array<{ id: string; label: string; description: string }> = [
@@ -413,6 +467,7 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
   const Icon = plugin.icon
   const sidebar = plugin.manifest.sidebar
   const allowedHosts = plugin.manifest.allowedHosts ?? []
+  const dashboardWidgets = plugin.manifest.dashboardWidgets ?? []
   const originLabel = plugin.origin === 'builtin' ? '预装' : '外部'
   const blockedReason = pluginPolicyViolation(
     { origin: plugin.origin, capabilityScope: plugin.capabilityScope, nativeBindings: plugin.nativeBindings },
@@ -553,6 +608,60 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
         </div>
       )}
 
+      <section data-testid="plugin-widgets-detail" className="mt-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="type-title-sm text-ink">工作台卡片（dashboardWidgets）</h3>
+          <span className="type-caption text-muted-soft">
+            {dashboardWidgets.length > 0 ? `${dashboardWidgets.length} 张 · 全局 key = pluginId:widgetId` : 'dashboardWidgets: []'}
+          </span>
+        </div>
+        {dashboardWidgets.length === 0 ? (
+          <div className="mt-2 rounded-md border border-dashed border-hairline bg-surface-soft px-3 py-2.5 text-[12.5px] text-muted">
+            未声明工作台卡片
+          </div>
+        ) : (
+          <div className="mt-2 space-y-2">
+            {dashboardWidgets.map((widget) => (
+              <div key={widget.id} className="rounded-md border border-hairline bg-surface-soft p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="break-all font-mono text-[12px] font-medium text-ink">
+                    {plugin.id}:{widget.id}
+                  </span>
+                  <Badge tone="outline">{widget.surface}</Badge>
+                  <Badge tone="outline">{widgetSizeLabel(widget.defaultSize)} · 默认</Badge>
+                  <Badge tone={widget.defaultVisible ? 'teal' : 'outline'}>
+                    {widget.defaultVisible ? '默认可见' : '默认隐藏'}
+                  </Badge>
+                </div>
+                <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-[12px] leading-[1.55]">
+                  {([
+                    ['id', `${plugin.id}:${widget.id}`],
+                    ['title', widget.title],
+                    ['description', widget.description],
+                    ['entry', widget.entry],
+                    ['surface', widget.surface],
+                    ['supportedSizes', widget.supportedSizes.map(widgetSizeLabel).join(' / ')],
+                    ['defaultSize', widgetSizeLabel(widget.defaultSize)],
+                    ['defaultVisible', String(widget.defaultVisible)],
+                    ['order', widget.order !== undefined ? String(widget.order) : '—'],
+                    ['refreshMode', widget.refreshMode],
+                    ...(widget.refreshIntervalMs !== undefined
+                      ? [['refreshIntervalMs', String(widget.refreshIntervalMs)] as [string, string]]
+                      : []),
+                    ['actions', JSON.stringify(widget.actions)],
+                  ] as Array<[string, string]>).map(([label, value]) => (
+                    <div key={label} className="flex min-w-0 gap-1.5">
+                      <dt className="shrink-0 text-muted-soft">{label}</dt>
+                      <dd className="min-w-0 break-all font-mono text-[11.5px] text-ink">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       <div className="mt-5 flex items-center justify-between">
         <h3 className="type-title-sm text-ink">manifest.json</h3>
         <Button variant="ghost" size="sm" data-testid="plugin-copy-manifest" onClick={copyManifest}>
@@ -580,18 +689,25 @@ function DevSpecTab() {
         <div className="max-w-[760px]">
           <div className="inline-flex items-center gap-1.5 type-caption-upper text-muted">
             <ShieldCheck className="h-3.5 w-3.5" />
-            PLUGIN SPEC · v1.2
+            PLUGIN SPEC · v1.3
           </div>
-          <h2 className="type-title-lg mt-1 text-ink">插件规范 v1.2</h2>
+          <h2 className="type-title-lg mt-1 text-ink">插件规范 v1.3</h2>
           <p className="mt-1.5 text-[14px] leading-[1.6] text-body">
-            插件不是另一个应用：沿用宿主同一套 DESIGN.md Token、组件与交互，所有能力经 Host IPC SDK 代理。v1.2 新增 sidebar.group 五槽位挂载、capabilityScope 能力层级、nativeBindings 白名单、keywords 检索与 PluginPolicy 信任策略。
+            插件不是另一个应用：沿用宿主同一套 DESIGN.md Token、组件与交互，所有能力经 Host IPC SDK 代理。
+          </p>
+          <p className="mt-1.5 text-[14px] leading-[1.6] text-body">
+            <span className="font-medium text-ink">Co-Design Mandate：</span>具备 entry 的插件必须同步交付 dashboardWidgets(1–2) + 全 supportedSizes 响应式卡片 + PluginWidgetContract 数据与动作接口。
+          </p>
+          <p className="mt-1.5 text-[13px] leading-[1.6] text-muted">
+            v1.3 在 v1.2 的 sidebar.group 五槽位挂载、capabilityScope 能力层级、nativeBindings 白名单、keywords 检索与 PluginPolicy 信任策略之上，新增 dashboardWidgets 工作台卡片与 PluginWidgetContract 数据与动作契约。
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
-          <Badge tone="outline">Spec v1.2</Badge>
+          <Badge tone="outline">Spec v1.3</Badge>
           <Badge tone="outline">16 项权限</Badge>
           <Badge tone="outline">Host IPC SDK</Badge>
           <Badge tone="outline">11 个预装插件</Badge>
+          <Badge tone="outline">dashboardWidgets</Badge>
         </div>
       </Card>
 
@@ -613,6 +729,86 @@ function DevSpecTab() {
               <span className="font-mono text-[11.5px] text-muted">{f.type}</span>
               <span className={cn('type-caption', f.required === '可选' ? 'text-muted-soft' : 'text-ink')}>{f.required}</span>
               <span className="leading-[1.55] text-body">{f.note}</span>
+            </div>
+          ))}
+        </Card>
+      </section>
+
+      <section data-testid="plugin-dev-widget-schema">
+        <SectionHeading
+          title="dashboardWidgets 工作台卡片契约"
+          description="v1.3 · dashboardWidgets[] 每项字段：id / title / description / entry / surface / supportedSizes / defaultSize / defaultVisible / order / refreshMode / refreshIntervalMs / actions。"
+        />
+        <Card className="overflow-hidden">
+          <div className="grid grid-cols-[146px_220px_84px_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
+            <span>字段</span>
+            <span>类型</span>
+            <span>必填</span>
+            <span>说明</span>
+          </div>
+          {WIDGET_SPEC_FIELDS.map((f) => (
+            <div
+              key={f.field}
+              className="grid grid-cols-[146px_220px_84px_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-[7px] text-[12.5px]"
+            >
+              <span className="font-mono text-[12px] text-ink">{f.field}</span>
+              <span className="break-words font-mono text-[11.5px] text-muted">{f.type}</span>
+              <span className={cn('type-caption', f.required === '可选' ? 'text-muted-soft' : 'text-ink')}>{f.required}</span>
+              <span className="leading-[1.55] text-body">{f.note}</span>
+            </div>
+          ))}
+        </Card>
+        <ul className="mt-2.5 space-y-1.5 text-[12.5px] leading-[1.6] text-body">
+          {WIDGET_SPEC_RULES.map((rule) => (
+            <li key={rule} className="flex items-start gap-2">
+              <span className="text-accent-teal">▸</span>
+              <span>{rule}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section data-testid="plugin-dev-widget-contract">
+        <SectionHeading
+          title="PluginWidgetContract · 数据与动作接口"
+          description="每张工作台卡片实现 PluginWidgetContract：getSnapshot / onAction / onResize / onVisibilityChange；低占用挂起（low-occupancy suspend）时暂停轮询。"
+        />
+        <Card className="overflow-hidden">
+          <div className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
+            <span>方法</span>
+            <span>签名</span>
+            <span>说明</span>
+          </div>
+          {WIDGET_CONTRACT_ROWS.map((r) => (
+            <div
+              key={r.api}
+              className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-2.5"
+            >
+              <span className="font-mono text-[12px] text-ink">{r.api}</span>
+              <span className="break-all font-mono text-[11.5px] text-muted">{r.signature}</span>
+              <span className="text-[12.5px] leading-[1.5] text-body">{r.note}</span>
+            </div>
+          ))}
+        </Card>
+
+        <h3 className="type-title-sm mt-4 text-ink">window.usefulTool.widget · 宿主注入 SDK</h3>
+        <p className="mt-1 text-[12.5px] leading-[1.6] text-muted">
+          宿主向卡片注入 window.usefulTool.widget，提供 emitState / invokeAction / navigateToPlugin / getSize / onSizeChange 五个方法；卡片通过 emitState 上报快照，通过 invokeAction 回传白名单内的 actionId。
+        </p>
+        <Card className="mt-2 overflow-hidden">
+          <div className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
+            <span>方法</span>
+            <span>签名</span>
+            <span>说明</span>
+          </div>
+          {WIDGET_HOST_SDK_ROWS.map((r) => (
+            <div
+              key={r.api}
+              className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-2.5"
+            >
+              <span className="font-mono text-[12px] text-ink">{r.api}</span>
+              <span className="break-all font-mono text-[11.5px] text-muted">{r.signature}</span>
+              <span className="text-[12.5px] leading-[1.5] text-body">{r.note}</span>
             </div>
           ))}
         </Card>
@@ -643,7 +839,7 @@ function DevSpecTab() {
 
       <section>
         <SectionHeading
-          title="v1.2 六项新增权限"
+          title="v1.2 六项权限"
           description="全部 opt-in：安装时逐项向用户确认，仅插件启用期间生效；停用 / 卸载立即回收。"
         />
         <div className="grid grid-cols-2 gap-3">
@@ -722,7 +918,7 @@ function DevSpecTab() {
       </section>
 
       <section>
-        <SectionHeading title="安全红线" description="v1.2 §4.2 · 每条调用都校验，没有例外通道。" />
+        <SectionHeading title="安全红线" description="v1.3 · 每条调用都校验，没有例外通道。" />
         <div className="grid grid-cols-2 gap-2.5">
           {SECURITY_REDLINES.map((r, i) => (
             <Card key={r.title} tone="canvas" className="flex gap-2.5 p-3.5">
@@ -770,6 +966,8 @@ function PluginRow({
   const blocked = blockedReason !== null
   const usable = enabled && !blocked
   const groupLabel = PLUGIN_GROUP_LABELS[plugin.group]
+  const widgets = plugin.manifest.dashboardWidgets ?? []
+  const widgetSizes = Array.from(new Set(widgets.flatMap((widget) => widget.supportedSizes))).map(widgetSizeLabel)
 
   return (
     <Card
@@ -817,6 +1015,29 @@ function PluginRow({
               <Badge tone="amber" className="px-2 py-[2px] text-[12px]">
                 原生绑定
               </Badge>
+            </span>
+          )}
+          <span
+            data-testid={`plugin-widget-count-${plugin.short}`}
+            title={`工作台卡片：${widgets.length} 张`}
+            className="inline-flex items-center rounded-pill border border-hairline bg-surface-soft px-2 py-[2px] text-[12px] leading-[1.4] text-muted"
+          >
+            卡片 {widgets.length}
+          </span>
+          {widgetSizes.length > 0 ? (
+            <span
+              data-testid={`plugin-widget-sizes-${plugin.short}`}
+              title={`工作台卡片支持尺寸：${widgetSizes.join(' / ')}`}
+              className="inline-flex items-center rounded-pill border border-hairline bg-canvas px-2 py-[2px] font-mono text-[11.5px] leading-[1.4] text-muted"
+            >
+              {widgetSizes.join(' / ')}
+            </span>
+          ) : (
+            <span
+              data-testid={`plugin-widget-sizes-${plugin.short}`}
+              className="inline-flex items-center rounded-pill border border-hairline bg-canvas px-2 py-[2px] text-[12px] leading-[1.4] text-muted-soft"
+            >
+              无工作台卡片
             </span>
           )}
           {pinned && (
@@ -1143,7 +1364,7 @@ export function Plugins() {
           <span className="type-caption font-normal text-muted">
             {tab === 'installed'
               ? `共 ${allPlugins.length} 个插件 · 已启用 ${enabledCount} · 已固定侧栏 ${pinnedCount}${blockedCount > 0 ? ` · 策略拦截 ${blockedCount}` : ''}`
-              : 'v1.2 规范 · 权限白名单 · Host IPC SDK'}
+              : 'v1.3 规范 · dashboardWidgets · PluginWidgetContract'}
           </span>
           <Button
             variant="secondary"
@@ -1293,7 +1514,7 @@ export function Plugins() {
       )}
 
       <footer className="mt-9 flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft pt-3 text-[12px] text-muted-soft">
-        <span>Plugin API v1.2 · 宿主 0.1.0 · 预装插件 11 个 · Phase 1.6</span>
+        <span>Plugin API v1.3 · 宿主 0.1.0 · 预装插件 11 个 · Phase 1.7</span>
         <span>{localPlugins.length > 0 ? `本地插件 ${localPlugins.length} 个` : '插件目录：plugins-builtin / 本地插件目录'}</span>
       </footer>
 
@@ -1378,7 +1599,8 @@ export function Plugins() {
           <ul className="mt-2 space-y-1.5 text-[13px] text-body">
             {[
               'manifest.json 必需字段齐全（id / name / version / entry / permissions）',
-              'permissions 与 hostApi 都在 v1.2 白名单内',
+              'permissions 与 hostApi 都在 v1.3 白名单内',
+              'dashboardWidgets 1–2 张：supportedSizes 覆盖 defaultSize，actions 仅 a-z0-9-，poll 的 refreshIntervalMs ≥ 2000',
               'sidebar.group 只能是 network / media / files / system / extra，workspace / platform 拒绝',
               'capabilityScope 默认 sandbox；native 必须声明非空 nativeBindings',
               'http.proxy 必须同时声明非空 allowedHosts',

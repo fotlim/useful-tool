@@ -33,6 +33,9 @@ pub const PERMISSIONS: &[&str] = &[
 pub const SIDEBAR_GROUPS: &[&str] = &["network", "media", "files", "system", "extra"];
 pub const PROTECTED_SIDEBAR_GROUPS: &[&str] = &["workspace", "platform"];
 pub const CAPABILITY_SCOPES: &[&str] = &["sandbox", "native"];
+pub const DASHBOARD_WIDGET_SURFACES: &[&str] = &["control", "telemetry", "content"];
+pub const DASHBOARD_WIDGET_SIZES: &[&str] = &["1x1", "2x1", "1x2", "2x2", "4x1"];
+pub const DASHBOARD_REFRESH_MODES: &[&str] = &["push", "poll", "manual"];
 pub const NATIVE_BINDINGS: &[&str] = &[
     "dpapi:campus-auth",
     "helper:network",
@@ -58,6 +61,55 @@ pub struct PluginSidebar {
     pub default_pinned: Option<bool>,
     #[serde(default)]
     pub group: Option<String>,
+}
+
+/// One `dashboardWidgets[]` entry (PLUGIN_SPEC v1.3 / Phase 1.7).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DashboardWidgetSpec {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub entry: String,
+    pub surface: String,
+    pub supported_sizes: Vec<String>,
+    pub default_size: String,
+    pub default_visible: bool,
+    pub order: Option<i32>,
+    pub refresh_mode: String,
+    pub refresh_interval_ms: Option<u64>,
+    pub actions: Vec<String>,
+}
+
+impl Default for DashboardWidgetSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            description: String::new(),
+            entry: String::new(),
+            surface: String::new(),
+            supported_sizes: Vec::new(),
+            default_size: String::new(),
+            default_visible: false,
+            order: None,
+            refresh_mode: String::new(),
+            refresh_interval_ms: None,
+            actions: Vec::new(),
+        }
+    }
+}
+
+impl DashboardWidgetSpec {
+    /// Canvas key of this widget: `<pluginId>:<widgetId>`.
+    pub fn global_key(&self, plugin_id: &str) -> String {
+        widget_global_key(plugin_id, &self.id)
+    }
+}
+
+/// Global key shared by host layout entries (`DashboardCardLayout.key`) and manifests.
+pub fn widget_global_key(plugin_id: &str, widget_id: &str) -> String {
+    format!("{plugin_id}:{widget_id}")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -88,6 +140,8 @@ pub struct PluginManifest {
     pub allowed_hosts: Vec<String>,
     #[serde(default)]
     pub executable: Option<String>,
+    #[serde(default)]
+    pub dashboard_widgets: Vec<DashboardWidgetSpec>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -110,6 +164,7 @@ pub struct PluginView {
     pub capability_scope: String,
     pub native_bindings: Vec<String>,
     pub keywords: Vec<String>,
+    pub dashboard_widgets: Vec<DashboardWidgetSpec>,
     pub policy_blocked: bool,
     pub policy_errors: Vec<String>,
 }
@@ -296,6 +351,89 @@ pub fn valid_allowed_host(host: &str) -> bool {
     true
 }
 
+fn valid_widget_action(action: &str) -> bool {
+    !action.is_empty()
+        && action
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Validate the PLUGIN_SPEC v1.3 `dashboardWidgets[]` block. Every manifest with a
+/// front-end `entry` must co-design 1..=2 dashboard widgets for the Bento workspace.
+fn validate_dashboard_widgets(manifest: &PluginManifest, errors: &mut Vec<String>) {
+    let count = manifest.dashboard_widgets.len();
+    if !manifest.entry.is_empty() && !(1..=2).contains(&count) {
+        errors.push("dashboardWidgets must contain 1..=2 item(s)".into());
+    }
+
+    let mut seen_ids = std::collections::HashSet::new();
+    for (index, widget) in manifest.dashboard_widgets.iter().enumerate() {
+        let at = format!("dashboardWidgets[{index}]");
+        let id_valid = !widget.id.is_empty()
+            && widget
+                .id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !id_valid {
+            errors.push(format!("{at}.id must be non-empty lowercase a-z0-9-"));
+        } else if !seen_ids.insert(widget.id.as_str()) {
+            errors.push(format!("duplicate dashboardWidgets id: {}", widget.id));
+        }
+        if widget.title.trim().is_empty() {
+            errors.push(format!("{at}.title is required"));
+        }
+        if widget.description.trim().is_empty() {
+            errors.push(format!("{at}.description is required"));
+        }
+        if !is_safe_relative(&widget.entry) {
+            errors.push("widget.entry must be a safe relative path without traversal".into());
+        }
+        if !DASHBOARD_WIDGET_SURFACES.contains(&widget.surface.as_str()) {
+            errors.push(format!(
+                "invalid dashboardWidgets surface: {}",
+                widget.surface
+            ));
+        }
+        if widget.supported_sizes.is_empty() {
+            errors.push("supportedSizes must be non-empty".into());
+        }
+        let mut seen_sizes = std::collections::HashSet::new();
+        for size in &widget.supported_sizes {
+            if !DASHBOARD_WIDGET_SIZES.contains(&size.as_str()) {
+                errors.push(format!("invalid dashboardWidget size: {size}"));
+            } else if !seen_sizes.insert(size.as_str()) {
+                errors.push(format!("duplicate supportedSizes: {size}"));
+            }
+        }
+        if !DASHBOARD_WIDGET_SIZES.contains(&widget.default_size.as_str())
+            || !widget.supported_sizes.contains(&widget.default_size)
+        {
+            errors.push("defaultSize must be in supportedSizes".into());
+        }
+        if !DASHBOARD_REFRESH_MODES.contains(&widget.refresh_mode.as_str()) {
+            errors.push(format!(
+                "invalid dashboardWidgets refreshMode: {}",
+                widget.refresh_mode
+            ));
+        }
+        if widget.refresh_mode == "poll" {
+            if widget.refresh_interval_ms.is_none_or(|ms| ms < 2000) {
+                errors.push("refreshIntervalMs must be >= 2000 when refreshMode is poll".into());
+            }
+        } else if widget.refresh_interval_ms.is_some_and(|ms| ms < 2000) {
+            errors.push("refreshIntervalMs must be >= 2000".into());
+        }
+        let mut seen_actions = std::collections::HashSet::new();
+        for action in &widget.actions {
+            if !valid_widget_action(action) {
+                errors.push(format!("invalid dashboardWidget action: {action}"));
+            } else if !seen_actions.insert(action.as_str()) {
+                errors.push(format!("duplicate dashboardWidget action: {action}"));
+            }
+        }
+    }
+}
+
 pub fn validate_manifest(manifest: &PluginManifest, dir: &Path) -> Vec<String> {
     let mut e = Vec::new();
     let valid_id = !manifest.id.is_empty()
@@ -422,6 +560,7 @@ pub fn validate_manifest(manifest: &PluginManifest, dir: &Path) -> Vec<String> {
             e.push("executable must be a relative path inside the plugin directory".into());
         }
     }
+    validate_dashboard_widgets(manifest, &mut e);
     e
 }
 
@@ -473,6 +612,7 @@ pub fn scan_plugins_with_origin(root: &Path, origin: PluginOrigin) -> Vec<Plugin
                         .to_string(),
                     native_bindings: m.native_bindings.clone(),
                     keywords: m.keywords.clone().unwrap_or_default(),
+                    dashboard_widgets: m.dashboard_widgets.clone(),
                     policy_blocked: false,
                     policy_errors: vec![],
                 });
@@ -499,6 +639,7 @@ pub fn scan_plugins_with_origin(root: &Path, origin: PluginOrigin) -> Vec<Plugin
                 capability_scope: "sandbox".into(),
                 native_bindings: vec![],
                 keywords: vec![],
+                dashboard_widgets: vec![],
                 policy_blocked: false,
                 policy_errors: vec![],
             }),
@@ -603,6 +744,11 @@ mod tests {
                 p.id
             );
             assert!(!p.keywords.is_empty(), "{} needs search keywords", p.id);
+            assert!(
+                (1..=2).contains(&p.dashboard_widgets.len()),
+                "{} must declare 1..=2 dashboardWidgets",
+                p.id
+            );
             assert!(!p.policy_blocked);
             assert!(p.policy_errors.is_empty());
             assert!(p.allowed_hosts.is_empty());
@@ -703,6 +849,7 @@ mod tests {
             host_api: vec!["nope".into()],
             allowed_hosts: vec![],
             executable: None,
+            dashboard_widgets: vec![valid_widget()],
         };
         let errs = validate_manifest(&m, Path::new("."));
         assert!(errs.len() >= 4);
@@ -717,6 +864,23 @@ mod tests {
         std::fs::create_dir_all(dir.join("ui")).unwrap();
         std::fs::write(dir.join("ui").join("index.html"), "<html></html>").unwrap();
         dir
+    }
+
+    fn valid_widget() -> DashboardWidgetSpec {
+        DashboardWidgetSpec {
+            id: "test-widget".into(),
+            title: "Test Widget".into(),
+            description: "A widget used by the plugin validator tests.".into(),
+            entry: "widgets/test-widget.html".into(),
+            surface: "control".into(),
+            supported_sizes: vec!["1x1".into(), "2x1".into()],
+            default_size: "1x1".into(),
+            default_visible: false,
+            order: Some(10),
+            refresh_mode: "manual".into(),
+            refresh_interval_ms: None,
+            actions: vec!["do-thing".into()],
+        }
     }
 
     fn manifest_with(permissions: &[&str], allowed_hosts: &[&str]) -> PluginManifest {
@@ -736,6 +900,7 @@ mod tests {
             host_api: vec![],
             allowed_hosts: allowed_hosts.iter().map(|h| (*h).to_string()).collect(),
             executable: None,
+            dashboard_widgets: vec![valid_widget()],
         }
     }
 
@@ -956,6 +1121,7 @@ mod tests {
             capability_scope: capability_scope.into(),
             native_bindings: native_bindings.iter().map(|b| (*b).to_string()).collect(),
             keywords: vec![],
+            dashboard_widgets: vec![valid_widget()],
             policy_blocked: false,
             policy_errors: vec![],
         }
@@ -1278,5 +1444,529 @@ mod tests {
             m.keywords,
             Some(vec!["测试".to_string(), "test".to_string()])
         );
+    }
+
+    fn widget_manifest(widgets: Vec<DashboardWidgetSpec>) -> PluginManifest {
+        let mut m = manifest_with(&[], &[]);
+        m.dashboard_widgets = widgets;
+        m
+    }
+
+    fn widget_with_id(id: &str) -> DashboardWidgetSpec {
+        let mut w = valid_widget();
+        w.id = id.into();
+        w.entry = format!("widgets/{id}.html");
+        w
+    }
+
+    #[test]
+    fn dashboard_widgets_are_required_and_capped_at_two() {
+        let dir = temp_plugin_dir("widgets-count");
+        let empty = widget_manifest(vec![]);
+        let errs = validate_manifest(&empty, &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "dashboardWidgets must contain 1..=2 item(s)"),
+            "{errs:?}"
+        );
+
+        let two = widget_manifest(vec![valid_widget(), widget_with_id("test-widget-2")]);
+        let errs = validate_manifest(&two, &dir);
+        assert!(errs.is_empty(), "{errs:?}");
+
+        let three = widget_manifest(vec![
+            valid_widget(),
+            widget_with_id("test-widget-2"),
+            widget_with_id("test-widget-3"),
+        ]);
+        let errs = validate_manifest(&three, &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "dashboardWidgets must contain 1..=2 item(s)"),
+            "{errs:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dashboard_widgets_reject_bad_ids_titles_and_descriptions() {
+        let dir = temp_plugin_dir("widgets-fields");
+        for id in ["", "Bad-Id", "bad_id", "bad id"] {
+            let m = widget_manifest(vec![widget_with_id(id)]);
+            let errs = validate_manifest(&m, &dir);
+            assert!(
+                errs.iter().any(|e| e.contains(".id must be")),
+                "{id:?}: {errs:?}"
+            );
+        }
+        let duplicate = widget_manifest(vec![valid_widget(), valid_widget()]);
+        let errs = validate_manifest(&duplicate, &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "duplicate dashboardWidgets id: test-widget"),
+            "{errs:?}"
+        );
+
+        let mut blank_title = valid_widget();
+        blank_title.title = " ".into();
+        let errs = validate_manifest(&widget_manifest(vec![blank_title]), &dir);
+        assert!(errs
+            .iter()
+            .any(|e| e == "dashboardWidgets[0].title is required"));
+
+        let mut blank_description = valid_widget();
+        blank_description.description = "".into();
+        let errs = validate_manifest(&widget_manifest(vec![blank_description]), &dir);
+        assert!(errs
+            .iter()
+            .any(|e| e == "dashboardWidgets[0].description is required"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dashboard_widgets_reject_bad_sizes_and_default_size() {
+        let dir = temp_plugin_dir("widgets-sizes");
+        let mut empty_sizes = valid_widget();
+        empty_sizes.supported_sizes.clear();
+        let errs = validate_manifest(&widget_manifest(vec![empty_sizes]), &dir);
+        assert!(errs.iter().any(|e| e == "supportedSizes must be non-empty"));
+
+        let mut bad_size = valid_widget();
+        bad_size.supported_sizes = vec!["1x1".into(), "3x3".into()];
+        let errs = validate_manifest(&widget_manifest(vec![bad_size]), &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "invalid dashboardWidget size: 3x3"),
+            "{errs:?}"
+        );
+
+        let mut duplicate = valid_widget();
+        duplicate.supported_sizes = vec!["1x1".into(), "1x1".into()];
+        let errs = validate_manifest(&widget_manifest(vec![duplicate]), &dir);
+        assert!(
+            errs.iter().any(|e| e == "duplicate supportedSizes: 1x1"),
+            "{errs:?}"
+        );
+
+        let mut default_not_supported = valid_widget();
+        default_not_supported.default_size = "2x2".into();
+        let errs = validate_manifest(&widget_manifest(vec![default_not_supported]), &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "defaultSize must be in supportedSizes"),
+            "{errs:?}"
+        );
+
+        let mut default_invalid = valid_widget();
+        default_invalid.default_size = "3x3".into();
+        let errs = validate_manifest(&widget_manifest(vec![default_invalid]), &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "defaultSize must be in supportedSizes"),
+            "{errs:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dashboard_widgets_validate_surface_and_refresh_mode() {
+        let dir = temp_plugin_dir("widgets-surface-refresh");
+        for surface in DASHBOARD_WIDGET_SURFACES {
+            let mut w = valid_widget();
+            w.surface = (*surface).into();
+            assert!(validate_manifest(&widget_manifest(vec![w]), &dir).is_empty());
+        }
+        let mut bad_surface = valid_widget();
+        bad_surface.surface = "chart".into();
+        let errs = validate_manifest(&widget_manifest(vec![bad_surface]), &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "invalid dashboardWidgets surface: chart"),
+            "{errs:?}"
+        );
+
+        let mut bad_mode = valid_widget();
+        bad_mode.refresh_mode = "auto".into();
+        let errs = validate_manifest(&widget_manifest(vec![bad_mode]), &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "invalid dashboardWidgets refreshMode: auto"),
+            "{errs:?}"
+        );
+
+        let mut poll_missing = valid_widget();
+        poll_missing.refresh_mode = "poll".into();
+        let errs = validate_manifest(&widget_manifest(vec![poll_missing.clone()]), &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "refreshIntervalMs must be >= 2000 when refreshMode is poll"),
+            "{errs:?}"
+        );
+        poll_missing.refresh_interval_ms = Some(1999);
+        let errs = validate_manifest(&widget_manifest(vec![poll_missing.clone()]), &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "refreshIntervalMs must be >= 2000 when refreshMode is poll"),
+            "{errs:?}"
+        );
+        poll_missing.refresh_interval_ms = Some(2000);
+        assert!(validate_manifest(&widget_manifest(vec![poll_missing]), &dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dashboard_widgets_validate_entry_and_actions() {
+        let dir = temp_plugin_dir("widgets-entry-actions");
+        for entry in [
+            "../evil.html",
+            "/abs.html",
+            "C:\\abs.html",
+            "widgets\\..\\x.html",
+            "",
+        ] {
+            let mut w = valid_widget();
+            w.entry = entry.into();
+            let errs = validate_manifest(&widget_manifest(vec![w]), &dir);
+            assert!(
+                errs.iter()
+                    .any(|e| e == "widget.entry must be a safe relative path without traversal"),
+                "{entry:?}: {errs:?}"
+            );
+        }
+        let mut no_actions = valid_widget();
+        no_actions.actions.clear();
+        assert!(validate_manifest(&widget_manifest(vec![no_actions]), &dir).is_empty());
+
+        for action in ["Do Thing", "do_thing", "", "UPPER"] {
+            let mut w = valid_widget();
+            w.actions = vec![action.into()];
+            let errs = validate_manifest(&widget_manifest(vec![w]), &dir);
+            assert!(
+                errs.iter()
+                    .any(|e| e == &format!("invalid dashboardWidget action: {action}")),
+                "{action:?}: {errs:?}"
+            );
+        }
+        let mut duplicate = valid_widget();
+        duplicate.actions = vec!["do-thing".into(), "do-thing".into()];
+        let errs = validate_manifest(&widget_manifest(vec![duplicate]), &dir);
+        assert!(
+            errs.iter()
+                .any(|e| e == "duplicate dashboardWidget action: do-thing"),
+            "{errs:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn widget_global_key_and_widget_defaults() {
+        assert_eq!(
+            widget_global_key("useful.campus-auth", "campus-auth"),
+            "useful.campus-auth:campus-auth"
+        );
+        let w = valid_widget();
+        assert_eq!(
+            w.global_key("useful.test-plugin"),
+            "useful.test-plugin:test-widget"
+        );
+        let d = DashboardWidgetSpec::default();
+        assert!(d.id.is_empty() && d.title.is_empty() && d.description.is_empty());
+        assert!(d.entry.is_empty() && d.surface.is_empty());
+        assert!(d.supported_sizes.is_empty() && d.default_size.is_empty());
+        assert!(!d.default_visible && d.order.is_none());
+        assert!(d.refresh_mode.is_empty() && d.refresh_interval_ms.is_none());
+        assert!(d.actions.is_empty());
+        assert_eq!(
+            DASHBOARD_WIDGET_SURFACES,
+            &["control", "telemetry", "content"]
+        );
+        assert_eq!(DASHBOARD_WIDGET_SIZES, &["1x1", "2x1", "1x2", "2x2", "4x1"]);
+        assert_eq!(DASHBOARD_REFRESH_MODES, &["push", "poll", "manual"]);
+    }
+
+    #[test]
+    fn builtin_dashboard_widgets_match_v13_spec() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins-builtin");
+        let list = scan_plugins(&root);
+        assert_eq!(list.len(), 11);
+        let expected: [(
+            &str,
+            &str,
+            &str,
+            &str,
+            &str,
+            &[&str],
+            &str,
+            bool,
+            i32,
+            &str,
+            Option<u64>,
+            &[&str],
+        ); 11] = [
+            (
+                "useful.campus-auth",
+                "campus-auth",
+                "校园网认证",
+                "当前认证状态与心跳，一键重连或断开。",
+                "control",
+                &["1x1", "2x1"],
+                "1x1",
+                true,
+                10,
+                "poll",
+                Some(5000),
+                &["reconnect", "disconnect"],
+            ),
+            (
+                "useful.network-tools",
+                "network-tools",
+                "网络快修与端口",
+                "一键刷新 DNS、切换 Hosts 与端口占用概览。",
+                "control",
+                &["1x1", "2x1"],
+                "1x1",
+                false,
+                30,
+                "manual",
+                None,
+                &["flush-dns", "switch-hosts"],
+            ),
+            (
+                "useful.video-downloader",
+                "video-downloader",
+                "快捷视频解析",
+                "粘贴视频链接，快捷解析清晰度与字幕。",
+                "content",
+                &["2x1", "4x1"],
+                "2x1",
+                false,
+                40,
+                "manual",
+                None,
+                &["quick-parse"],
+            ),
+            (
+                "useful.ncm-unlock",
+                "ncm-unlock",
+                "NCM 快捷解锁",
+                "选择 .ncm 文件，快速解锁为通用音频。",
+                "content",
+                &["1x1", "2x1"],
+                "1x1",
+                false,
+                50,
+                "manual",
+                None,
+                &["pick-ncm"],
+            ),
+            (
+                "useful.cloud-drive",
+                "cloud-drive",
+                "多网盘与 WebDAV",
+                "网盘挂载状态与 WebDAV 服务快捷开关。",
+                "control",
+                &["1x1", "2x1"],
+                "1x1",
+                false,
+                60,
+                "manual",
+                None,
+                &["toggle-webdav"],
+            ),
+            (
+                "useful.file-converter",
+                "file-converter",
+                "格式快转",
+                "选择格式，调用 FFmpeg / Pandoc 快速转换。",
+                "content",
+                &["1x1", "2x1"],
+                "1x1",
+                false,
+                70,
+                "manual",
+                None,
+                &["pick-convert"],
+            ),
+            (
+                "useful.bookmarks",
+                "bookmarks",
+                "常用书签 · 快捷启动",
+                "最近书签快捷入口，点击直接打开。",
+                "content",
+                &["2x1", "2x2", "4x1"],
+                "2x2",
+                true,
+                20,
+                "manual",
+                None,
+                &["open-bookmark"],
+            ),
+            (
+                "useful.startup-manager",
+                "startup-manager",
+                "开机项概览",
+                "开机启动项数量与风险概览，一键重新扫描。",
+                "control",
+                &["1x1", "2x1"],
+                "1x1",
+                false,
+                80,
+                "manual",
+                None,
+                &["rescan-startup"],
+            ),
+            (
+                "useful.hash-check",
+                "hash-check",
+                "文件哈希快验",
+                "选择文件，快速计算 MD5 / SHA1 / SHA256。",
+                "content",
+                &["1x1", "2x1"],
+                "1x1",
+                false,
+                90,
+                "manual",
+                None,
+                &["pick-file-hash"],
+            ),
+            (
+                "useful.lan-share",
+                "lan-share",
+                "局域网快传",
+                "局域网快传状态、接收开关与地址复制。",
+                "control",
+                &["1x1", "2x1"],
+                "1x1",
+                false,
+                100,
+                "manual",
+                None,
+                &["toggle-receive", "copy-addr"],
+            ),
+            (
+                "useful.qr-kit",
+                "qr-kit",
+                "快捷二维码",
+                "从剪贴板生成二维码，或快速识别图片二维码。",
+                "content",
+                &["1x1", "2x1"],
+                "1x1",
+                false,
+                110,
+                "manual",
+                None,
+                &["from-clipboard"],
+            ),
+        ];
+        let mut total = 0;
+        for (
+            plugin_id,
+            id,
+            title,
+            description,
+            surface,
+            sizes,
+            default_size,
+            default_visible,
+            order,
+            refresh_mode,
+            refresh_interval_ms,
+            actions,
+        ) in expected
+        {
+            let p = list
+                .iter()
+                .find(|p| p.id == plugin_id)
+                .unwrap_or_else(|| panic!("missing builtin: {plugin_id}"));
+            assert_eq!(p.dashboard_widgets.len(), 1, "{plugin_id} widget count");
+            let w = &p.dashboard_widgets[0];
+            assert_eq!(w.id, id, "{plugin_id} widget id");
+            assert_eq!(w.title, title, "{plugin_id} widget title");
+            assert_eq!(w.description, description, "{plugin_id} widget description");
+            assert_eq!(w.surface, surface, "{plugin_id} widget surface");
+            assert_eq!(
+                w.supported_sizes,
+                sizes.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
+                "{plugin_id} widget sizes"
+            );
+            assert_eq!(
+                w.default_size, default_size,
+                "{plugin_id} widget default size"
+            );
+            assert_eq!(
+                w.default_visible, default_visible,
+                "{plugin_id} defaultVisible"
+            );
+            assert_eq!(w.order, Some(order), "{plugin_id} widget order");
+            assert_eq!(w.refresh_mode, refresh_mode, "{plugin_id} refreshMode");
+            assert_eq!(
+                w.refresh_interval_ms, refresh_interval_ms,
+                "{plugin_id} refreshIntervalMs"
+            );
+            assert_eq!(
+                w.actions,
+                actions.iter().map(|a| (*a).to_string()).collect::<Vec<_>>(),
+                "{plugin_id} widget actions"
+            );
+            assert_eq!(w.global_key(plugin_id), widget_global_key(plugin_id, id));
+            assert!(
+                Path::new(&p.dir).join(&w.entry).is_file(),
+                "{plugin_id} widget view missing: {}",
+                w.entry
+            );
+            total += 1;
+        }
+        assert_eq!(total, 11);
+        let mut visible: Vec<&str> = list
+            .iter()
+            .flat_map(|p| p.dashboard_widgets.iter())
+            .filter(|w| w.default_visible)
+            .map(|w| w.id.as_str())
+            .collect();
+        visible.sort();
+        assert_eq!(visible, vec!["bookmarks", "campus-auth"]);
+    }
+
+    #[test]
+    fn deserializes_v17_dashboard_widgets_in_camel_case() {
+        let raw = r#"{
+            "id": "useful.test-plugin",
+            "name": "Test",
+            "version": "1.0.0",
+            "description": "test",
+            "entry": "ui/index.html",
+            "dashboardWidgets": [{
+                "id": "campus-auth",
+                "title": "校园网认证",
+                "description": "当前认证状态与心跳，一键重连或断开。",
+                "entry": "widgets/campus-auth.html",
+                "surface": "control",
+                "supportedSizes": ["1x1", "2x1"],
+                "defaultSize": "1x1",
+                "defaultVisible": true,
+                "order": 10,
+                "refreshMode": "poll",
+                "refreshIntervalMs": 5000,
+                "actions": ["reconnect", "disconnect"]
+            }]
+        }"#;
+        let m: PluginManifest = serde_json::from_str(raw).unwrap();
+        assert_eq!(m.dashboard_widgets.len(), 1);
+        let w = &m.dashboard_widgets[0];
+        assert_eq!(w.id, "campus-auth");
+        assert_eq!(w.supported_sizes, vec!["1x1", "2x1"]);
+        assert_eq!(w.default_size, "1x1");
+        assert!(w.default_visible);
+        assert_eq!(w.order, Some(10));
+        assert_eq!(w.refresh_mode, "poll");
+        assert_eq!(w.refresh_interval_ms, Some(5000));
+        assert_eq!(w.actions, vec!["reconnect", "disconnect"]);
+        assert_eq!(w.global_key(&m.id), "useful.test-plugin:campus-auth");
+        let json = serde_json::to_value(w).unwrap();
+        assert!(json.get("supportedSizes").is_some());
+        assert!(json.get("defaultSize").is_some());
+        assert!(json.get("defaultVisible").is_some());
+        assert!(json.get("refreshMode").is_some());
+        assert!(json.get("refreshIntervalMs").is_some());
     }
 }

@@ -11,5 +11,20 @@
   "nativeBindings": ["sidecar:ncmdump"],
   "permissions": ["fs.read", "fs.write", "process.exec"],
   "hostApi": ["theme.tokens"],
-  "keywords": ["ncmdump", "ncm", "网易云", "音乐解锁", "音乐", "ncm-unlock"]
+  "keywords": ["ncmdump", "ncm", "网易云", "音乐解锁", "音乐", "ncm-unlock"],
+  "dashboardWidgets": [
+    {
+      "id": "ncm-unlock",
+      "title": "NCM 快捷解锁",
+      "description": "选择 .ncm 文件，快速解锁为通用音频。",
+      "entry": "widgets/ncm-unlock.html",
+      "surface": "content",
+      "supportedSizes": ["1x1", "2x1"],
+      "defaultSize": "1x1",
+      "defaultVisible": false,
+      "order": 50,
+      "refreshMode": "manual",
+      "actions": ["pick-ncm"]
+    }
+  ]
 }

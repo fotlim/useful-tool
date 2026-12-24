@@ -10,5 +10,20 @@
   "capabilityScope": "sandbox",
   "permissions": ["fs.read", "clipboard.write"],
   "hostApi": ["theme.tokens"],
-  "keywords": ["哈希", "md5", "sha1", "sha256", "校验", "hash"]
+  "keywords": ["哈希", "md5", "sha1", "sha256", "校验", "hash"],
+  "dashboardWidgets": [
+    {
+      "id": "hash-check",
+      "title": "文件哈希快验",
+      "description": "选择文件，快速计算 MD5 / SHA1 / SHA256。",
+      "entry": "widgets/hash-check.html",
+      "surface": "content",
+      "supportedSizes": ["1x1", "2x1"],
+      "defaultSize": "1x1",
+      "defaultVisible": false,
+      "order": 90,
+      "refreshMode": "manual",
+      "actions": ["pick-file-hash"]
+    }
+  ]
 }

@@ -11,5 +11,20 @@
   "nativeBindings": ["registry:startup", "helper:autostart"],
   "permissions": ["storage.kv"],
   "hostApi": ["theme.tokens"],
-  "keywords": ["启动项", "注册表", "开机", "自启", "startup"]
+  "keywords": ["启动项", "注册表", "开机", "自启", "startup"],
+  "dashboardWidgets": [
+    {
+      "id": "startup-manager",
+      "title": "开机项概览",
+      "description": "开机启动项数量与风险概览，一键重新扫描。",
+      "entry": "widgets/startup-manager.html",
+      "surface": "control",
+      "supportedSizes": ["1x1", "2x1"],
+      "defaultSize": "1x1",
+      "defaultVisible": false,
+      "order": 80,
+      "refreshMode": "manual",
+      "actions": ["rescan-startup"]
+    }
+  ]
 }

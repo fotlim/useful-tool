@@ -11,5 +11,20 @@
   "nativeBindings": ["sidecar:yt-dlp"],
   "permissions": ["fs.write", "process.exec"],
   "hostApi": ["theme.tokens"],
-  "keywords": ["yt-dlp", "视频下载", "网页视频", "bilibili", "字幕", "video"]
+  "keywords": ["yt-dlp", "视频下载", "网页视频", "bilibili", "字幕", "video"],
+  "dashboardWidgets": [
+    {
+      "id": "video-downloader",
+      "title": "快捷视频解析",
+      "description": "粘贴视频链接，快捷解析清晰度与字幕。",
+      "entry": "widgets/video-downloader.html",
+      "surface": "content",
+      "supportedSizes": ["2x1", "4x1"],
+      "defaultSize": "2x1",
+      "defaultVisible": false,
+      "order": 40,
+      "refreshMode": "manual",
+      "actions": ["quick-parse"]
+    }
+  ]
 }
