@@ -181,6 +181,16 @@ impl Aria2Client {
             .map(|_| ())
     }
 
+    pub async fn remove_download_result(&self, gid: &str) -> Result<(), String> {
+        self.call("aria2.removeDownloadResult", vec![json!(gid)])
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn save_session(&self) -> Result<(), String> {
+        self.call("aria2.saveSession", vec![]).await.map(|_| ())
+    }
+
     pub async fn tell_active(&self) -> Result<Value, String> {
         self.call("aria2.tellActive", vec![]).await
     }
@@ -378,6 +388,42 @@ fn ensure_conf_value(label: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Generate a cryptographically random aria2 RPC token: 32 lowercase hex
+/// characters (128 bits of entropy from UUID v4).
+pub fn generate_aria2_rpc_secret() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// Ensure the aria2 `rpc-secret` setting is non-empty.
+///
+/// Returns `true` when a fresh random token was generated. The caller is
+/// responsible for persisting the mutated config — `aria2_start` does this via
+/// [`ensure_aria2_rpc_secret_persisted`] before spawning the managed engine.
+pub fn ensure_aria2_rpc_secret(settings: &mut Aria2Config) -> bool {
+    if !settings.rpc_secret.trim().is_empty() {
+        return false;
+    }
+    settings.rpc_secret = generate_aria2_rpc_secret();
+    true
+}
+
+/// Generate (when empty) and persist the aria2 RPC secret through `AppState`.
+///
+/// This is the exact path used by the `aria2_start` command, so the JSON-RPC
+/// client and the synthesized `aria2.conf` always share one non-empty token.
+pub fn ensure_aria2_rpc_secret_persisted(state: &AppState) -> Result<bool, String> {
+    let mut guard = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    if !ensure_aria2_rpc_secret(&mut guard.engine_settings.aria2c) {
+        return Ok(false);
+    }
+    let snapshot = guard.clone();
+    drop(guard);
+    state
+        .save(&snapshot)
+        .map_err(|err| format!("E_CONFIG_SAVE: 保存 aria2 RPC secret 失败：{err}"))?;
+    Ok(true)
+}
+
 /// Managed-mode runtime paths prepared before spawning `aria2c`.
 #[derive(Clone, Debug)]
 struct Aria2RuntimePaths {
@@ -476,6 +522,12 @@ pub fn synthesize_aria2_conf(
     let mut entries: Vec<(String, String)> = vec![
         ("continue".to_string(), "true".to_string()),
         ("file-allocation".to_string(), "prealloc".to_string()),
+        // BitTorrent defaults: DHT / local peer discovery / PEX / follow
+        // torrent files are the Motrix-class baseline for magnet + .torrent.
+        ("enable-dht".to_string(), "true".to_string()),
+        ("bt-enable-lpd".to_string(), "true".to_string()),
+        ("enable-peer-exchange".to_string(), "true".to_string()),
+        ("follow-torrent".to_string(), "true".to_string()),
     ];
 
     for (idx, raw_line) in advanced.raw_config.lines().enumerate() {
@@ -506,7 +558,14 @@ pub fn synthesize_aria2_conf(
         upsert_conf(&mut entries, key, value);
     }
 
-    ensure_conf_value("rpc-secret", &settings.rpc_secret)?;
+    let rpc_secret = settings.rpc_secret.trim().to_string();
+    if rpc_secret.is_empty() {
+        return Err(
+            "E_INVALID_CONFIG: rpc-secret 为空；请先由 aria2_start 生成并持久化随机令牌"
+                .to_string(),
+        );
+    }
+    ensure_conf_value("rpc-secret", &rpc_secret)?;
     ensure_conf_value("dir", download_dir)?;
     ensure_conf_value("user-agent", &settings.user_agent)?;
     let session_file = session_path.display().to_string();
@@ -517,7 +576,7 @@ pub fn synthesize_aria2_conf(
     upsert_conf(&mut entries, "enable-rpc", "true");
     upsert_conf(&mut entries, "rpc-listen-all", "false");
     upsert_conf(&mut entries, "rpc-listen-port", &rpc_port.to_string());
-    upsert_conf(&mut entries, "rpc-secret", &settings.rpc_secret);
+    upsert_conf(&mut entries, "rpc-secret", &rpc_secret);
     upsert_conf(&mut entries, "dir", download_dir);
     upsert_conf(
         &mut entries,
@@ -546,6 +605,15 @@ pub fn synthesize_aria2_conf(
     upsert_conf(&mut entries, "input-file", &session_file);
     upsert_conf(&mut entries, "save-session", &session_file);
     upsert_conf(&mut entries, "save-session-interval", "30");
+
+    // Reuse the cleaned result of the existing tracker-sync logic. The file is
+    // written by `aria2_sync_trackers` next to the managed session file.
+    let loaded_trackers = load_persisted_trackers(session_path);
+    if !loaded_trackers.is_empty() {
+        let joined = loaded_trackers.join(",");
+        ensure_conf_value("bt-tracker", &joined)?;
+        upsert_conf(&mut entries, "bt-tracker", &joined);
+    }
 
     let text = entries
         .into_iter()
@@ -1430,16 +1498,25 @@ pub async fn aria2_start(
     state: State<'_, AppState>,
     sm: State<'_, SidecarManager>,
 ) -> Result<Aria2State, String> {
+    let mode = {
+        let guard = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .engine_settings
+            .aria2c
+            .mode
+            .trim()
+            .to_ascii_lowercase()
+    };
+    // Managed mode writes `rpc-secret` into aria2.conf; an empty secret would
+    // disable RPC auth entirely. Generate + persist it before reading config so
+    // the client and the conf file use the exact same token.
+    if mode == "managed" {
+        ensure_aria2_rpc_secret_persisted(&state)?;
+    }
     let config = {
         let guard = state.config.lock().unwrap_or_else(|e| e.into_inner());
         guard.clone()
     };
-    let mode = config
-        .engine_settings
-        .aria2c
-        .mode
-        .trim()
-        .to_ascii_lowercase();
     match mode.as_str() {
         "external" => start_external(&app, &config.engine_settings.aria2c).await,
         "managed" => start_managed(&app, &state, &sm, &config).await,
@@ -1560,6 +1637,11 @@ async fn collect_tasks(client: &Aria2Client) -> Result<Vec<Aria2Task>, String> {
         if let Some(arr) = block.as_array() {
             for value in arr {
                 let task = normalize_task(value);
+                // `removed` results are tombstones produced by removeDownloadResult;
+                // they must never show up in the task list.
+                if task.status == "removed" {
+                    continue;
+                }
                 if seen.insert(task.gid.clone()) {
                     tasks.push(task);
                 }
@@ -1622,6 +1704,116 @@ pub fn decode_torrent_base64(input: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Maximum accepted `.torrent` file size (32 MB).
+pub const MAX_TORRENT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Validate that `path` has a case-insensitive `.torrent` extension.
+pub fn validate_torrent_extension(path: &Path) -> Result<(), String> {
+    let is_torrent = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("torrent"))
+        .unwrap_or(false);
+    if !is_torrent {
+        return Err(format!(
+            "E_INVALID_TORRENT: 仅支持 .torrent 文件：{}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Parse a user-supplied `.torrent` path (trimmed, extension-validated).
+pub fn parse_torrent_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("E_INVALID_REQUEST: 种子文件路径不能为空".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    validate_torrent_extension(&path)?;
+    Ok(path)
+}
+
+/// Read a `.torrent` file after validating extension, type, emptiness and the
+/// maximum byte size. The limit is a parameter so tests can exercise the
+/// oversize branch with a tiny temporary file.
+pub fn read_torrent_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    validate_torrent_extension(path)?;
+    let meta = std::fs::metadata(path).map_err(|err| {
+        format!(
+            "E_INVALID_TORRENT: 无法读取种子文件 {}：{err}",
+            path.display()
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(format!(
+            "E_INVALID_TORRENT: 路径不是文件：{}",
+            path.display()
+        ));
+    }
+    if meta.len() == 0 {
+        return Err(format!(
+            "E_INVALID_TORRENT: 种子文件为空：{}",
+            path.display()
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "E_INVALID_TORRENT: 种子文件过大（{} 字节，上限 {} 字节）：{}",
+            meta.len(),
+            max_bytes,
+            path.display()
+        ));
+    }
+    std::fs::read(path).map_err(|err| format!("E_INVALID_TORRENT: 读取种子文件失败：{err}"))
+}
+
+/// Encode torrent bytes for the aria2.addTorrent JSON-RPC parameter.
+pub fn encode_torrent_base64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// Build aria2.addTorrent options: directory, split/connections and optional
+/// per-task speed limits (KB/s, same unit as the GUI sliders).
+pub fn build_torrent_options(
+    settings: &Aria2Config,
+    default_dir: &str,
+    dir: Option<&str>,
+    download_limit_kbps: Option<u32>,
+    upload_limit_kbps: Option<u32>,
+) -> Value {
+    let mut opts = Map::new();
+    let target_dir = dir
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| default_dir.trim());
+    if !target_dir.is_empty() {
+        opts.insert("dir".into(), Value::String(target_dir.to_string()));
+    }
+    if settings.split > 0 {
+        opts.insert("split".into(), Value::String(settings.split.to_string()));
+    }
+    if settings.max_connections > 0 {
+        opts.insert(
+            "max-connection-per-server".into(),
+            Value::String(settings.max_connections.to_string()),
+        );
+    }
+    if let Some(kbps) = download_limit_kbps.filter(|value| *value > 0) {
+        opts.insert(
+            "max-download-limit".into(),
+            Value::String(kbps_to_aria2_limit(kbps)),
+        );
+    }
+    if let Some(kbps) = upload_limit_kbps.filter(|value| *value > 0) {
+        opts.insert(
+            "max-upload-limit".into(),
+            Value::String(kbps_to_aria2_limit(kbps)),
+        );
+    }
+    Value::Object(opts)
+}
+
 /// Add a .torrent task from a base64 string. Returns the aria2 gid.
 #[tauri::command]
 pub async fn aria2_add_torrent(
@@ -1629,7 +1821,7 @@ pub async fn aria2_add_torrent(
     torrent_base64: String,
     dir: Option<String>,
 ) -> Result<String, String> {
-    let bytes = decode_torrent_base64(&torrent_base64)?;
+    decode_torrent_base64(&torrent_base64)?;
     let cleaned: String = torrent_base64
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -1641,20 +1833,72 @@ pub async fn aria2_add_torrent(
             guard.engine_settings.aria2c.clone(),
         )
     };
-    let target_dir = dir
-        .map(|d| d.trim().to_string())
-        .filter(|d| !d.is_empty())
-        .unwrap_or(default_dir);
-    let mut opts = Map::new();
-    if !target_dir.is_empty() {
-        opts.insert("dir".into(), Value::String(target_dir));
-    }
-    if settings.split > 0 {
-        opts.insert("split".into(), Value::String(settings.split.to_string()));
-    }
-    let _ = bytes.len();
+    let opts = build_torrent_options(&settings, &default_dir, dir.as_deref(), None, None);
     let client = client_from_runtime()?;
-    client.add_torrent(&cleaned, &Value::Object(opts)).await
+    client.add_torrent(&cleaned, &opts).await
+}
+
+/// Import a local `.torrent` file (max 32 MB) and return the aria2 GID.
+///
+/// The file is read and base64-encoded in the backend; the front-end only passes
+/// the absolute path picked by the native dialog / OS drag-and-drop.
+#[tauri::command]
+pub async fn aria2_add_torrent_file(
+    state: State<'_, AppState>,
+    path: String,
+    dir: Option<String>,
+    download_limit_kbps: Option<u32>,
+    upload_limit_kbps: Option<u32>,
+) -> Result<String, String> {
+    let torrent_path = parse_torrent_path(&path)?;
+    let bytes = read_torrent_file(&torrent_path, MAX_TORRENT_FILE_BYTES)?;
+    let torrent_b64 = encode_torrent_base64(&bytes);
+    let (default_dir, settings) = {
+        let guard = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.module_dirs.aria2_download.clone(),
+            guard.engine_settings.aria2c.clone(),
+        )
+    };
+    let opts = build_torrent_options(
+        &settings,
+        &default_dir,
+        dir.as_deref(),
+        download_limit_kbps,
+        upload_limit_kbps,
+    );
+    let client = client_from_runtime()?;
+    client.add_torrent(&torrent_b64, &opts).await
+}
+
+/// True when `aria2.forceRemove` reports a task that is already stopped.
+pub fn is_active_download_not_found(error: &str) -> bool {
+    error
+        .to_ascii_lowercase()
+        .contains("active download not found")
+}
+
+/// True when `aria2.removeDownloadResult` reports a missing tombstone.
+pub fn is_download_result_not_found(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("not found") || lower.contains("could not remove download result")
+}
+
+/// Idempotent force-remove: forceRemove (tolerating "Active Download not
+/// found") → removeDownloadResult (tolerating "not found") → saveSession.
+/// Any other RPC failure is propagated.
+pub async fn force_remove_idempotent(client: &Aria2Client, gid: &str) -> Result<(), String> {
+    if let Err(error) = client.force_remove(gid).await {
+        if !is_active_download_not_found(&error) {
+            return Err(error);
+        }
+    }
+    if let Err(error) = client.remove_download_result(gid).await {
+        if !is_download_result_not_found(&error) {
+            return Err(error);
+        }
+    }
+    client.save_session().await
 }
 
 async fn task_action_impl(gid: &str, action: &str) -> Result<(), String> {
@@ -1664,7 +1908,7 @@ async fn task_action_impl(gid: &str, action: &str) -> Result<(), String> {
         "pause" => client.pause(gid).await,
         "unpause" | "resume" | "continue" | "start" => client.unpause(gid).await,
         "remove" | "delete" => client.remove(gid).await,
-        "force-remove" | "forceremove" => client.force_remove(gid).await,
+        "force-remove" | "forceremove" => force_remove_idempotent(&client, gid).await,
         other => Err(format!("E_INVALID_ACTION: 不支持的任务动作 '{other}'")),
     }
 }
@@ -1692,7 +1936,8 @@ pub async fn aria2_remove(gid: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn aria2_force_remove(gid: String) -> Result<(), String> {
-    client_from_runtime()?.force_remove(&gid).await
+    let client = client_from_runtime()?;
+    force_remove_idempotent(&client, &gid).await
 }
 
 /// Normalized global speed/stat snapshot.
@@ -1842,6 +2087,15 @@ pub fn persist_tracker_file(path: &Path, trackers: &[String]) -> Result<(), Stri
 fn read_tracker_file(path: &Path) -> Vec<String> {
     std::fs::read_to_string(path)
         .map(|text| clean_tracker_lines(&text))
+        .unwrap_or_default()
+}
+
+/// Cleaned trackers persisted by `aria2_sync_trackers` next to the managed
+/// session file (`<dataDir>/aria2/trackers.txt`), reused for `bt-tracker`.
+pub fn load_persisted_trackers(session_path: &Path) -> Vec<String> {
+    session_path
+        .parent()
+        .map(|dir| read_tracker_file(&dir.join(ARIA2_TRACKERS_FILE)))
         .unwrap_or_default()
 }
 
@@ -2127,6 +2381,14 @@ mod tests {
         })
     }
 
+    fn rpc_error(req: &Value, code: i64, message: &str) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": req.get("id").cloned().unwrap_or(Value::Null),
+            "error": { "code": code, "message": message },
+        })
+    }
+
     fn sample_request() -> AddUriRequest {
         AddUriRequest {
             url: "https://example.com/file.zip".into(),
@@ -2145,6 +2407,7 @@ mod tests {
 
     fn test_config() -> Aria2Config {
         let mut cfg = Aria2Config::default();
+        cfg.rpc_secret = "test-secret".to_string();
         cfg.split = 8;
         cfg.max_connections = 4;
         cfg
@@ -2244,6 +2507,78 @@ mod tests {
         for r in &sent {
             assert_eq!(r["params"].as_array().unwrap(), &vec![json!("gid-9")]);
         }
+    }
+
+    #[tokio::test]
+    async fn force_remove_idempotent_continues_after_active_download_not_found() {
+        let server = MockServer::start(3, |req| match req["method"].as_str().unwrap_or("") {
+            "aria2.forceRemove" => rpc_error(req, 1, "Active Download not found"),
+            _ => rpc_ok(req, json!("OK")),
+        });
+        let client = Aria2Client::new(server.url(), None);
+        force_remove_idempotent(&client, "gid-x").await.unwrap();
+        let sent = server.requests();
+        let methods: Vec<&str> = sent
+            .iter()
+            .map(|request| request["method"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            methods,
+            vec![
+                "aria2.forceRemove",
+                "aria2.removeDownloadResult",
+                "aria2.saveSession"
+            ]
+        );
+        assert_eq!(sent[1]["params"], json!(["gid-x"]));
+        assert_eq!(sent[2]["params"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn force_remove_idempotent_tolerates_missing_download_result() {
+        let server = MockServer::start(3, |req| match req["method"].as_str().unwrap_or("") {
+            "aria2.forceRemove" => rpc_error(req, 1, "Active Download not found"),
+            "aria2.removeDownloadResult" => rpc_error(req, 1, "Download Result not found"),
+            _ => rpc_ok(req, json!("OK")),
+        });
+        let client = Aria2Client::new(server.url(), None);
+        force_remove_idempotent(&client, "gid-y").await.unwrap();
+        assert_eq!(server.requests().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn force_remove_idempotent_propagates_real_errors() {
+        let server = MockServer::start(1, |req| rpc_error(req, 1, "Unauthorized"));
+        let client = Aria2Client::new(server.url(), None);
+        let error = force_remove_idempotent(&client, "gid-z").await.unwrap_err();
+        assert!(error.contains("Unauthorized"), "{error}");
+        let methods: Vec<String> = server
+            .requests()
+            .iter()
+            .map(|request| request["method"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(methods, vec!["aria2.forceRemove"]);
+    }
+
+    #[tokio::test]
+    async fn collect_tasks_filters_removed_tombstones() {
+        let server = MockServer::start(3, |req| match req["method"].as_str().unwrap_or("") {
+            "aria2.tellActive" => rpc_ok(req, json!([{"gid": "active-1", "status": "active"}])),
+            "aria2.tellWaiting" => rpc_ok(req, json!([{"gid": "wait-1", "status": "waiting"}])),
+            "aria2.tellStopped" => rpc_ok(
+                req,
+                json!([
+                    {"gid": "removed-1", "status": "removed"},
+                    {"gid": "done-1", "status": "complete"}
+                ]),
+            ),
+            _ => rpc_ok(req, json!([])),
+        });
+        let client = Aria2Client::new(server.url(), None);
+        let tasks = collect_tasks(&client).await.unwrap();
+        let gids: Vec<&str> = tasks.iter().map(|task| task.gid.as_str()).collect();
+        assert_eq!(gids, vec!["active-1", "wait-1", "done-1"]);
+        assert!(tasks.iter().all(|task| task.status != "removed"));
     }
 
     #[tokio::test]
@@ -2471,6 +2806,135 @@ mod tests {
     }
 
     #[test]
+    fn synthesize_conf_contains_bittorrent_defaults() {
+        let text = synthesize_aria2_conf(
+            &test_config(),
+            &EngineAdvanced::default(),
+            "D:\\Downloads",
+            6800,
+            &test_session_path(),
+        )
+        .unwrap();
+        let map = conf_map(&text);
+        assert_eq!(map.get("enable-dht").unwrap(), "true");
+        assert_eq!(map.get("bt-enable-lpd").unwrap(), "true");
+        assert_eq!(map.get("enable-peer-exchange").unwrap(), "true");
+        assert_eq!(map.get("follow-torrent").unwrap(), "true");
+    }
+
+    #[test]
+    fn synthesize_conf_uses_cleaned_persisted_trackers_for_bt_tracker() {
+        let root = std::env::temp_dir().join(format!(
+            "useful-tool-aria2-trackers-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let aria_dir = root.join("aria2");
+        std::fs::create_dir_all(&aria_dir).unwrap();
+        let session_path = aria_dir.join("aria2.session");
+        std::fs::write(&session_path, b"").unwrap();
+        std::fs::write(
+            aria_dir.join(ARIA2_TRACKERS_FILE),
+            "# comment\nhttps://a.example/announce\nudp://b.example:1337/announce\nhttps://a.example/announce\nftp://bad.example/x\n",
+        )
+        .unwrap();
+
+        let text = synthesize_aria2_conf(
+            &test_config(),
+            &EngineAdvanced::default(),
+            "D:\\Downloads",
+            6800,
+            &session_path,
+        )
+        .unwrap();
+        let map = conf_map(&text);
+        assert_eq!(
+            map.get("bt-tracker").unwrap(),
+            "https://a.example/announce,udp://b.example:1337/announce"
+        );
+        assert_eq!(
+            load_persisted_trackers(&session_path),
+            vec![
+                "https://a.example/announce".to_string(),
+                "udp://b.example:1337/announce".to_string()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ensure_aria2_rpc_secret_generates_token_and_conf_uses_it() {
+        let mut cfg = Aria2Config::default();
+        assert!(cfg.rpc_secret.is_empty());
+        assert!(ensure_aria2_rpc_secret(&mut cfg));
+
+        let token = cfg.rpc_secret.clone();
+        assert!((24..=32).contains(&token.len()), "token={token:?}");
+        assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+
+        let text = synthesize_aria2_conf(
+            &cfg,
+            &EngineAdvanced::default(),
+            "D:\\Downloads",
+            6800,
+            &test_session_path(),
+        )
+        .unwrap();
+        assert_eq!(conf_map(&text).get("rpc-secret").unwrap(), &token);
+
+        // A second call must keep the existing value untouched.
+        assert!(!ensure_aria2_rpc_secret(&mut cfg));
+        assert_eq!(cfg.rpc_secret, token);
+    }
+
+    #[test]
+    fn ensure_aria2_rpc_secret_preserves_non_empty_original_value() {
+        let mut cfg = test_config();
+        let original = cfg.rpc_secret.clone();
+        assert!(!ensure_aria2_rpc_secret(&mut cfg));
+        assert_eq!(cfg.rpc_secret, original);
+
+        // Whitespace-only counts as empty and must be replaced.
+        let mut cfg = Aria2Config::default();
+        cfg.rpc_secret = "   ".to_string();
+        assert!(ensure_aria2_rpc_secret(&mut cfg));
+        assert!(!cfg.rpc_secret.trim().is_empty());
+    }
+
+    #[test]
+    fn aria2_start_secret_is_persisted_through_app_state() {
+        let root =
+            std::env::temp_dir().join(format!("useful-tool-aria2-secret-{}", uuid::Uuid::new_v4()));
+        let state = AppState::from_data_dir(root.clone(), true);
+        assert!(state
+            .snapshot()
+            .config
+            .engine_settings
+            .aria2c
+            .rpc_secret
+            .is_empty());
+
+        assert!(ensure_aria2_rpc_secret_persisted(&state).unwrap());
+        let generated = state
+            .snapshot()
+            .config
+            .engine_settings
+            .aria2c
+            .rpc_secret
+            .clone();
+        assert!((24..=32).contains(&generated.len()));
+
+        // The exact value must survive a fresh AppState load (what aria2_start
+        // re-reads after persisting).
+        let reloaded = AppState::from_data_dir(root.clone(), true);
+        assert_eq!(
+            reloaded.snapshot().config.engine_settings.aria2c.rpc_secret,
+            generated
+        );
+        assert!(!ensure_aria2_rpc_secret_persisted(&reloaded).unwrap());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn synthesize_conf_raw_overrides_non_core_options() {
         let adv = EngineAdvanced {
             raw_config: "# 注释\nbt-save-metadata=true\nfile-allocation=none\ncustom-opt=hello\n"
@@ -2504,6 +2968,7 @@ mod tests {
         assert_eq!(map.get("max-connection-per-server").unwrap(), "4");
         assert_eq!(map.get("enable-rpc").unwrap(), "true");
         assert_eq!(map.get("rpc-listen-all").unwrap(), "false");
+        assert_eq!(map.get("rpc-secret").unwrap(), "test-secret");
         assert!(map.get("user-agent").unwrap().starts_with("UsefulTool"));
     }
 
@@ -2545,8 +3010,21 @@ mod tests {
     }
 
     #[test]
-    fn synthesize_conf_zero_limit_and_empty_secret() {
+    fn synthesize_conf_rejects_empty_secret_and_keeps_zero_limits() {
         let cfg = Aria2Config::default();
+        let err = synthesize_aria2_conf(
+            &cfg,
+            &EngineAdvanced::default(),
+            "",
+            6800,
+            &test_session_path(),
+        )
+        .unwrap_err();
+        assert!(err.starts_with("E_INVALID_CONFIG"), "{err}");
+        assert!(err.contains("rpc-secret"), "{err}");
+
+        let mut cfg = Aria2Config::default();
+        cfg.rpc_secret = "token".to_string();
         let text = synthesize_aria2_conf(
             &cfg,
             &EngineAdvanced::default(),
@@ -2556,7 +3034,7 @@ mod tests {
         )
         .unwrap();
         let map = conf_map(&text);
-        assert_eq!(map.get("rpc-secret").unwrap(), "");
+        assert_eq!(map.get("rpc-secret").unwrap(), "token");
         assert_eq!(map.get("max-overall-download-limit").unwrap(), "0");
         assert_eq!(map.get("max-overall-upload-limit").unwrap(), "0");
         assert_eq!(map.get("dir").unwrap(), "");
@@ -2980,6 +3458,62 @@ mod tests {
         assert_eq!(ok, b"d1:announce".to_vec());
         assert!(decode_torrent_base64("  ").is_err());
         assert!(decode_torrent_base64("!!!notbase64!!!").is_err());
+    }
+
+    #[test]
+    fn torrent_file_validation_size_and_base64_construction() {
+        let root =
+            std::env::temp_dir().join(format!("useful-tool-torrent-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        // Uppercase extension must be accepted case-insensitively.
+        let torrent = root.join("sample.TORRENT");
+        std::fs::write(&torrent, b"d1:announce").unwrap();
+        let bytes = read_torrent_file(&torrent, MAX_TORRENT_FILE_BYTES).unwrap();
+        assert_eq!(bytes, b"d1:announce".to_vec());
+        let encoded = encode_torrent_base64(&bytes);
+        assert_eq!(encoded, "ZDE6YW5ub3VuY2U=");
+        assert_eq!(decode_torrent_base64(&encoded).unwrap(), bytes);
+
+        // Wrong extension.
+        let text = root.join("not-a-torrent.txt");
+        std::fs::write(&text, b"hello").unwrap();
+        let error = read_torrent_file(&text, MAX_TORRENT_FILE_BYTES).unwrap_err();
+        assert!(error.starts_with("E_INVALID_TORRENT"), "{error}");
+
+        // Empty file.
+        let empty = root.join("empty.torrent");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(read_torrent_file(&empty, MAX_TORRENT_FILE_BYTES)
+            .unwrap_err()
+            .contains("为空"));
+
+        // Oversize branch: use a tiny cap instead of allocating a 32 MB file.
+        let error = read_torrent_file(&torrent, 4).unwrap_err();
+        assert!(error.contains("过大"), "{error}");
+        assert_eq!(MAX_TORRENT_FILE_BYTES, 32 * 1024 * 1024);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn build_torrent_options_passes_dir_and_limits() {
+        let opts = build_torrent_options(
+            &test_config(),
+            "D:\\Default",
+            Some("E:\\Seeds"),
+            Some(512),
+            Some(64),
+        );
+        assert_eq!(opts["dir"], "E:\\Seeds");
+        assert_eq!(opts["split"], "8");
+        assert_eq!(opts["max-connection-per-server"], "4");
+        assert_eq!(opts["max-download-limit"], "512K");
+        assert_eq!(opts["max-upload-limit"], "64K");
+
+        let fallback = build_torrent_options(&test_config(), "D:\\Default", None, None, None);
+        assert_eq!(fallback["dir"], "D:\\Default");
+        assert!(fallback.get("max-download-limit").is_none());
     }
 
     #[test]

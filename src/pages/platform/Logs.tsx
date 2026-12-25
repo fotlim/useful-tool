@@ -1,37 +1,51 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Copy, Download, Pause, Play, RotateCcw, Search, Trash2, X } from 'lucide-react'
 import { Button, Card, Input, PageHeader, Switch, TerminalWindow, cn } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
+import { bridge, isTauri, type LogEntry as BridgeLogEntry } from '../../lib/bridge'
 
 type LogLevel = 'INFO' | 'WARN' | 'ERROR'
-type LogModule = 'campus' | 'proxy' | 'download' | 'plugin' | 'kernel'
-type ModuleFilter = LogModule | 'all'
 type LevelFilter = LogLevel | 'all'
 
-interface LogEntry {
+interface UiLogEntry {
   id: number
+  timestamp: number
   time: string
   level: LogLevel
-  module: LogModule
+  module: string
   message: string
 }
 
-const MODULE_LABELS: Record<LogModule, string> = {
+/** 后端真实 module（含历史别名）→ 中文显示名。未知模块直接显示原始 module。 */
+const MODULE_LABELS: Record<string, string> = {
+  app: '应用',
+  window: '窗口',
+  tray: '托盘',
   campus: '校园网',
-  proxy: '代理',
+  proxy: '系统代理',
+  downloader: '下载器',
   download: '下载',
+  ncm: '音乐解锁',
+  video: '网页视频',
+  converter: '格式转换',
+  memory: '内存清理',
+  components: '组件管理',
+  plugins: '插件中心',
   plugin: '插件',
+  bookmarks: '书签管理',
+  clipboard: '剪贴板',
+  startup: '开机自启',
+  'network-tools': '网络工具',
+  'cloud-drive': '多网盘',
+  cloud_drive: '多网盘',
+  sidecar: '内核进程',
+  helper: '提权助手',
   kernel: '内核',
 }
 
-const MODULE_FILTERS: Array<{ id: ModuleFilter; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'campus', label: '校园网' },
-  { id: 'proxy', label: '代理' },
-  { id: 'download', label: '下载' },
-  { id: 'plugin', label: '插件' },
-  { id: 'kernel', label: '内核' },
-]
+function moduleLabel(module: string): string {
+  return MODULE_LABELS[module] ?? module
+}
 
 const LEVEL_FILTERS: LevelFilter[] = ['all', 'INFO', 'WARN', 'ERROR']
 
@@ -47,9 +61,14 @@ const LEVEL_DOT: Record<LogLevel, string> = {
   ERROR: 'bg-error',
 }
 
+/* -------------------------------------------------------------------------- */
+/* Browser-only demo data (never used in the Tauri desktop runtime)            */
+/* -------------------------------------------------------------------------- */
+
+type DemoModule = 'campus' | 'proxy' | 'download' | 'plugin' | 'kernel'
 type Template = { level: LogLevel; message: string }
 
-const TEMPLATES: Record<LogModule, Template[]> = {
+const TEMPLATES: Record<DemoModule, Template[]> = {
   campus: [
     { level: 'INFO', message: '心跳 204 OK · 28 ms' },
     { level: 'INFO', message: '心跳 204 OK · 31 ms' },
@@ -122,7 +141,7 @@ const TEMPLATES: Record<LogModule, Template[]> = {
   ],
 }
 
-const MODULE_ORDER: LogModule[] = ['campus', 'proxy', 'download', 'plugin', 'kernel']
+const DEMO_MODULE_ORDER: DemoModule[] = ['campus', 'proxy', 'download', 'plugin', 'kernel']
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0')
@@ -136,20 +155,25 @@ function formatClock(msOfDay: number): string {
   return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}.${String(millis).padStart(3, '0')}`
 }
 
-function buildInitialLogs(): LogEntry[] {
+function buildDemoLogs(): UiLogEntry[] {
   let clock = (14 * 60 + 28) * 60 * 1000
   return Array.from({ length: 128 }, (_, i) => {
-    const module = MODULE_ORDER[i % MODULE_ORDER.length]
+    const module = DEMO_MODULE_ORDER[i % DEMO_MODULE_ORDER.length]
     const pool = TEMPLATES[module]
-    const tpl = pool[Math.floor(i / MODULE_ORDER.length) % pool.length]
+    const tpl = pool[Math.floor(i / DEMO_MODULE_ORDER.length) % pool.length]
     clock += 1100 + ((i * 137) % 2400)
-    return { id: i + 1, time: formatClock(clock), level: tpl.level, module, message: tpl.message }
+    return {
+      id: i + 1,
+      timestamp: clock,
+      time: formatClock(clock),
+      level: tpl.level,
+      module,
+      message: tpl.message,
+    }
   })
 }
 
-const INITIAL_LOGS: LogEntry[] = buildInitialLogs()
-
-const LIVE_POOL: Template[] = [
+const DEMO_LIVE_POOL: Template[] = [
   { level: 'INFO', message: '心跳 204 OK · 29 ms' },
   { level: 'INFO', message: '规则匹配 DOMAIN-SUFFIX → PROXY · 已命中 18 次' },
   { level: 'INFO', message: 'aria2 任务 3 个 · 12.4 MB/s' },
@@ -168,67 +192,188 @@ function nextClock(prev: string): string {
   return formatClock(total % 86400000)
 }
 
+/* -------------------------------------------------------------------------- */
+/* Real-log helpers                                                            */
+/* -------------------------------------------------------------------------- */
+
+function normalizeLevel(level: string): LogLevel {
+  const upper = level.toUpperCase()
+  return upper === 'WARN' || upper === 'ERROR' ? upper : 'INFO'
+}
+
+function formatTimestamp(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '--:--:--.---'
+  const date = new Date(ms)
+  if (Number.isNaN(date.getTime())) return '--:--:--.---'
+  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}.${String(date.getMilliseconds()).padStart(3, '0')}`
+}
+
+function toUiLog(entry: BridgeLogEntry): UiLogEntry {
+  const timestamp = Number(entry.timestamp) || 0
+  return {
+    id: Number(entry.seq) || timestamp,
+    timestamp,
+    time: formatTimestamp(timestamp),
+    level: normalizeLevel(String(entry.level ?? '')),
+    module: String(entry.module ?? '').trim() || 'app',
+    message: String(entry.message ?? ''),
+  }
+}
+
 export function Logs() {
   const { toast } = useApp()
-  const [logs, setLogs] = useState<LogEntry[]>(INITIAL_LOGS)
-  const [query, setQuery] = useState('')
-  const [moduleFilter, setModuleFilter] = useState<ModuleFilter>('all')
+  const desktop = isTauri()
+
+  const [logs, setLogs] = useState<UiLogEntry[]>(() => (desktop ? [] : buildDemoLogs()))
+  const [backendModules, setBackendModules] = useState<string[]>([])
+  const [moduleFilter, setModuleFilter] = useState<string>('all')
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('all')
+  const [query, setQuery] = useState('')
   const [autoScroll, setAutoScroll] = useState(true)
   const [paused, setPaused] = useState(false)
+  const [loading, setLoading] = useState(desktop)
+  const [connected, setConnected] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
+  const pausedRef = useRef(paused)
+  const seenSeqRef = useRef<Set<number>>(new Set())
   const liveIndexRef = useRef(0)
-  const nextIdRef = useRef(INITIAL_LOGS.length + 1)
+  const nextIdRef = useRef(129)
 
-  const normalizedQuery = query.trim().toLowerCase()
-  const filtered = useMemo(
-    () =>
-      logs.filter((l) => {
-        if (moduleFilter !== 'all' && l.module !== moduleFilter) return false
-        if (levelFilter !== 'all' && l.level !== levelFilter) return false
-        if (!normalizedQuery) return true
-        const haystack = `${l.time} ${l.level} ${l.module} ${MODULE_LABELS[l.module]} ${l.message}`.toLowerCase()
-        return haystack.includes(normalizedQuery)
-      }),
-    [logs, moduleFilter, levelFilter, normalizedQuery],
-  )
-
-  const moduleCounts = useMemo(() => {
-    const counts: Record<ModuleFilter, number> = { all: logs.length, campus: 0, proxy: 0, download: 0, plugin: 0, kernel: 0 }
-    for (const l of logs) counts[l.module] += 1
-    return counts
-  }, [logs])
-
-  const levelCounts = useMemo(() => {
-    const counts: Record<LevelFilter, number> = { all: logs.length, INFO: 0, WARN: 0, ERROR: 0 }
-    for (const l of logs) counts[l.level] += 1
-    return counts
-  }, [logs])
-
-  const hasActiveFilter = normalizedQuery !== '' || moduleFilter !== 'all' || levelFilter !== 'all'
-  const hasLogs = logs.length > 0
-
-  /* ---- simulated live feed: append one line every 8 s while not paused ---- */
   useEffect(() => {
-    if (paused || !hasLogs) return
+    pausedRef.current = paused
+  }, [paused])
+
+  const replaceFromHistory = useCallback((entries: BridgeLogEntry[]) => {
+    const ui = entries.map(toUiLog)
+    seenSeqRef.current = new Set(ui.map((entry) => entry.id).filter((id) => id > 0))
+    setLogs(ui)
+  }, [])
+
+  /* ---- Tauri: load real history + subscribe to real-time `useful-tool://log` ---- */
+  useEffect(() => {
+    if (!desktop) return
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    setLoading(true)
+
+    const bootstrap = async () => {
+      try {
+        const [history, modules] = await Promise.all([
+          bridge.logs.query({ limit: 2000 }),
+          bridge.logs.modules().catch(() => [] as string[]),
+        ])
+        if (cancelled) return
+        replaceFromHistory(history)
+        setBackendModules(modules)
+      } catch (error) {
+        if (!cancelled) toast(`日志加载失败：${String(error)}`, 'error')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+
+      try {
+        const stop = await bridge.logs.subscribe((entry) => {
+          if (pausedRef.current) return
+          const id = Number(entry.seq)
+          if (id > 0) {
+            if (seenSeqRef.current.has(id)) return
+            seenSeqRef.current.add(id)
+          }
+          setLogs((prev) => {
+            const next = [...prev, toUiLog(entry)]
+            return next.length > 2000 ? next.slice(next.length - 2000) : next
+          })
+        })
+        if (cancelled) {
+          stop()
+          return
+        }
+        unlisten = stop
+        setConnected(true)
+      } catch (error) {
+        if (!cancelled) toast(`实时日志订阅失败：${String(error)}`, 'error')
+      }
+    }
+
+    void bootstrap()
+    return () => {
+      cancelled = true
+      unlisten?.()
+      setConnected(false)
+    }
+  }, [desktop, replaceFromHistory, toast])
+
+  /* ---- Browser preview only: keep the original demo live feed ---- */
+  useEffect(() => {
+    if (desktop) return
+    if (paused || logs.length === 0) return
     const timer = window.setInterval(() => {
       setLogs((prev) => {
         if (prev.length === 0) return prev
-        const tpl = LIVE_POOL[liveIndexRef.current % LIVE_POOL.length]
+        const tpl = DEMO_LIVE_POOL[liveIndexRef.current % DEMO_LIVE_POOL.length]
         liveIndexRef.current += 1
         const last = prev[prev.length - 1]
-        return [...prev, { id: nextIdRef.current++, time: nextClock(last.time), level: tpl.level, module: 'kernel', message: tpl.message }]
+        return [
+          ...prev,
+          {
+            id: nextIdRef.current++,
+            timestamp: 0,
+            time: nextClock(last.time),
+            level: tpl.level,
+            module: 'kernel',
+            message: tpl.message,
+          },
+        ]
       })
     }, 8000)
     return () => window.clearInterval(timer)
-  }, [paused, hasLogs])
+  }, [desktop, paused, logs.length])
 
   /* ---- auto scroll to the bottom of the terminal list ---- */
   useEffect(() => {
     if (!autoScroll) return
     const el = listRef.current?.parentElement
     if (el) el.scrollTop = el.scrollHeight
-  }, [autoScroll, filtered])
+  }, [autoScroll, logs])
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const filtered = useMemo(
+    () =>
+      logs.filter((entry) => {
+        if (moduleFilter !== 'all' && entry.module !== moduleFilter) return false
+        if (levelFilter !== 'all' && entry.level !== levelFilter) return false
+        if (!normalizedQuery) return true
+        const haystack = `${entry.time} ${entry.level} ${entry.module} ${moduleLabel(entry.module)} ${entry.message}`.toLowerCase()
+        return haystack.includes(normalizedQuery)
+      }),
+    [logs, moduleFilter, levelFilter, normalizedQuery],
+  )
+
+  const moduleFilters = useMemo(() => {
+    if (!desktop) return DEMO_MODULE_ORDER.map((module) => ({ id: module as string, label: moduleLabel(module) }))
+    const modules = new Set<string>(backendModules)
+    for (const entry of logs) modules.add(entry.module)
+    return Array.from(modules)
+      .filter(Boolean)
+      .sort((a, b) => moduleLabel(a).localeCompare(moduleLabel(b), 'zh-Hans-CN') || a.localeCompare(b))
+      .map((module) => ({ id: module, label: moduleLabel(module) }))
+  }, [desktop, backendModules, logs])
+
+  const moduleCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: logs.length }
+    for (const entry of logs) counts[entry.module] = (counts[entry.module] ?? 0) + 1
+    return counts
+  }, [logs])
+
+  const levelCounts = useMemo(() => {
+    const counts: Record<LevelFilter, number> = { all: logs.length, INFO: 0, WARN: 0, ERROR: 0 }
+    for (const entry of logs) counts[entry.level] += 1
+    return counts
+  }, [logs])
+
+  const hasActiveFilter = normalizedQuery !== '' || moduleFilter !== 'all' || levelFilter !== 'all'
+  const hasLogs = logs.length > 0
+  const latest = logs.length > 0 ? logs[logs.length - 1].time : null
 
   const resetFilters = () => {
     setQuery('')
@@ -239,28 +384,59 @@ export function Logs() {
   const togglePause = () => {
     const next = !paused
     setPaused(next)
+    if (desktop && !next) {
+      void bridge.logs
+        .query({ limit: 2000 })
+        .then((history) => replaceFromHistory(history))
+        .catch((error) => toast(`刷新日志失败：${String(error)}`, 'error'))
+    }
     toast(next ? '已暂停实时日志接收' : '已继续实时日志接收', 'info')
   }
 
-  const clearLogs = () => {
+  const clearLogs = async () => {
+    if (desktop) {
+      try {
+        await bridge.logs.clear()
+        seenSeqRef.current.clear()
+        setBackendModules([])
+        setLogs([])
+        setModuleFilter('all')
+        toast('已清空日志缓冲区', 'info')
+      } catch (error) {
+        toast(`清空失败：${String(error)}`, 'error')
+      }
+      return
+    }
     setLogs([])
     toast('已清空日志缓冲区（可点「恢复演示日志」找回）', 'info')
   }
 
-  const restoreLogs = () => {
-    setLogs(INITIAL_LOGS.map((l) => ({ ...l })))
+  const restoreDemoLogs = () => {
+    if (desktop) return
+    setLogs(buildDemoLogs())
     resetFilters()
     toast('已恢复 128 条演示日志', 'success')
   }
 
   const copyVisible = () => {
-    const text = filtered.map((l) => `${l.time} ${l.level} ${MODULE_LABELS[l.module]} ${l.message}`).join('\n')
+    const text = filtered
+      .map((entry) => `${entry.time} ${entry.level} [${entry.module}] ${entry.message}`)
+      .join('\n')
     if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => undefined)
     toast(`已复制 ${filtered.length} 条日志到剪贴板`, 'success')
   }
 
-  const exportLogs = () => {
-    toast(`已导出 ${filtered.length} 条日志 → ./logs/useful-tool-2026-12-24.log`, 'success')
+  const exportLogs = async () => {
+    if (desktop) {
+      try {
+        const path = await bridge.logs.export()
+        toast(`日志已导出 → ${path}`, 'success')
+      } catch (error) {
+        toast(`导出失败：${String(error)}`, 'error')
+      }
+      return
+    }
+    toast(`已导出 ${filtered.length} 条日志 → ./logs/useful-tool-demo.log`, 'success')
   }
 
   return (
@@ -275,7 +451,7 @@ export function Logs() {
               <Copy className="h-4 w-4" />
               复制当前
             </Button>
-            <Button variant="primary" onClick={exportLogs}>
+            <Button variant="primary" onClick={() => void exportLogs()}>
               <Download className="h-4 w-4" />
               导出日志
             </Button>
@@ -301,7 +477,9 @@ export function Logs() {
               </div>
               <div className="ut-tnum type-display-sm text-ink">{levelCounts[lv]}</div>
             </div>
-            <span className={cn('font-mono text-[11px]', LEVEL_TEXT[lv])}>{lv === 'INFO' ? '正常' : lv === 'WARN' ? '警告' : '错误'}</span>
+            <span className={cn('font-mono text-[11px]', LEVEL_TEXT[lv])}>
+              {lv === 'INFO' ? '正常' : lv === 'WARN' ? '警告' : '错误'}
+            </span>
           </Card>
         ))}
       </section>
@@ -342,7 +520,24 @@ export function Logs() {
           <div className="flex flex-wrap items-center gap-2">
             <span className="type-caption-upper text-muted">模块</span>
             <div className="flex flex-wrap gap-1.5">
-              {MODULE_FILTERS.map((item) => {
+              <button
+                type="button"
+                aria-pressed={moduleFilter === 'all'}
+                data-testid="module-filter-all"
+                onClick={() => setModuleFilter('all')}
+                className={cn(
+                  'inline-flex h-7 items-center gap-1.5 rounded-pill border px-3 text-[12.5px] font-medium transition-colors',
+                  moduleFilter === 'all'
+                    ? 'border-primary bg-primary text-on-primary'
+                    : 'border-hairline bg-canvas text-body hover:bg-surface-soft hover:text-ink',
+                )}
+              >
+                全部
+                <span className={cn('ut-tnum text-[11px]', moduleFilter === 'all' ? 'text-on-primary/80' : 'text-muted-soft')}>
+                  {moduleCounts.all ?? 0}
+                </span>
+              </button>
+              {moduleFilters.map((item) => {
                 const active = moduleFilter === item.id
                 return (
                   <button
@@ -350,6 +545,7 @@ export function Logs() {
                     type="button"
                     aria-pressed={active}
                     data-testid={`module-filter-${item.id}`}
+                    title={item.id}
                     onClick={() => setModuleFilter(item.id)}
                     className={cn(
                       'inline-flex h-7 items-center gap-1.5 rounded-pill border px-3 text-[12.5px] font-medium transition-colors',
@@ -358,9 +554,14 @@ export function Logs() {
                         : 'border-hairline bg-canvas text-body hover:bg-surface-soft hover:text-ink',
                     )}
                   >
-                    {item.label}
+                    <span>{item.label}</span>
+                    {item.label !== item.id && (
+                      <span className={cn('font-mono text-[10px]', active ? 'text-on-primary/70' : 'text-muted-soft')}>
+                        {item.id}
+                      </span>
+                    )}
                     <span className={cn('ut-tnum text-[11px]', active ? 'text-on-primary/80' : 'text-muted-soft')}>
-                      {moduleCounts[item.id]}
+                      {moduleCounts[item.id] ?? 0}
                     </span>
                   </button>
                 )
@@ -405,8 +606,13 @@ export function Logs() {
         title="useful-tool.log"
         status={
           <span className="flex items-center gap-1.5">
-            <span className={cn('h-1.5 w-1.5 rounded-full', paused ? 'bg-warning' : 'bg-accent-teal ut-pulse')} />
-            {paused ? '已暂停' : '实时'}
+            <span
+              className={cn(
+                'h-1.5 w-1.5 rounded-full',
+                paused ? 'bg-warning' : connected || !desktop ? 'bg-accent-teal ut-pulse' : 'bg-on-dark-soft',
+              )}
+            />
+            {paused ? '已暂停' : loading ? '加载中' : connected || !desktop ? '实时' : '等待连接'}
           </span>
         }
         actions={
@@ -426,7 +632,7 @@ export function Logs() {
             </button>
             <button
               type="button"
-              onClick={clearLogs}
+              onClick={() => void clearLogs()}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[12px] text-on-dark-soft transition-colors hover:bg-surface-dark-elevated hover:text-on-dark"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -442,7 +648,7 @@ export function Logs() {
             </button>
             <button
               type="button"
-              onClick={exportLogs}
+              onClick={() => void exportLogs()}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[12px] text-on-dark-soft transition-colors hover:bg-surface-dark-elevated hover:text-on-dark"
             >
               <Download className="h-3.5 w-3.5" />
@@ -452,11 +658,15 @@ export function Logs() {
         }
         bodyClassName="max-h-[600px] min-h-[420px]"
       >
-        <div ref={listRef} className="min-w-[760px] text-[12.5px] leading-[1.7]">
+        <div ref={listRef} className="min-w-[780px] text-[12.5px] leading-[1.7]">
           {filtered.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
               <p className="text-on-dark-soft">
-                {hasLogs ? '没有匹配的日志，试试调整筛选条件。' : '日志缓冲区已清空。'}
+                {loading
+                  ? '正在加载真实日志…'
+                  : hasLogs
+                    ? '没有匹配的日志，试试调整筛选条件。'
+                    : '暂无日志。模块产生日志后会自动出现在这里。'}
               </p>
               <div className="flex items-center gap-2">
                 {hasActiveFilter && (
@@ -468,10 +678,10 @@ export function Logs() {
                     重置筛选
                   </button>
                 )}
-                {!hasLogs && (
+                {!hasLogs && !desktop && (
                   <button
                     type="button"
-                    onClick={restoreLogs}
+                    onClick={restoreDemoLogs}
                     className="rounded-md border border-white/10 px-3 py-1 text-[12px] text-on-dark hover:bg-surface-dark-elevated"
                   >
                     恢复演示日志
@@ -480,16 +690,21 @@ export function Logs() {
               </div>
             </div>
           ) : (
-            filtered.map((l) => (
+            filtered.map((entry) => (
               <div
-                key={l.id}
+                key={entry.id}
                 data-log-line
-                className="grid grid-cols-[112px_52px_64px_1fr] gap-3 rounded px-1 hover:bg-surface-dark-elevated"
+                className="grid grid-cols-[152px_52px_150px_1fr] gap-3 rounded px-1 hover:bg-surface-dark-elevated"
               >
-                <span className="ut-tnum text-on-dark-soft">{l.time}</span>
-                <span className={cn('font-semibold', LEVEL_TEXT[l.level])}>{l.level}</span>
-                <span className="text-on-dark-soft">{MODULE_LABELS[l.module]}</span>
-                <span className="text-on-dark">{l.message}</span>
+                <span className="ut-tnum text-on-dark-soft">{entry.time}</span>
+                <span className={cn('font-semibold', LEVEL_TEXT[entry.level])}>{entry.level}</span>
+                <span className="truncate text-on-dark-soft" title={entry.module}>
+                  {moduleLabel(entry.module)}
+                  {moduleLabel(entry.module) !== entry.module && (
+                    <span className="ml-1 font-mono text-[10.5px] text-muted-soft">{entry.module}</span>
+                  )}
+                </span>
+                <span className="text-on-dark">{entry.message}</span>
               </div>
             ))
           )}
@@ -501,10 +716,10 @@ export function Logs() {
           共 {logs.length} 条 · 显示 {filtered.length} 条
         </span>
         <span className="flex items-center gap-3 text-muted-soft">
-          <span>模块：{moduleFilter === 'all' ? '全部' : MODULE_LABELS[moduleFilter]}</span>
+          <span>模块：{moduleFilter === 'all' ? '全部' : moduleLabel(moduleFilter)}</span>
           <span>级别：{levelFilter === 'all' ? '全部' : levelFilter}</span>
           {normalizedQuery && <span>搜索：「{query.trim()}」</span>}
-          {logs.length > 0 && <span>最新：{logs[logs.length - 1].time}</span>}
+          {latest && <span>最新：{latest}</span>}
         </span>
       </div>
     </>

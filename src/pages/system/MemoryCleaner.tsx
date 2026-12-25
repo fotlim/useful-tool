@@ -7,6 +7,7 @@ import {
   Keyboard,
   Layers,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Square,
   SquareCheck,
@@ -15,7 +16,14 @@ import {
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context'
 import { MEMORY_AREA_IDS, MEMORY_AREA_LABELS, type MemoryAreaId, type MemoryCleanConfig } from '../../lib/app-config'
-import { bridge, isTauri, type MemoryCleanResult, type MemoryHistoryEntry, type MemoryTelemetry } from '../../lib/bridge'
+import {
+  bridge,
+  isTauri,
+  type MemoryAreaResult,
+  type MemoryCleanResult,
+  type MemoryHistoryEntry,
+  type MemoryTelemetry,
+} from '../../lib/bridge'
 import {
   Badge,
   Button,
@@ -100,6 +108,117 @@ const formatFreedMb = (freedMb: number) => {
   return freedMb >= 1024 ? `${(freedMb / 1024).toFixed(1)} GB` : `${Math.round(freedMb)} MB`
 }
 
+/**
+ * bridge 的 `normalizeMemoryCleanResult` 只保留旧契约字段；后端新增的
+ * elevated/cacheAvailable/standbyAvailable 在普通清理路径可能被折叠。这里同时
+ * 支持原始 helper 返回（一键提权路径）和 memory.rs 的 `status="degraded"` 语义。
+ */
+type RichMemoryCleanResult = MemoryCleanResult & {
+  elevated?: boolean
+  cacheAvailable?: boolean
+  standbyAvailable?: boolean
+}
+
+interface MemoryCleanAvailability {
+  elevated: boolean
+  cacheAvailable: boolean
+  standbyAvailable: boolean
+  degraded: boolean
+}
+
+const memoryCleanAvailability = (result: MemoryCleanResult | null): MemoryCleanAvailability => {
+  if (!result) {
+    return { elevated: true, cacheAvailable: true, standbyAvailable: true, degraded: false }
+  }
+  const rich = result as RichMemoryCleanResult
+  const statusDegraded = result.status === 'degraded'
+  const elevated = rich.elevated ?? !statusDegraded
+  const cacheAvailable =
+    rich.cacheAvailable ?? (!statusDegraded && typeof result.cacheFreedMb === 'number')
+  const standbyAvailable =
+    rich.standbyAvailable ?? (!statusDegraded && typeof result.standbyFreedMb === 'number')
+  return {
+    elevated,
+    cacheAvailable,
+    standbyAvailable,
+    degraded: !elevated || !cacheAvailable || !standbyAvailable,
+  }
+}
+
+const numberOrUndefined = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined
+
+const telemetryFromHelperSnapshot = (raw: unknown): MemoryTelemetry | null => {
+  if (!raw || typeof raw !== 'object') return null
+  const snapshot = raw as Record<string, unknown>
+  const totalMb = numberOrUndefined(snapshot.totalMb)
+  const availableMb = numberOrUndefined(snapshot.availableMb)
+  if (totalMb === undefined || availableMb === undefined || totalMb <= 0) return null
+  const usedMb = Math.max(0, totalMb - availableMb)
+  return {
+    totalMb,
+    usedMb,
+    availableMb,
+    usagePercent: Math.round((usedMb / totalMb) * 1000) / 10,
+    systemCacheMb: numberOrUndefined(snapshot.cacheMb) ?? 0,
+    standbyEstimateMb: numberOrUndefined(snapshot.standbyMb) ?? 0,
+    modifiedMb: 0,
+    processCount: 0,
+    timestampMs: Date.now(),
+    source: 'windows',
+    cacheMb: numberOrUndefined(snapshot.cacheMb),
+    standbyMb: numberOrUndefined(snapshot.standbyMb),
+  }
+}
+
+const helperAreaResults = (raw: unknown): MemoryAreaResult[] => {
+  if (!Array.isArray(raw)) return []
+  return raw.map((entry) => {
+    if (typeof entry === 'string') return { area: entry, ok: true, message: '已完成' }
+    const item = (entry ?? {}) as Record<string, unknown>
+    return {
+      area: String(item.area ?? ''),
+      ok: Boolean(item.ok ?? false),
+      message: String(item.message ?? ''),
+    }
+  })
+}
+
+/** 把 ut-helper 的原始 `memory.clean` data 转成页面统一的 MemoryCleanResult。 */
+const memoryCleanResultFromHelper = (
+  raw: unknown,
+  areas: string[],
+  elapsedMs: number,
+): RichMemoryCleanResult => {
+  const data = (raw ?? {}) as Record<string, unknown>
+  const before = telemetryFromHelperSnapshot(data.before)
+  const after = telemetryFromHelperSnapshot(data.after)
+  if (!before || !after) throw new Error('helper 返回的内存快照不完整')
+  const cacheFreedMb = numberOrUndefined(data.cacheFreedMb)
+  const standbyFreedMb = numberOrUndefined(data.standbyFreedMb)
+  const helperAreas = helperAreaResults(data.areas)
+  return {
+    success: true,
+    before,
+    after,
+    freedMb: Math.max(0, Math.round(numberOrUndefined(data.freedMb) ?? before.usedMb - after.usedMb)),
+    cacheFreedMb: cacheFreedMb === undefined ? undefined : Math.max(0, Math.round(cacheFreedMb)),
+    standbyFreedMb: standbyFreedMb === undefined ? undefined : Math.max(0, Math.round(standbyFreedMb)),
+    areas:
+      helperAreas.length > 0
+        ? helperAreas
+        : areas.map((area) => ({ area, ok: true, message: '已完成' })),
+    timestampMs: Date.now(),
+    status: typeof data.status === 'string' ? data.status : 'done',
+    message: typeof data.message === 'string' ? data.message : '深度内存清理完成',
+    elapsedMs,
+    areasStatus: data.areasStatus,
+    elevated: data.elevated === true,
+    cacheAvailable: data.cacheAvailable === true,
+    standbyAvailable: data.standbyAvailable === true,
+  }
+}
+
 const pad2 = (value: number) => String(value).padStart(2, '0')
 
 const formatHistoryTime = (timestampMs: number) => {
@@ -174,8 +293,12 @@ export function MemoryCleaner() {
   const displayAfterPercent = liveResult ? roundPercent(liveResult.after.usagePercent) : afterPercent
   const displayBeforePercent = liveResult ? roundPercent(liveResult.before.usagePercent) : 37
   const displayFreedLabel = liveResult ? formatFreedMb(liveResult.freedMb) : reclaimLabel
-  const displayCacheFreedLabel = liveResult ? formatFreedMb(liveResult.cacheFreedMb ?? 0) : null
-  const displayStandbyFreedLabel = liveResult ? formatFreedMb(liveResult.standbyFreedMb ?? 0) : null
+  const liveAvailability = memoryCleanAvailability(liveResult)
+  const degradedResult = liveResult ? liveAvailability.degraded : false
+  const displayCacheFreedLabel =
+    liveResult && liveAvailability.cacheAvailable ? formatFreedMb(liveResult.cacheFreedMb ?? 0) : null
+  const displayStandbyFreedLabel =
+    liveResult && liveAvailability.standbyAvailable ? formatFreedMb(liveResult.standbyFreedMb ?? 0) : null
 
   useEffect(() => {
     return () => {
@@ -282,8 +405,12 @@ export function MemoryCleaner() {
               setRealTelemetry(result.after)
               setPercent(roundPercent(result.after.usagePercent))
               setPhase('released')
+              const availability = memoryCleanAvailability(result)
               toast(
-                `已释放 ${formatFreedMb(result.freedMb)} · 系统缓存 ${formatFreedMb(result.cacheFreedMb ?? 0)} / 待机估算 ${formatFreedMb(result.standbyFreedMb ?? 0)}`,
+                availability.degraded
+                  ? `已释放 ${formatFreedMb(result.freedMb)} · 系统缓存/待机：未提权跳过`
+                  : `已释放 ${formatFreedMb(result.freedMb)} · 系统缓存 ${formatFreedMb(result.cacheFreedMb ?? 0)} / 待机 ${formatFreedMb(result.standbyFreedMb ?? 0)}`,
+                availability.degraded ? 'warning' : 'success',
               )
               setHistory((prev) => [historyFromResult(result), ...prev].slice(0, 3))
               void bridge.memory
@@ -320,6 +447,56 @@ export function MemoryCleaner() {
         )
       }, 1150),
     )
+  }
+
+  /** 一键提权深度清理：直接调用 ut-helper 的 memory.clean（helper_call 会走 UAC）。 */
+  const handleElevateDeepClean = () => {
+    if (!isTauri()) {
+      toast('一键提权深度清理仅在桌面端可用', 'info')
+      return
+    }
+    if (phase === 'releasing') return
+    if (selectedCount === 0) {
+      toast('请至少选择一个清理区域', 'warning')
+      return
+    }
+    setPhase('releasing')
+    setStep(0)
+    const started = Date.now()
+    timers.current.push(window.setTimeout(() => setStep(1), 320))
+    timers.current.push(window.setTimeout(() => setStep(2), 680))
+    void bridge.helper
+      .call('memory.clean', { areas: selectedAreas })
+      .then((raw) => {
+        const result = memoryCleanResultFromHelper(raw, selectedAreas, Date.now() - started)
+        const availability = memoryCleanAvailability(result)
+        setCleanResult(result)
+        setRealTelemetry(result.after)
+        setPercent(roundPercent(result.after.usagePercent))
+        setStep(2)
+        setPhase('released')
+        toast(
+          availability.degraded
+            ? `已释放 ${formatFreedMb(result.freedMb)} · 系统缓存/待机：未提权跳过`
+            : `已释放 ${formatFreedMb(result.freedMb)} · 系统缓存 ${formatFreedMb(result.cacheFreedMb ?? 0)} / 待机 ${formatFreedMb(result.standbyFreedMb ?? 0)}`,
+          availability.degraded ? 'warning' : 'success',
+        )
+        setHistory((prev) => [historyFromResult(result), ...prev].slice(0, 3))
+        void bridge.memory
+          .getTelemetry()
+          .then((next) => setRealTelemetry(next))
+          .catch(() => undefined)
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        const uacDeclined = message.includes('E_UAC_DECLINED') || message.toUpperCase().includes('UAC')
+        setPhase('idle')
+        setStep(0)
+        toast(
+          uacDeclined ? `用户取消了管理员授权，深度清理未执行：${message}` : message || '提权深度清理失败',
+          uacDeclined ? 'warning' : 'error',
+        )
+      })
   }
 
   const handleRefresh = () => {
@@ -452,14 +629,29 @@ export function MemoryCleaner() {
                 </div>
               </div>
             ) : phase === 'released' ? (
-              <div className="flex items-center gap-2 text-[13px] text-on-dark">
-                <CheckCircle2 className="h-4 w-4 text-accent-teal" />
-                已释放 {displayFreedLabel} · 内存占用 {displayBeforePercent}% → {displayAfterPercent}% · 刚刚
-                {liveResult && (
+              <div className="flex flex-wrap items-center gap-2 text-[13px] text-on-dark">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-accent-teal" />
+                <span>
+                  已释放 {displayFreedLabel} · 内存占用 {displayBeforePercent}% → {displayAfterPercent}% · 刚刚
+                </span>
+                {liveResult && degradedResult ? (
+                  <>
+                    <span className="text-on-dark-soft">· 系统缓存/待机：未提权跳过</span>
+                    <Button
+                      variant="secondary-on-dark"
+                      size="sm"
+                      data-testid="memory-elevate-deep-clean"
+                      onClick={handleElevateDeepClean}
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      一键提权深度清理
+                    </Button>
+                  </>
+                ) : liveResult ? (
                   <span className="text-on-dark-soft">
-                    · 系统缓存 {displayCacheFreedLabel} · 待机估算 {displayStandbyFreedLabel}
+                    · 系统缓存 {displayCacheFreedLabel} · 待机 {displayStandbyFreedLabel}
                   </span>
-                )}
+                ) : null}
               </div>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -667,7 +859,9 @@ export function MemoryCleaner() {
             <span className="ut-tnum">
               {isTauri()
                 ? liveResult
-                  ? `实测释放 ${displayFreedLabel}`
+                  ? degradedResult
+                    ? `实测释放 ${displayFreedLabel} · 系统缓存/待机：未提权跳过`
+                    : `实测释放 ${displayFreedLabel} · 系统缓存 ${displayCacheFreedLabel} · 待机 ${displayStandbyFreedLabel}`
                   : '释放后按实测结果回填'
                 : `${reclaimLabel} ≈ 释放前已用 11.8 GB 的 ${reclaimGb > 0 ? ((reclaimGb / BASE_USED_GB) * 100).toFixed(1) : '0.0'}%`}
             </span>

@@ -51,6 +51,8 @@ pub const YTDLP_ENV_PAIRS: [(&str, &str); 2] =
 const SUBTITLE_RATE_LIMIT_MARKER: &str = "Unable to download video subtitles";
 /// 字幕降级重试后的统一提示（写入日志，前端据此 toast）。
 pub const SUBTITLE_RATE_LIMIT_NOTICE: &str = "字幕被限流 (429) 已自动跳过，继续下载视频";
+/// 封面后处理失败降级重试后的统一提示（写入日志，前端据此 toast）。
+pub const THUMBNAIL_FALLBACK_NOTICE: &str = "封面保存失败，已保留视频本体";
 
 /* --------------------------------------------------------------------------
 Data model (serde camelCase —— 与前端 TS 的字段名逐一对齐)
@@ -132,6 +134,8 @@ pub struct VideoInfo {
     pub comment_count: Option<u64>,
     pub channel_follower_count: Option<u64>,
     pub tags: Vec<String>,
+    /// Phase 2C-Hotfix2.1：本次解析实际使用的 Cookie 策略标签（如 `自动 · 空 Cookie`）。
+    pub cookie_strategy: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -160,6 +164,8 @@ pub struct VideoTask {
     pub file_size: Option<u64>,
     pub format_summary: String,
     pub subtitle_langs: Vec<String>,
+    /// Phase 2C-Hotfix2.1：本次下载实际使用的 Cookie 策略标签。
+    pub cookie_strategy: String,
     pub error: Option<String>,
     pub created_at_ms: u64,
     pub started_at_ms: Option<u64>,
@@ -210,6 +216,14 @@ pub struct VideoLogEvent {
     pub level: String,
     pub stream: String,
     pub timestamp_ms: u64,
+}
+
+/// Cookie 路由决策：`strategy_label` 回传前端展示，`args` 原样拼进 yt-dlp argv。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CookieDecision {
+    pub strategy_label: String,
+    pub args: Vec<String>,
 }
 
 /* --------------------------------------------------------------------------
@@ -664,6 +678,7 @@ pub fn parse_ytdlp_json(raw: &str) -> Result<VideoInfo, String> {
         comment_count: json_u64(obj.get("comment_count")),
         channel_follower_count: json_u64(obj.get("channel_follower_count")),
         tags,
+        cookie_strategy: String::new(),
     })
 }
 
@@ -966,29 +981,160 @@ fn push_proxy_args(args: &mut Vec<String>, config: &AppConfig) {
     }
 }
 
-/// 追加 Cookie 参数。优先级：cookies.txt 文件 > 浏览器读取 > 无 Cookie。
-///
-/// `cookies_file` 非空但文件不存在时直接返回 `E_COOKIE_FILE_MISSING`，避免把
-/// 用户配置错误拖到下载阶段才爆；`cookies_from_browser == none` 时不传参数。
-fn push_cookie_args(args: &mut Vec<String>, config: &AppConfig) -> Result<(), String> {
-    let cookies_file = config.engine_settings.ytdlp.cookies_file.trim();
-    if !cookies_file.is_empty() {
-        let path = Path::new(cookies_file);
-        if !path.is_file() {
-            return Err(format!(
-                "E_COOKIE_FILE_MISSING: cookies.txt 文件不存在或不可读：{cookies_file}（请检查路径，或改用浏览器 Cookies / 无 Cookie）"
-            ));
-        }
-        args.push("--cookies".into());
-        args.push(cookies_file.to_string());
-        return Ok(());
+const AUTO_EMPTY_COOKIE_LABEL: &str = "自动 · 空 Cookie";
+const AUTO_COOKIE_FILE_LABEL: &str = "自动 · cookies.txt";
+const AUTO_EDGE_COOKIE_LABEL: &str = "自动 · Edge Cookie";
+const AUTO_CHROME_COOKIE_LABEL: &str = "自动 · Chrome Cookie";
+
+/// 公开站点：无需登录 Cookie。自动模式下即使配置了 cookies.txt，也强制空 Cookie。
+const PUBLIC_VIDEO_SITES: &[&str] = &[
+    "bilibili.com",
+    "b23.tv",
+    "youtube.com",
+    "youtu.be",
+    "vimeo.com",
+    "youtube-nocookie.com",
+    "acfun.cn",
+    "twitch.tv",
+];
+
+fn url_host(url: &str) -> Option<String> {
+    url::Url::parse(url.trim())
+        .ok()?
+        .host_str()
+        .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// 域名匹配：完全相等或子域（`v.douyin.com` 命中 `douyin.com`）。
+fn domain_matches_host(host: &str, domain: &str) -> bool {
+    let domain = domain
+        .trim()
+        .trim_start_matches('.')
+        .trim_start_matches("*.")
+        .to_ascii_lowercase();
+    !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
+}
+
+fn is_public_video_host(host: &str) -> bool {
+    PUBLIC_VIDEO_SITES
+        .iter()
+        .any(|domain| domain_matches_host(host, domain))
+}
+
+/// 自动模式默认浏览器：新字段优先，坏值/缺省时兼容旧 `cookiesFromBrowser`。
+fn effective_default_browser(config: &AppConfig) -> &'static str {
+    match config
+        .engine_settings
+        .ytdlp
+        .cookie_default_browser
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "chrome" => "chrome",
+        "edge" => "edge",
+        _ => match config
+            .engine_settings
+            .ytdlp
+            .cookies_from_browser
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "chrome" => "chrome",
+            _ => "edge",
+        },
+    }
+}
+
+fn cookie_file_args(path: &str) -> Result<Vec<String>, String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err(
+            "E_COOKIE_FILE_MISSING: 未配置 cookies.txt 路径（请选择 cookies.txt，或改用自动/浏览器 Cookie）"
+                .into(),
+        );
+    }
+    if !Path::new(path).is_file() {
+        return Err(format!(
+            "E_COOKIE_FILE_MISSING: cookies.txt 文件不存在或不可读：{path}（请检查路径，或改用浏览器 Cookies / 无 Cookie）"
+        ));
+    }
+    Ok(vec!["--cookies".into(), path.to_string()])
+}
+
+fn auto_cookie_decision(url: &str, config: &AppConfig) -> CookieDecision {
+    let ytdlp = &config.engine_settings.ytdlp;
+    let host = url_host(url).unwrap_or_default();
+    let needs_cookie = !host.is_empty()
+        && !is_public_video_host(&host)
+        && ytdlp
+            .cookie_domains
+            .iter()
+            .any(|domain| domain_matches_host(&host, domain));
+    if !needs_cookie {
+        return CookieDecision {
+            strategy_label: AUTO_EMPTY_COOKIE_LABEL.into(),
+            args: Vec::new(),
+        };
     }
 
-    let browser = config.engine_settings.ytdlp.cookies_from_browser.trim();
-    if !browser.is_empty() && !browser.eq_ignore_ascii_case("none") {
-        args.push("--cookies-from-browser".into());
-        args.push(browser.to_string());
+    let cookies_file = ytdlp.cookies_file.trim();
+    if !cookies_file.is_empty() && Path::new(cookies_file).is_file() {
+        return CookieDecision {
+            strategy_label: AUTO_COOKIE_FILE_LABEL.into(),
+            args: vec!["--cookies".into(), cookies_file.to_string()],
+        };
     }
+
+    let (strategy_label, browser) = if effective_default_browser(config) == "chrome" {
+        (AUTO_CHROME_COOKIE_LABEL, "chrome")
+    } else {
+        (AUTO_EDGE_COOKIE_LABEL, "edge")
+    };
+    CookieDecision {
+        strategy_label: strategy_label.into(),
+        args: vec!["--cookies-from-browser".into(), browser.into()],
+    }
+}
+
+/// Phase 2C-Hotfix2.1 —— 按站点智能选择 Cookie：
+///
+/// - `auto`：公开站点/未知站点 → 空 Cookie；Cookie 强依赖站点（cookieDomains，含子域）
+///   → 已存在的 cookies.txt；否则默认浏览器（edge/chrome）。
+/// - 手动 `none` / `edge` / `chrome` / `cookies_file` 直接覆盖自动路由；
+///   `cookies_file` 缺文件返回 `E_COOKIE_FILE_MISSING`，避免拖到子进程才爆。
+pub fn resolve_cookie_strategy(url: &str, config: &AppConfig) -> Result<CookieDecision, String> {
+    let mode = config
+        .engine_settings
+        .ytdlp
+        .cookie_mode
+        .trim()
+        .to_ascii_lowercase();
+    match mode.as_str() {
+        "none" => Ok(CookieDecision {
+            strategy_label: "手动 · 空 Cookie".into(),
+            args: Vec::new(),
+        }),
+        "edge" => Ok(CookieDecision {
+            strategy_label: "手动 · Edge Cookie".into(),
+            args: vec!["--cookies-from-browser".into(), "edge".into()],
+        }),
+        "chrome" => Ok(CookieDecision {
+            strategy_label: "手动 · Chrome Cookie".into(),
+            args: vec!["--cookies-from-browser".into(), "chrome".into()],
+        }),
+        "cookies_file" => Ok(CookieDecision {
+            strategy_label: "手动 · cookies.txt".into(),
+            args: cookie_file_args(&config.engine_settings.ytdlp.cookies_file)?,
+        }),
+        _ => Ok(auto_cookie_decision(url, config)),
+    }
+}
+
+fn push_cookie_args(args: &mut Vec<String>, config: &AppConfig, url: &str) -> Result<(), String> {
+    let decision = resolve_cookie_strategy(url, config)?;
+    args.extend(decision.args);
     Ok(())
 }
 
@@ -1018,7 +1164,7 @@ pub fn build_ytdlp_info_args(config: &AppConfig, url: &str) -> Result<Vec<String
         "utf-8".into(),
     ];
     push_proxy_args(&mut args, config);
-    push_cookie_args(&mut args, config)?;
+    push_cookie_args(&mut args, config, &url)?;
     args.push("--".into());
     args.push(url);
     Ok(args)
@@ -1175,7 +1321,7 @@ pub fn build_download_args(
     }
 
     push_proxy_args(&mut args, config);
-    push_cookie_args(&mut args, config)?;
+    push_cookie_args(&mut args, config, url)?;
     push_advanced_args(&mut args, config);
 
     args.push("--".into());
@@ -1302,6 +1448,106 @@ pub fn should_retry_without_subtitles(
     already_retried: bool,
 ) -> bool {
     subtitle_rate_limited && has_subtitle_args && !already_retried
+}
+
+/* --------------------------------------------------------------------------
+封面后处理降级（EmbedThumbnail / ThumbnailsConvertor / webp→jpg）
+-------------------------------------------------------------------------- */
+
+/// 是否为封面后处理错误：命中 `[EmbedThumbnail]` / `[ThumbnailsConvertor]` /
+/// `Could not convert thumbnail` / `webp` 转 `jpg` 等，且带 ERROR/WARNING 语义。
+///
+/// 只有整次 yt-dlp 尝试失败时才会触发降级重试，因此这里负责把「视频本体可下载、
+/// 仅封面后处理失败」的场景从普通错误里识别出来，避免封面问题连坐视频。
+pub fn is_thumbnail_processing_error(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    let errorish = [
+        "error",
+        "failed",
+        "failure",
+        "unable",
+        "could not",
+        "cannot",
+        "can't",
+        "unsupported",
+        "not supported",
+        "invalid",
+        "not found",
+        "no such file",
+        "missing",
+    ]
+    .iter()
+    .any(|keyword| lower.contains(keyword));
+    let marker = lower.contains("[embedthumbnail]")
+        || lower.contains("[thumbnailsconvertor]")
+        || lower.contains("could not convert thumbnail");
+    let webp_to_jpg = lower.contains("webp") && (lower.contains("jpg") || lower.contains("jpeg"));
+    if lower.contains("could not convert thumbnail") {
+        return true;
+    }
+    if marker && errorish {
+        return true;
+    }
+    if webp_to_jpg && errorish {
+        return true;
+    }
+    lower.contains("thumbnail") && lower.contains("convert") && errorish
+}
+
+/// 原参数是否带封面相关选项（用于决定是否值得降级重试）。
+fn has_thumbnail_args(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--embed-thumbnail"
+                | "--write-thumbnail"
+                | "--write-all-thumbnails"
+                | "--no-embed-thumbnail"
+                | "--no-write-thumbnail"
+                | "--convert-thumbnails"
+        ) || arg.starts_with("--convert-thumbnails=")
+    })
+}
+
+/// 去掉封面相关参数，保留视频/音频/字幕/元数据等其余参数。
+pub fn strip_thumbnail_args(args: &[String]) -> Vec<String> {
+    const WITH_VALUE: &[&str] = &["--convert-thumbnails"];
+    const FLAGS: &[&str] = &[
+        "--embed-thumbnail",
+        "--write-thumbnail",
+        "--write-all-thumbnails",
+        "--no-embed-thumbnail",
+        "--no-write-thumbnail",
+    ];
+    let mut out = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if WITH_VALUE.contains(&arg) {
+            index += 2;
+            continue;
+        }
+        if FLAGS.contains(&arg) {
+            index += 1;
+            continue;
+        }
+        if arg.starts_with("--convert-thumbnails=") {
+            index += 1;
+            continue;
+        }
+        out.push(args[index].clone());
+        index += 1;
+    }
+    out
+}
+
+/// 封面降级重试决策：命中封面错误、原参数确实带封面、且尚未重试过才重试。
+pub fn should_retry_without_thumbnail(
+    thumbnail_failed: bool,
+    has_thumbnail_args: bool,
+    already_retried: bool,
+) -> bool {
+    thumbnail_failed && has_thumbnail_args && !already_retried
 }
 
 fn summarize_request(request: &VideoDownloadRequest, config: &AppConfig) -> String {
@@ -1765,6 +2011,34 @@ fn emit_subtitle_rate_limit_notice(app: &AppHandle, task_id: &str) {
     emit_video_log(app, task_id, SUBTITLE_RATE_LIMIT_NOTICE, "WARN", "stderr");
 }
 
+/// 封面降级提示：写入任务日志并发一条 WARN 事件，前端收到后 toast。
+fn emit_thumbnail_fallback_notice(app: &AppHandle, task_id: &str) {
+    append_task_log(task_id, THUMBNAIL_FALLBACK_NOTICE);
+    let updated = {
+        let mut q = lock_queue();
+        q.tasks.iter_mut().find(|t| t.id == task_id).map(|t| {
+            if !t.format_summary.contains("封面已跳过") {
+                t.format_summary = if t.format_summary.trim().is_empty() {
+                    "封面已跳过".into()
+                } else {
+                    format!("{} · 封面已跳过", t.format_summary)
+                };
+            }
+            t.clone()
+        })
+    };
+    if let Some(task) = updated {
+        emit_task(app, &task);
+    }
+    crate::logger::log_with_app(
+        app,
+        "WARN",
+        "video",
+        &format!("[{task_id}] {THUMBNAIL_FALLBACK_NOTICE}"),
+    );
+    emit_video_log(app, task_id, THUMBNAIL_FALLBACK_NOTICE, "WARN", "stderr");
+}
+
 fn cancel_task_outcome(app: &AppHandle, task_id: &str) {
     let updated = {
         let mut q = lock_queue();
@@ -1793,6 +2067,7 @@ struct AttemptResult {
     code: i32,
     last_error: Option<String>,
     subtitle_rate_limited: bool,
+    thumbnail_failed: bool,
 }
 
 /// 跑一次 yt-dlp 子进程：spawn → 两个 reader 把 stdout/stderr 行送 channel →
@@ -1846,6 +2121,7 @@ async fn run_ytdlp_attempt(
     let mut last_error: Option<String> = None;
     let mut cancelled = false;
     let mut subtitle_rate_limited = false;
+    let mut thumbnail_failed = false;
     let mut exit_status: Option<std::process::ExitStatus> = None;
 
     loop {
@@ -1863,6 +2139,9 @@ async fn run_ytdlp_attempt(
                     Some((is_stderr, line)) => {
                         if is_subtitle_rate_limit_error(&line) {
                             subtitle_rate_limited = true;
+                        }
+                        if is_thumbnail_processing_error(&line) {
+                            thumbnail_failed = true;
                         }
                         if let Some(err) = process_output_line(app, task_id, is_stderr, &line) {
                             last_error = Some(err);
@@ -1883,6 +2162,7 @@ async fn run_ytdlp_attempt(
         code: exit_status.and_then(|status| status.code()).unwrap_or(-1),
         last_error,
         subtitle_rate_limited,
+        thumbnail_failed,
     })
 }
 
@@ -1912,6 +2192,7 @@ async fn run_download_task(
 
     let mut args = plan.args.clone();
     let mut subtitle_retried = false;
+    let mut thumbnail_retried = false;
 
     loop {
         let result =
@@ -1932,6 +2213,9 @@ async fn run_download_task(
             if result.subtitle_rate_limited {
                 emit_subtitle_rate_limit_notice(&app, &task_id);
             }
+            if thumbnail_retried {
+                emit_thumbnail_fallback_notice(&app, &task_id);
+            }
             complete_task(&app, &task_id);
             return;
         }
@@ -1944,6 +2228,16 @@ async fn run_download_task(
             emit_subtitle_rate_limit_notice(&app, &task_id);
             args = strip_subtitle_args(&args);
             subtitle_retried = true;
+            continue;
+        }
+
+        if should_retry_without_thumbnail(
+            result.thumbnail_failed,
+            has_thumbnail_args(&args),
+            thumbnail_retried,
+        ) {
+            args = strip_thumbnail_args(&args);
+            thumbnail_retried = true;
             continue;
         }
 
@@ -2022,6 +2316,7 @@ pub async fn video_parse_url(
             .to_string()
     })?;
     let args = build_ytdlp_info_args(&config, &url)?;
+    let cookie_strategy = resolve_cookie_strategy(&url, &config)?.strategy_label;
 
     let mut cmd = tokio::process::Command::new(&ytdlp);
     cmd.args(&args);
@@ -2061,12 +2356,18 @@ pub async fn video_parse_url(
         ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let info = parse_ytdlp_json(&stdout)?;
+    let mut info = parse_ytdlp_json(&stdout)?;
+    info.cookie_strategy = cookie_strategy;
     crate::logger::log_with_app(
         &app,
         "INFO",
         "video",
-        &format!("解析成功 · {} · {} 个格式", info.title, info.formats.len()),
+        &format!(
+            "解析成功 · {} · {} 个格式 · {}",
+            info.title,
+            info.formats.len(),
+            info.cookie_strategy
+        ),
     );
     Ok(info)
 }
@@ -2109,6 +2410,7 @@ pub fn video_enqueue_download(
     })?;
 
     let args = build_download_args(&request, &config, &output_dir, ffmpeg.as_deref(), &url)?;
+    let cookie_strategy = resolve_cookie_strategy(&url, &config)?.strategy_label;
     let now = now_ms();
     let task = VideoTask {
         id: format!("video-{}", uuid::Uuid::new_v4()),
@@ -2126,6 +2428,7 @@ pub fn video_enqueue_download(
         file_size: None,
         format_summary: summarize_request(&request, &config),
         subtitle_langs: request.subtitle_langs.clone(),
+        cookie_strategy,
         error: None,
         created_at_ms: now,
         started_at_ms: None,
@@ -2150,7 +2453,10 @@ pub fn video_enqueue_download(
         &app,
         "INFO",
         "video",
-        &format!("已加入下载队列 · {} · {}", task.title, task.format_summary),
+        &format!(
+            "已加入下载队列 · {} · {} · {}",
+            task.title, task.format_summary, task.cookie_strategy
+        ),
     );
     start_next_queued(&app);
 
@@ -2620,8 +2926,9 @@ mod tests {
     // ---------- args: info ----------
 
     #[test]
-    fn build_info_args_default_mihomo_proxy_and_edge_cookies() {
+    fn build_info_args_default_mihomo_proxy_and_manual_edge_cookies() {
         let mut c = cfg();
+        c.engine_settings.ytdlp.cookie_mode = "edge".into();
         c.engine_settings.ytdlp.cookies_from_browser = "edge".into();
         let args =
             build_ytdlp_info_args(&c, "https://www.bilibili.com/video/BV1GJ411x7h7").unwrap();
@@ -2657,6 +2964,7 @@ mod tests {
     #[test]
     fn build_info_args_skips_cookies_when_none() {
         let mut c = cfg();
+        c.engine_settings.ytdlp.cookie_mode = "none".into();
         c.engine_settings.ytdlp.cookies_from_browser = "none".into();
         let args = build_ytdlp_info_args(&c, "https://example.com/v").unwrap();
         assert!(!has(&args, "--cookies-from-browser"));
@@ -2753,7 +3061,8 @@ mod tests {
 
     #[test]
     fn build_download_args_uses_config_defaults_when_request_flags_absent() {
-        let c = cfg(); // 默认 embed_subs/embed_thumbnail/embed_metadata 都是 true
+        // Phase 2C-Hotfix2.1：封面默认关闭，字幕/元数据保持默认开启。
+        let c = cfg();
         let mut req = base_request();
         req.embed_subs = None;
         req.embed_thumbnail = None;
@@ -2762,7 +3071,7 @@ mod tests {
             build_download_args(&req, &c, Path::new("out"), None, "https://example.com/v").unwrap();
         assert!(has(&args, "--embed-subs"));
         assert!(has_pair(&args, "--sleep-subtitles", "2"));
-        assert!(has(&args, "--embed-thumbnail"));
+        assert!(!has(&args, "--embed-thumbnail"));
         assert!(has(&args, "--embed-metadata"));
         assert!(has_pair(&args, "--sub-langs", "all"));
     }
@@ -2859,6 +3168,7 @@ mod tests {
     fn build_download_args_none_proxy_passes_empty_and_cookies_optional() {
         let mut c = cfg();
         c.engine_settings.ytdlp.proxy_mode = "none".into();
+        c.engine_settings.ytdlp.cookie_mode = "none".into();
         c.engine_settings.ytdlp.cookies_from_browser = "none".into();
         let args = build_download_args(
             &base_request(),
@@ -2874,7 +3184,7 @@ mod tests {
     }
 
     #[test]
-    fn build_download_args_cookie_file_precedence_none_and_browser() {
+    fn build_download_args_manual_cookie_modes_override_auto() {
         let dir =
             std::env::temp_dir().join(format!("useful-tool-video-cookie-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2883,7 +3193,8 @@ mod tests {
         let cookies_text = cookies.to_string_lossy().into_owned();
 
         let mut c = cfg();
-        // 同时配置浏览器时，cookies.txt 优先，避免再去碰浏览器锁库。
+        // 手动 cookies_file 模式：即使同时配置了浏览器，也只用 cookies.txt。
+        c.engine_settings.ytdlp.cookie_mode = "cookies_file".into();
         c.engine_settings.ytdlp.cookies_from_browser = "edge".into();
         c.engine_settings.ytdlp.cookies_file = cookies_text.clone();
         let args = build_download_args(
@@ -2897,8 +3208,8 @@ mod tests {
         assert!(has_pair(&args, "--cookies", &cookies_text));
         assert!(!has(&args, "--cookies-from-browser"));
 
-        c.engine_settings.ytdlp.cookies_file.clear();
-        c.engine_settings.ytdlp.cookies_from_browser = "none".into();
+        // 手动 none：即使文件仍配置，也不传任何 Cookie。
+        c.engine_settings.ytdlp.cookie_mode = "none".into();
         let args = build_download_args(
             &base_request(),
             &c,
@@ -2910,6 +3221,8 @@ mod tests {
         assert!(!has(&args, "--cookies"));
         assert!(!has(&args, "--cookies-from-browser"));
 
+        // 手动 edge：直接覆盖 cookies.txt 文件。
+        c.engine_settings.ytdlp.cookie_mode = "edge".into();
         c.engine_settings.ytdlp.cookies_from_browser = "edge".into();
         let args = build_download_args(
             &base_request(),
@@ -2920,12 +3233,26 @@ mod tests {
         )
         .unwrap();
         assert!(has_pair(&args, "--cookies-from-browser", "edge"));
+        assert!(!has(&args, "--cookies"));
+
+        // 手动 chrome。
+        c.engine_settings.ytdlp.cookie_mode = "chrome".into();
+        let args = build_download_args(
+            &base_request(),
+            &c,
+            Path::new("out"),
+            None,
+            "https://example.com/v",
+        )
+        .unwrap();
+        assert!(has_pair(&args, "--cookies-from-browser", "chrome"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn cookie_file_missing_is_rejected_before_spawn() {
         let mut c = cfg();
+        c.engine_settings.ytdlp.cookie_mode = "cookies_file".into();
         c.engine_settings.ytdlp.cookies_file = "Z:\\definitely-missing\\cookies.txt".to_string();
         let err = build_download_args(
             &base_request(),
@@ -2939,6 +3266,211 @@ mod tests {
         assert!(err.contains("cookies.txt"));
         let err = build_ytdlp_info_args(&c, "https://example.com/v").unwrap_err();
         assert!(err.starts_with("E_COOKIE_FILE_MISSING"));
+    }
+
+    // ---------- Cookie 智能路由 ----------
+
+    #[test]
+    fn ytdlp_cookie_defaults_are_auto_edge_and_domains() {
+        let c = cfg();
+        let y = &c.engine_settings.ytdlp;
+        assert_eq!(y.cookie_mode, "auto");
+        assert_eq!(y.cookie_default_browser, "edge");
+        assert_eq!(
+            y.cookie_domains,
+            vec!["douyin.com", "xiaohongshu.com", "weibo.com"]
+        );
+        assert!(!y.embed_thumbnail);
+    }
+
+    #[test]
+    fn auto_cookie_public_sites_use_empty_cookie() {
+        let c = cfg();
+        for url in [
+            "https://www.bilibili.com/video/BV1GJ411x7h7",
+            "https://b23.tv/abc",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://vimeo.com/123456",
+        ] {
+            let decision = resolve_cookie_strategy(url, &c).unwrap();
+            assert_eq!(decision.strategy_label, "自动 · 空 Cookie", "{url}");
+            assert!(decision.args.is_empty(), "{url}");
+        }
+    }
+
+    #[test]
+    fn auto_cookie_strong_sites_use_default_browser_with_subdomains() {
+        let mut c = cfg();
+        for url in [
+            "https://www.douyin.com/video/1",
+            "https://v.douyin.com/abc",
+            "https://m.xiaohongshu.com/explore/1",
+            "https://weibo.com/tv/show/1",
+        ] {
+            let decision = resolve_cookie_strategy(url, &c).unwrap();
+            assert_eq!(decision.strategy_label, "自动 · Edge Cookie", "{url}");
+            assert!(has_pair(&decision.args, "--cookies-from-browser", "edge"));
+        }
+
+        c.engine_settings.ytdlp.cookie_default_browser = "chrome".into();
+        let decision = resolve_cookie_strategy("https://www.douyin.com/video/1", &c).unwrap();
+        assert_eq!(decision.strategy_label, "自动 · Chrome Cookie");
+        assert!(has_pair(&decision.args, "--cookies-from-browser", "chrome"));
+    }
+
+    #[test]
+    fn auto_cookie_custom_domains_match_subdomain_and_unknown_is_empty() {
+        let mut c = cfg();
+        c.engine_settings
+            .ytdlp
+            .cookie_domains
+            .push("Example.COM".into());
+        let decision = resolve_cookie_strategy("https://video.example.com/watch/1", &c).unwrap();
+        assert_eq!(decision.strategy_label, "自动 · Edge Cookie");
+        let decision = resolve_cookie_strategy("https://example.com/watch/1", &c).unwrap();
+        assert_eq!(decision.strategy_label, "自动 · Edge Cookie");
+        let decision = resolve_cookie_strategy("https://notexample.com/watch/1", &c).unwrap();
+        assert_eq!(decision.strategy_label, "自动 · 空 Cookie");
+        assert!(decision.args.is_empty());
+        let decision = resolve_cookie_strategy("https://www.youtube.com/watch?v=x", &c).unwrap();
+        assert_eq!(decision.strategy_label, "自动 · 空 Cookie");
+        assert!(decision.args.is_empty());
+    }
+
+    #[test]
+    fn auto_cookie_prefers_existing_file_and_falls_back_when_missing() {
+        let dir =
+            std::env::temp_dir().join(format!("useful-tool-video-cookie-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cookies = dir.join("cookies.txt");
+        std::fs::write(&cookies, b"# Netscape HTTP Cookie File\n").unwrap();
+        let cookies_text = cookies.to_string_lossy().into_owned();
+
+        let mut c = cfg();
+        c.engine_settings.ytdlp.cookies_file = cookies_text.clone();
+        // 公开站点优先空 Cookie，即使已有 cookies.txt。
+        let public =
+            resolve_cookie_strategy("https://www.bilibili.com/video/BV1GJ411x7h7", &c).unwrap();
+        assert_eq!(public.strategy_label, "自动 · 空 Cookie");
+        assert!(public.args.is_empty());
+        let decision = resolve_cookie_strategy("https://www.douyin.com/video/1", &c).unwrap();
+        assert_eq!(decision.strategy_label, "自动 · cookies.txt");
+        assert!(has_pair(&decision.args, "--cookies", &cookies_text));
+
+        c.engine_settings.ytdlp.cookies_file =
+            dir.join("missing.txt").to_string_lossy().into_owned();
+        let decision = resolve_cookie_strategy("https://www.douyin.com/video/1", &c).unwrap();
+        assert_eq!(decision.strategy_label, "自动 · Edge Cookie");
+        assert!(has_pair(&decision.args, "--cookies-from-browser", "edge"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_cookies_file_missing_path_or_file_errors() {
+        let mut c = cfg();
+        c.engine_settings.ytdlp.cookie_mode = "cookies_file".into();
+        let err = resolve_cookie_strategy("https://example.com/v", &c).unwrap_err();
+        assert!(err.starts_with("E_COOKIE_FILE_MISSING"));
+        c.engine_settings.ytdlp.cookies_file = "Z:\\definitely-missing\\cookies.txt".into();
+        let err = resolve_cookie_strategy("https://example.com/v", &c).unwrap_err();
+        assert!(err.starts_with("E_COOKIE_FILE_MISSING"));
+        assert!(err.contains("cookies.txt"));
+    }
+
+    #[test]
+    fn build_args_route_cookies_by_host_in_auto_mode() {
+        let c = cfg();
+        let douyin = build_download_args(
+            &base_request(),
+            &c,
+            Path::new("out"),
+            None,
+            "https://www.douyin.com/video/1",
+        )
+        .unwrap();
+        assert!(has_pair(&douyin, "--cookies-from-browser", "edge"));
+        let bilibili = build_download_args(
+            &base_request(),
+            &c,
+            Path::new("out"),
+            None,
+            "https://www.bilibili.com/video/BV1GJ411x7h7",
+        )
+        .unwrap();
+        assert!(!has(&bilibili, "--cookies"));
+        assert!(!has(&bilibili, "--cookies-from-browser"));
+        let info = build_ytdlp_info_args(&c, "https://www.douyin.com/video/1").unwrap();
+        assert!(has_pair(&info, "--cookies-from-browser", "edge"));
+    }
+
+    // ---------- 封面降级 ----------
+
+    #[test]
+    fn thumbnail_processing_errors_are_detected() {
+        assert!(is_thumbnail_processing_error(
+            "WARNING: [ThumbnailsConvertor] Unable to convert thumbnail from webp to jpg"
+        ));
+        assert!(is_thumbnail_processing_error(
+            "ERROR: [EmbedThumbnail] Could not write thumbnail: Permission denied"
+        ));
+        assert!(is_thumbnail_processing_error(
+            "ERROR: Could not convert thumbnail with ffmpeg: Invalid argument"
+        ));
+        assert!(is_thumbnail_processing_error(
+            "WARNING: thumbnail conversion failed for cover.webp -> cover.jpg"
+        ));
+        assert!(!is_thumbnail_processing_error(
+            "[ThumbnailsConvertor] Converting thumbnail \"cover.webp\" to jpg"
+        ));
+        assert!(!is_thumbnail_processing_error(
+            "[Merger] Merging formats into \"a.mp4\""
+        ));
+    }
+
+    #[test]
+    fn strip_thumbnail_args_removes_cover_flags_only() {
+        let args: Vec<String> = [
+            "--embed-thumbnail",
+            "--write-thumbnail",
+            "--convert-thumbnails",
+            "jpg",
+            "--write-all-thumbnails",
+            "--embed-metadata",
+            "-f",
+            "137+bestaudio/137",
+            "--sub-langs",
+            "zh-Hans",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert!(has_thumbnail_args(&args));
+        let stripped = strip_thumbnail_args(&args);
+        assert!(!has_thumbnail_args(&stripped));
+        assert!(!has(&stripped, "--convert-thumbnails"));
+        assert!(!has(&stripped, "jpg"));
+        assert!(has(&stripped, "--embed-metadata"));
+        assert!(has_pair(&stripped, "-f", "137+bestaudio/137"));
+        assert!(has_pair(&stripped, "--sub-langs", "zh-Hans"));
+
+        let equals_form = vec![
+            "--convert-thumbnails=jpg".to_string(),
+            "--embed-thumbnail".to_string(),
+            "--embed-metadata".to_string(),
+        ];
+        assert_eq!(
+            strip_thumbnail_args(&equals_form),
+            vec!["--embed-metadata".to_string()]
+        );
+    }
+
+    #[test]
+    fn thumbnail_retry_decision_only_once() {
+        assert!(should_retry_without_thumbnail(true, true, false));
+        assert!(!should_retry_without_thumbnail(true, false, false));
+        assert!(!should_retry_without_thumbnail(true, true, true));
+        assert!(!should_retry_without_thumbnail(false, true, false));
     }
 
     #[test]
@@ -3146,6 +3678,7 @@ mod tests {
             file_size: Some(99),
             format_summary: "1080p · MP4".into(),
             subtitle_langs: vec!["en".into()],
+            cookie_strategy: "自动 · 空 Cookie".into(),
             error: None,
             created_at_ms: 1,
             started_at_ms: Some(2),
@@ -3158,6 +3691,7 @@ mod tests {
         assert_eq!(v["filePath"], "C:\\a.mp4");
         assert_eq!(v["formatSummary"], "1080p · MP4");
         assert_eq!(v["subtitleLangs"][0], "en");
+        assert_eq!(v["cookieStrategy"], "自动 · 空 Cookie");
         assert_eq!(v["createdAtMs"], 1);
         assert!(v.get("log").is_none()); // 不随队列事件序列化
     }
@@ -3173,6 +3707,7 @@ mod tests {
         assert_eq!(v["formats"][0]["hasVideo"], true);
         assert!(v["formats"][0].get("filesizeApprox").is_some());
         assert_eq!(v["subtitles"][0]["isAuto"], false);
+        assert_eq!(v["cookieStrategy"], "");
     }
 
     #[test]

@@ -28,6 +28,11 @@ export interface LogEntry {
   message: string
 }
 
+export interface LogsExportOptions {
+  /** 目标文件或目录；缺省写入 `<dataDir>/logs/export-<timestamp>.log`。 */
+  path?: string
+}
+
 export interface ComponentStatus {
   id: string
   name: string
@@ -2381,6 +2386,12 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
     case 'logs_clear':
       memoryLogs = []
       return null
+    case 'logs_modules':
+      return Array.from(new Set(memoryLogs.map((entry) => entry.module))).sort()
+    case 'logs_export': {
+      const requested = typeof args?.path === 'string' ? args.path.trim() : ''
+      return requested || 'D:\\UsefulTool\\data\\logs\\export-demo.log'
+    }
     case 'sidecar_list':
       return memorySidecars
     case 'sidecar_stop': {
@@ -2774,6 +2785,33 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
       const gid = `mock-aria2-${mockAria2Seq.toString(36)}`
       const dir = String(args?.dir ?? '').trim() || 'D:\\Downloads'
       const name = `种子任务-${mockAria2Seq}.torrent`
+      const task: Aria2Task = {
+        gid,
+        status: 'active',
+        name,
+        totalLength: 1_000_000,
+        completedLength: 0,
+        downloadSpeed: 0,
+        uploadSpeed: 0,
+        connections: 0,
+        numSeeders: 0,
+        dir,
+        errorMessage: '',
+        files: [{ index: 1, path: `${dir}\\${name}`, length: 1_000_000, completedLength: 0, selected: true }],
+        isBt: true,
+        createdAt: Date.now(),
+      }
+      mockAria2Tasks = [task, ...mockAria2Tasks]
+      syncMockAria2Counts()
+      return gid
+    }
+    case 'aria2_add_torrent_file': {
+      const path = String(args?.path ?? '').trim()
+      if (!/\.torrent$/i.test(path)) throw new Error('E_INVALID_TORRENT: 仅支持 .torrent 文件')
+      mockAria2Seq += 1
+      const gid = `mock-aria2-${mockAria2Seq.toString(36)}`
+      const dir = String(args?.dir ?? '').trim() || 'D:\\Downloads'
+      const name = path.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? `种子任务-${mockAria2Seq}.torrent`
       const task: Aria2Task = {
         gid,
         status: 'active',
@@ -3489,6 +3527,8 @@ export const bridge = {
     query: (opts?: { limit?: number; module?: string; level?: string }) =>
       invoke<LogEntry[]>('logs_query', { limit: opts?.limit, module: opts?.module, level: opts?.level }),
     clear: () => invoke<void>('logs_clear'),
+    modules: () => invoke<string[]>('logs_modules'),
+    export: (options?: LogsExportOptions) => invoke<string>('logs_export', { path: options?.path }),
     subscribe: (handler: (entry: LogEntry) => void) => listen<LogEntry>('useful-tool://log', handler),
   },
   sidecars: {
@@ -3620,6 +3660,8 @@ export const bridge = {
     getTask: (gid: string) => invoke<Aria2Task>('aria2_get_task', { gid }),
     addUri: (request: AddUriRequest) => invoke<string>('aria2_add_uri', { request }),
     addTorrent: (torrentBase64: string, dir?: string) => invoke<string>('aria2_add_torrent', { torrentBase64, dir }),
+    addTorrentFile: (path: string, dir?: string, downloadLimitKbps?: number, uploadLimitKbps?: number) =>
+      invoke<string>('aria2_add_torrent_file', { path, dir, downloadLimitKbps, uploadLimitKbps }),
     taskAction: (gid: string, action: Aria2TaskAction) => invoke<void>('aria2_task_action', { gid, action }),
     pause: (gid: string) => invoke<void>('aria2_pause', { gid }),
     unpause: (gid: string) => invoke<void>('aria2_unpause', { gid }),

@@ -69,6 +69,47 @@ const MEMORY_CLEAN_ORDER: &[&str] = &[
     "low_priority_standby_list",
 ];
 
+/// 每个清理步骤实际使用的 NtSetSystemInformation 类别 / command。
+/// 运行时 `run_memory_area` 与这里保持同源，测试锁定顺序与常量，防止悄悄漂移。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemoryCleanStepKind {
+    /// working_set：先走全系统 MemoryEmptyWorkingSets(2)，再逐进程兜底。
+    WorkingSet(u32),
+    /// modified_page_list / standby_list / low_priority_standby_list。
+    MemoryList(u32),
+    /// system_file_cache：SystemFileCacheInformation(21) + SetSystemFileCacheSize。
+    FileCache,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MemoryCleanStep {
+    area: &'static str,
+    kind: MemoryCleanStepKind,
+}
+
+const MEMORY_CLEAN_STEPS: &[MemoryCleanStep] = &[
+    MemoryCleanStep {
+        area: "working_set",
+        kind: MemoryCleanStepKind::WorkingSet(MEMORY_EMPTY_WORKING_SETS),
+    },
+    MemoryCleanStep {
+        area: "modified_page_list",
+        kind: MemoryCleanStepKind::MemoryList(MEMORY_FLUSH_MODIFIED_LIST),
+    },
+    MemoryCleanStep {
+        area: "system_file_cache",
+        kind: MemoryCleanStepKind::FileCache,
+    },
+    MemoryCleanStep {
+        area: "standby_list",
+        kind: MemoryCleanStepKind::MemoryList(MEMORY_PURGE_STANDBY_LIST),
+    },
+    MemoryCleanStep {
+        area: "low_priority_standby_list",
+        kind: MemoryCleanStepKind::MemoryList(MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST),
+    },
+];
+
 /// memory.clean 需要启用的内核特权（单个失败不阻断其余区域）。
 const MEMORY_PRIVILEGES: &[&str] = &[
     "SeProfileSingleProcessPrivilege",
@@ -88,6 +129,32 @@ const SYSTEM_FILE_CACHE_INFORMATION: u32 = 21;
 const SYSTEM_COMBINE_PHYSICAL_MEMORY_INFORMATION: u32 = 130;
 /// 清理后等待内核页表回落再采样。
 const MEMORY_SETTLE_MS: u64 = 150;
+const BYTES_PER_MB: u64 = 1024 * 1024;
+
+/// NTSTATUS 统一格式化成 `NTSTATUS 0xXXXXXXXX`，失败时不吞状态码。
+fn format_ntstatus(status: i32) -> String {
+    format!("NTSTATUS 0x{:08X}", status as u32)
+}
+
+fn nt_set_failure_message(class: u32, command: u32, status: i32) -> String {
+    format!(
+        "NtSetSystemInformation({class}, {command}) {}",
+        format_ntstatus(status)
+    )
+}
+
+/// 页面数 × 页大小 → MB（向下取整，饱和处理，避免 u64 溢出）。
+fn pages_to_mb(pages: u64, page_size: u64) -> u64 {
+    let bytes = (pages as u128).saturating_mul(page_size as u128);
+    (bytes / BYTES_PER_MB as u128).min(u64::MAX as u128) as u64
+}
+
+/// `PageCountByPriority[8]` 求和：待机列表按 8 个优先级分桶，总和即待机页数。
+fn sum_pages(values: &[usize]) -> u64 {
+    values
+        .iter()
+        .fold(0u64, |acc, &value| acc.saturating_add(value as u64))
+}
 
 /// 把用户勾选的区域按 MemReduct 生效顺序重排：只保留勾选项，顺序固定。
 fn ordered_memory_areas(selected: &[String]) -> Vec<String> {
@@ -548,31 +615,40 @@ fn memory_clean_areas(params: &Value) -> Vec<String> {
 // Phase 2A: real Win32 actions
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct MemSnapshot {
     total_mb: u64,
     avail_mb: u64,
     cache_mb: u64,
+    cache_available: bool,
+    standby_pages: u64,
+    page_size: u64,
+    standby_available: bool,
+    standby_error: Option<String>,
 }
 
 impl MemSnapshot {
-    /// 与 memory.rs 相同口径：待机列表没有公开查询 API，用 SystemCache / 2 作估算。
-    fn standby_mb(self) -> u64 {
-        self.cache_mb / 2
+    /// 真实待机列表大小：`PageCountByPriority[8]` 总和 × PageSize。
+    fn standby_mb(&self) -> u64 {
+        pages_to_mb(self.standby_pages, self.page_size)
     }
 }
 
-fn snapshot_json(s: MemSnapshot) -> Value {
+fn snapshot_json(s: &MemSnapshot) -> Value {
     json!({
         "totalMb": s.total_mb,
         "availableMb": s.avail_mb,
-        "cacheMb": s.cache_mb,
-        "standbyMb": s.standby_mb()
+        "cacheAvailable": s.cache_available,
+        "cacheMb": if s.cache_available { Some(s.cache_mb) } else { None },
+        "standbyAvailable": s.standby_available,
+        "standbyMb": if s.standby_available { Some(s.standby_mb()) } else { None },
+        "standbyError": s.standby_error.as_deref(),
     })
 }
 
 #[cfg(windows)]
 fn memory_snapshot() -> MemSnapshot {
+    use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     unsafe {
@@ -583,19 +659,42 @@ fn memory_snapshot() -> MemSnapshot {
                 total_mb: 0,
                 avail_mb: 0,
                 cache_mb: 0,
+                cache_available: false,
+                standby_pages: 0,
+                page_size: system_page_size(),
+                standby_available: false,
+                standby_error: Some(format!("GlobalMemoryStatusEx failed ({})", GetLastError())),
             };
         }
         let mut perf: PERFORMANCE_INFORMATION = std::mem::zeroed();
         perf.cb = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
-        let cache_mb = if GetPerformanceInfo(&mut perf, perf.cb) != 0 {
-            (perf.SystemCache as u64).saturating_mul(perf.PageSize as u64) / (1024 * 1024)
+        let perf_ok = GetPerformanceInfo(&mut perf, perf.cb) != 0;
+        let page_size = if perf_ok && perf.PageSize != 0 {
+            perf.PageSize as u64
         } else {
-            0
+            system_page_size()
+        };
+        let (cache_mb, cache_available) = if perf_ok {
+            (
+                (perf.SystemCache as u64).saturating_mul(page_size) / BYTES_PER_MB,
+                true,
+            )
+        } else {
+            (0, false)
+        };
+        let (standby_pages, standby_available, standby_error) = match query_standby_pages() {
+            Ok(pages) => (pages, true, None),
+            Err(error) => (0, false, Some(error)),
         };
         MemSnapshot {
-            total_mb: status.ullTotalPhys / (1024 * 1024),
-            avail_mb: status.ullAvailPhys / (1024 * 1024),
+            total_mb: status.ullTotalPhys / BYTES_PER_MB,
+            avail_mb: status.ullAvailPhys / BYTES_PER_MB,
             cache_mb,
+            cache_available,
+            standby_pages,
+            page_size,
+            standby_available,
+            standby_error,
         }
     }
 }
@@ -606,6 +705,91 @@ fn memory_snapshot() -> MemSnapshot {
         total_mb: 0,
         avail_mb: 0,
         cache_mb: 0,
+        cache_available: false,
+        standby_pages: 0,
+        page_size: 0,
+        standby_available: false,
+        standby_error: Some("memory sampling is only supported on Windows".to_string()),
+    }
+}
+
+/// `SYSTEM_MEMORY_LIST_INFORMATION`（ntifs.h）的 C 布局镜像（ULONG_PTR = usize）。
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SystemMemoryListInformation {
+    zero_page_count: usize,
+    free_page_count: usize,
+    modified_page_count: usize,
+    modified_no_write_page_count: usize,
+    bad_page_count: usize,
+    page_count_by_priority: [usize; 8],
+    repurposed_pages_by_priority: [usize; 8],
+    modified_page_count_page_file: usize,
+}
+
+#[cfg(windows)]
+fn standby_pages_from_info(info: &SystemMemoryListInformation) -> u64 {
+    sum_pages(&info.page_count_by_priority)
+}
+
+#[cfg(windows)]
+fn system_page_size() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+    unsafe {
+        let mut info: SYSTEM_INFO = std::mem::zeroed();
+        GetSystemInfo(&mut info);
+        info.dwPageSize as u64
+    }
+}
+
+/// `NtQuerySystemInformation(SystemMemoryListInformation = 80)` 读取待机列表页数。
+/// 失败必须返回带 NTSTATUS 的错误，调用方会标记 `standbyAvailable=false`。
+#[cfg(windows)]
+fn query_standby_pages() -> Result<u64, String> {
+    let mut info: SystemMemoryListInformation = unsafe { std::mem::zeroed() };
+    let mut returned: u32 = 0;
+    let status = nt_query_system_information(
+        SYSTEM_MEMORY_LIST_INFORMATION,
+        &mut info as *mut SystemMemoryListInformation as *mut std::ffi::c_void,
+        std::mem::size_of::<SystemMemoryListInformation>() as u32,
+        &mut returned,
+    )?;
+    if status != 0 {
+        return Err(format!(
+            "NtQuerySystemInformation(80) {}",
+            format_ntstatus(status)
+        ));
+    }
+    Ok(standby_pages_from_info(&info))
+}
+
+#[cfg(windows)]
+fn nt_query_system_information(
+    class: u32,
+    info: *mut std::ffi::c_void,
+    len: u32,
+    return_length: *mut u32,
+) -> Result<i32, String> {
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    unsafe {
+        let name: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
+        let ntdll = LoadLibraryW(name.as_ptr());
+        if ntdll.is_null() {
+            return Err("LoadLibraryW(ntdll.dll) failed".to_string());
+        }
+        let proc = GetProcAddress(ntdll, b"NtQuerySystemInformation\0".as_ptr());
+        let Some(proc) = proc else {
+            FreeLibrary(ntdll);
+            return Err("GetProcAddress(NtQuerySystemInformation) failed".to_string());
+        };
+        let func: unsafe extern "system" fn(u32, *mut std::ffi::c_void, u32, *mut u32) -> i32 =
+            std::mem::transmute(proc);
+        let status = func(class, info, len, return_length);
+        FreeLibrary(ntdll);
+        Ok(status)
     }
 }
 
@@ -653,34 +837,97 @@ fn enable_privilege(name: &str) -> Result<(), String> {
         // AdjustTokenPrivileges succeeds even when the privilege is not held;
         // GetLastError() == ERROR_NOT_ALL_ASSIGNED (1300) is the only signal.
         if code == 1300 {
-            return Err(format!("privilege not held: {name}"));
+            return Err(format!(
+                "AdjustTokenPrivileges({name}) privilege not held (1300)"
+            ));
         }
         Ok(())
     }
 }
 
-#[cfg(windows)]
-fn memory_privilege_report() -> Vec<Value> {
-    MEMORY_PRIVILEGES
+/// 纯函数：把每个特权的真实 Result 转成 JSON；Err 原样保留 message，绝不吞掉。
+fn privilege_report(entries: &[(&'static str, Result<(), String>)]) -> Vec<Value> {
+    entries
         .iter()
-        .map(|name| match enable_privilege(name) {
+        .map(|(name, result)| match result {
             Ok(()) => json!({"name": name, "ok": true, "message": "enabled"}),
             Err(message) => json!({"name": name, "ok": false, "message": message}),
         })
         .collect()
 }
 
+/// 深度清理最少需要的两个特权；任一缺失即视为未提权/降级。
+fn required_privileges_ok(report: &[Value]) -> bool {
+    [
+        "SeProfileSingleProcessPrivilege",
+        "SeIncreaseQuotaPrivilege",
+    ]
+    .iter()
+    .all(|required| {
+        report.iter().any(|entry| {
+            entry.get("name").and_then(Value::as_str) == Some(*required)
+                && entry.get("ok").and_then(Value::as_bool) == Some(true)
+        })
+    })
+}
+
+#[cfg(windows)]
+fn memory_privilege_report() -> Vec<Value> {
+    let entries: Vec<(&'static str, Result<(), String>)> = MEMORY_PRIVILEGES
+        .iter()
+        .map(|name| (*name, enable_privilege(name)))
+        .collect();
+    privilege_report(&entries)
+}
+
+/// 读取当前进程 token 是否已提权（TokenElevation）。失败带 Win32 错误码返回。
+#[cfg(windows)]
+fn process_elevation() -> Result<bool, String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(format!(
+                "OpenProcessToken(TOKEN_QUERY) failed ({})",
+                GetLastError()
+            ));
+        }
+        let mut elevation: TOKEN_ELEVATION = std::mem::zeroed();
+        let mut returned: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut TOKEN_ELEVATION as *mut std::ffi::c_void,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        );
+        let code = GetLastError();
+        CloseHandle(token);
+        if ok == 0 {
+            return Err(format!(
+                "GetTokenInformation(TokenElevation) failed ({code})"
+            ));
+        }
+        Ok(elevation.TokenIsElevated != 0)
+    }
+}
+
 /// MemReduct `MemoryEmptyWorkingSets (2)`：一次性修剪全系统所有进程工作集，
 /// 并保留遍历用户进程 `EmptyWorkingSet` 作为兼容兜底。
 #[cfg(windows)]
-fn clean_working_set_area() -> (bool, String) {
+fn clean_working_set_area(command: u32) -> (bool, String) {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
     use windows_sys::Win32::System::ProcessStatus::{EmptyWorkingSet, EnumProcesses};
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
     };
 
-    let (nt_ok, nt_msg) = nt_memory_list_command(MEMORY_EMPTY_WORKING_SETS);
+    let (nt_ok, nt_msg) = nt_memory_list_command(command);
     unsafe {
         let mut pids: Vec<u32> = vec![0; 4096];
         let mut needed: u32 = 0;
@@ -767,10 +1014,7 @@ fn nt_memory_list_command(command: u32) -> (bool, String) {
         Ok(0) => (true, format!("NtSetSystemInformation(80, {command}) ok")),
         Ok(status) => (
             false,
-            format!(
-                "NtSetSystemInformation(80, {command}) NTSTATUS 0x{:08X}",
-                status as u32
-            ),
+            nt_set_failure_message(SYSTEM_MEMORY_LIST_INFORMATION, command, status),
         ),
         Err(message) => (false, message),
     }
@@ -821,10 +1065,7 @@ fn clean_system_file_cache_area() -> (bool, String) {
         ),
         Ok(status) => (
             false,
-            format!(
-                "NtSetSystemInformation(21) NTSTATUS 0x{:08X}",
-                status as u32
-            ),
+            format!("NtSetSystemInformation(21) {}", format_ntstatus(status)),
         ),
         Err(message) => (false, message),
     };
@@ -855,10 +1096,7 @@ fn combine_physical_memory_pages() -> (bool, String) {
         Ok(0) => (true, "NtSetSystemInformation(130) ok".to_string()),
         Ok(status) => (
             false,
-            format!(
-                "NtSetSystemInformation(130) NTSTATUS 0x{:08X}",
-                status as u32
-            ),
+            format!("NtSetSystemInformation(130) {}", format_ntstatus(status)),
         ),
         Err(message) => (false, message),
     }
@@ -866,15 +1104,16 @@ fn combine_physical_memory_pages() -> (bool, String) {
 
 #[cfg(windows)]
 fn run_memory_area(area: &str) -> (bool, String) {
-    match area {
-        "working_set" => clean_working_set_area(),
-        "modified_page_list" => nt_memory_list_command(MEMORY_FLUSH_MODIFIED_LIST),
-        "system_file_cache" => clean_system_file_cache_area(),
-        "standby_list" => nt_memory_list_command(MEMORY_PURGE_STANDBY_LIST),
-        "low_priority_standby_list" => {
-            nt_memory_list_command(MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST)
+    let Some(step) = MEMORY_CLEAN_STEPS.iter().find(|step| step.area == area) else {
+        return (false, format!("unknown memory area: {area}"));
+    };
+    match step.kind {
+        MemoryCleanStepKind::WorkingSet(command) => {
+            // working_set 需要额外的逐进程 EmptyWorkingSet 兜底。
+            clean_working_set_area(command)
         }
-        other => (false, format!("unknown memory area: {other}")),
+        MemoryCleanStepKind::MemoryList(command) => nt_memory_list_command(command),
+        MemoryCleanStepKind::FileCache => clean_system_file_cache_area(),
     }
 }
 
@@ -884,6 +1123,11 @@ fn run_memory_clean(params: &Value) -> Result<Value, String> {
     let ordered = ordered_memory_areas(&requested);
     let before = memory_snapshot();
     let privileges = memory_privilege_report();
+    let (token_elevated, elevation_error) = match process_elevation() {
+        Ok(value) => (value, None),
+        Err(error) => (false, Some(error)),
+    };
+    let elevated = token_elevated && required_privileges_ok(&privileges);
     let mut results = Vec::new();
     for area in &ordered {
         let (ok, message) = run_memory_area(area);
@@ -894,17 +1138,59 @@ fn run_memory_clean(params: &Value) -> Result<Value, String> {
     std::thread::sleep(std::time::Duration::from_millis(MEMORY_SETTLE_MS));
     let after = memory_snapshot();
     let freed_mb = after.avail_mb as i64 - before.avail_mb as i64;
-    let cache_freed_mb = before.cache_mb.saturating_sub(after.cache_mb);
-    let standby_freed_mb = before.standby_mb().saturating_sub(after.standby_mb());
+    let cache_available = before.cache_available && after.cache_available;
+    let cache_freed_mb = if cache_available {
+        Some(before.cache_mb.saturating_sub(after.cache_mb))
+    } else {
+        None
+    };
+    let standby_available = before.standby_available && after.standby_available;
+    let standby_freed_mb = if standby_available {
+        Some(before.standby_mb().saturating_sub(after.standby_mb()))
+    } else {
+        None
+    };
+    let standby_error = before
+        .standby_error
+        .clone()
+        .or_else(|| after.standby_error.clone());
+    let areas_ok = results
+        .iter()
+        .all(|result| result.get("ok").and_then(Value::as_bool) == Some(true));
+    let status = if !elevated || !cache_available || !standby_available {
+        "degraded"
+    } else if areas_ok {
+        "done"
+    } else {
+        "partial"
+    };
+    let message = if !elevated {
+        let reason = elevation_error
+            .as_deref()
+            .unwrap_or("SeProfileSingleProcessPrivilege / SeIncreaseQuotaPrivilege 未全部启用");
+        format!("未提权（{reason}）：系统缓存/待机深度清理已跳过")
+    } else if !cache_available || !standby_available {
+        "内存清理完成，但部分真实采样不可用".to_string()
+    } else {
+        "内存清理完成".to_string()
+    };
     Ok(json!({
         "action": "memory.clean",
-        "status": "done",
+        "status": status,
+        "success": true,
+        "message": message,
+        "elevated": elevated,
+        "tokenElevated": token_elevated,
+        "elevationError": elevation_error,
+        "cacheAvailable": cache_available,
+        "standbyAvailable": standby_available,
+        "standbyError": standby_error,
         "areas": results.clone(),
         "areasStatus": results,
         "executionOrder": ordered,
         "combine": {"ok": combine_ok, "message": combine_message},
-        "before": snapshot_json(before),
-        "after": snapshot_json(after),
+        "before": snapshot_json(&before),
+        "after": snapshot_json(&after),
         "freedMb": freed_mb,
         "cacheFreedMb": cache_freed_mb,
         "standbyFreedMb": standby_freed_mb,
@@ -924,14 +1210,22 @@ fn run_memory_clean(params: &Value) -> Result<Value, String> {
     Ok(json!({
         "action": "memory.clean",
         "status": "test-skipped",
+        "success": true,
+        "message": "test-skipped",
+        "elevated": false,
+        "tokenElevated": false,
+        "cacheAvailable": false,
+        "standbyAvailable": false,
+        "standbyError": "test-skipped",
         "areas": results.clone(),
         "areasStatus": results,
         "executionOrder": ordered,
-        "before": {"totalMb": 0, "availableMb": 0, "cacheMb": 0, "standbyMb": 0},
-        "after": {"totalMb": 0, "availableMb": 0, "cacheMb": 0, "standbyMb": 0},
+        "before": {"totalMb": 0, "availableMb": 0, "cacheAvailable": false, "standbyAvailable": false},
+        "after": {"totalMb": 0, "availableMb": 0, "cacheAvailable": false, "standbyAvailable": false},
         "freedMb": 0,
-        "cacheFreedMb": 0,
-        "standbyFreedMb": 0
+        "cacheFreedMb": Value::Null,
+        "standbyFreedMb": Value::Null,
+        "privileges": []
     }))
 }
 
@@ -1908,6 +2202,87 @@ mod tests {
     }
 
     #[test]
+    fn memory_clean_step_constants_match_memreduct_order() {
+        let areas: Vec<&str> = MEMORY_CLEAN_STEPS.iter().map(|step| step.area).collect();
+        assert_eq!(areas, MEMORY_CLEAN_ORDER);
+        assert_eq!(MEMORY_CLEAN_STEPS.len(), 5);
+        assert_eq!(
+            MEMORY_CLEAN_STEPS[0].kind,
+            MemoryCleanStepKind::WorkingSet(MEMORY_EMPTY_WORKING_SETS)
+        );
+        assert_eq!(
+            MEMORY_CLEAN_STEPS[1].kind,
+            MemoryCleanStepKind::MemoryList(MEMORY_FLUSH_MODIFIED_LIST)
+        );
+        assert_eq!(MEMORY_CLEAN_STEPS[2].kind, MemoryCleanStepKind::FileCache);
+        assert_eq!(
+            MEMORY_CLEAN_STEPS[3].kind,
+            MemoryCleanStepKind::MemoryList(MEMORY_PURGE_STANDBY_LIST)
+        );
+        assert_eq!(
+            MEMORY_CLEAN_STEPS[4].kind,
+            MemoryCleanStepKind::MemoryList(MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST)
+        );
+        assert_eq!(MEMORY_EMPTY_WORKING_SETS, 2);
+        assert_eq!(MEMORY_FLUSH_MODIFIED_LIST, 3);
+        assert_eq!(SYSTEM_FILE_CACHE_INFORMATION, 21);
+        assert_eq!(MEMORY_PURGE_STANDBY_LIST, 4);
+        assert_eq!(MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST, 5);
+        assert_eq!(SYSTEM_COMBINE_PHYSICAL_MEMORY_INFORMATION, 130);
+    }
+
+    #[test]
+    fn ntstatus_messages_keep_the_real_status_code() {
+        assert_eq!(format_ntstatus(0), "NTSTATUS 0x00000000");
+        assert_eq!(
+            format_ntstatus(0xC000_0061u32 as i32),
+            "NTSTATUS 0xC0000061"
+        );
+        let message = nt_set_failure_message(
+            SYSTEM_MEMORY_LIST_INFORMATION,
+            MEMORY_PURGE_STANDBY_LIST,
+            0xC000_0061u32 as i32,
+        );
+        assert_eq!(message, "NtSetSystemInformation(80, 4) NTSTATUS 0xC0000061");
+        assert!(message.contains("0x"));
+    }
+
+    #[test]
+    fn page_counts_convert_to_megabytes_without_overflow() {
+        assert_eq!(pages_to_mb(1024, 4096), 4);
+        assert_eq!(pages_to_mb(0, 4096), 0);
+        assert_eq!(pages_to_mb(1, 0), 0);
+        assert_eq!(pages_to_mb(u64::MAX, u64::MAX), u64::MAX);
+        assert_eq!(sum_pages(&[1, 2, 3, 4, 5, 6, 7, 8]), 36);
+        assert_eq!(sum_pages(&[]), 0);
+    }
+
+    #[test]
+    fn privilege_report_never_swallows_errors() {
+        let report = privilege_report(&[
+            ("SeProfileSingleProcessPrivilege", Ok(())),
+            (
+                "SeIncreaseQuotaPrivilege",
+                Err("AdjustTokenPrivileges(SeIncreaseQuotaPrivilege) failed (5)".to_string()),
+            ),
+        ]);
+        assert_eq!(report[0]["ok"], true);
+        assert_eq!(report[0]["message"], "enabled");
+        assert_eq!(report[1]["ok"], false);
+        assert_eq!(
+            report[1]["message"],
+            "AdjustTokenPrivileges(SeIncreaseQuotaPrivilege) failed (5)"
+        );
+        assert!(!required_privileges_ok(&report));
+
+        let ok_report = privilege_report(&[
+            ("SeProfileSingleProcessPrivilege", Ok(())),
+            ("SeIncreaseQuotaPrivilege", Ok(())),
+        ]);
+        assert!(required_privileges_ok(&ok_report));
+    }
+
+    #[test]
     fn memory_clean_helper_reports_execution_order_and_cache_deltas() {
         let line = json!({
             "v": 1, "id": "abc", "nonce": "n", "action": "memory.clean",
@@ -1920,8 +2295,11 @@ mod tests {
             r["data"]["executionOrder"],
             json!(["working_set", "standby_list"])
         );
-        assert_eq!(r["data"]["cacheFreedMb"], 0);
-        assert_eq!(r["data"]["standbyFreedMb"], 0);
+        assert_eq!(r["data"]["elevated"], false);
+        assert_eq!(r["data"]["cacheAvailable"], false);
+        assert_eq!(r["data"]["standbyAvailable"], false);
+        assert_eq!(r["data"]["cacheFreedMb"], Value::Null);
+        assert_eq!(r["data"]["standbyFreedMb"], Value::Null);
         assert_eq!(MEMORY_CLEAN_AREAS.len(), 5);
         assert_eq!(MEMORY_CLEAN_ORDER.len(), 5);
     }

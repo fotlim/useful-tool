@@ -291,23 +291,37 @@ fn push_memory_history(entry: MemoryHistoryEntry) -> Vec<MemoryHistoryEntry> {
 pub struct MemoryCleanResult {
     /// 本次调用是否完成（成功返回必为 true；错误走 `Err(String)`）。
     pub success: bool,
+    /// helper 是否以管理员 token 运行，且深度清理所需两个特权均已启用。
+    /// 旧 helper 不返回该字段时按 `false`（未提权）处理，绝不冒充已提权。
+    #[serde(default)]
+    pub elevated: bool,
+    /// 系统缓存是否拿到真实前后采样；false 表示 helper 未提供可信读数。
+    #[serde(default)]
+    pub cache_available: bool,
+    /// 待机列表是否通过 `NtQuerySystemInformation(SystemMemoryListInformation=80)`
+    /// 拿到真实前后采样；false 表示不可用（不伪造 0 MB）。
+    #[serde(default)]
+    pub standby_available: bool,
     pub before: MemoryTelemetry,
     pub after: MemoryTelemetry,
     /// `max(0, before.used_mb - after.used_mb)`：真实测得的已用内存降幅（MB）。
     pub freed_mb: u64,
-    /// 待机/系统缓存释放量（MB）：优先取 helper 的 `cacheFreedMb`，缺省按
-    /// before/after 的 `system_cache_mb` 差值兜底。
+    /// 系统缓存释放量（MB）：仅当 `cache_available` 为 true 时有效；优先取
+    /// helper 的 `cacheFreedMb`，缺省按 before/after 的真实 SystemCache 差值兜底。
+    /// 不可用时为 0（未知，不是真实测量值）。
     #[serde(default)]
     pub cache_freed_mb: u64,
-    /// 待机列表估算释放量（MB）：优先取 helper 的 `standbyFreedMb`，缺省按
-    /// before/after 的 `standby_estimate_mb` 差值兜底。
+    /// 待机列表释放量（MB）**真实值**：仅当 `standby_available` 为 true 时有效，
+    /// 来自 helper 的 `NtQuerySystemInformation(SystemMemoryListInformation=80)` 前后差。
+    /// 不可用时为 0（未知，绝不用 SystemCache/2 估算冒充）。
     #[serde(default)]
     pub standby_freed_mb: u64,
     /// 本次请求清理的区域（来自 `AppConfig.memoryClean.areas`）。
     pub areas: Vec<String>,
     /// helper `data.areasStatus` 原样透传（可能为数组 / 对象）；helper 未返回时为 null。
     pub areas_status: serde_json::Value,
-    /// helper `data.status`（缺省 "success"）。
+    /// helper `data.status`（缺省 "success"）；当未提权或缓存/待机采样不可用时，
+    /// 会把 `done`/`success` 降级为 `"degraded"`，供前端显示“未提权跳过”。
     pub status: String,
     /// 面向用户的摘要（helper `data.message` 或默认文案）。
     pub message: String,
@@ -322,6 +336,27 @@ pub fn compute_freed_mb(before: &MemoryTelemetry, after: &MemoryTelemetry) -> u6
     before.used_mb.saturating_sub(after.used_mb)
 }
 
+fn helper_opt_u64(data: &serde_json::Value, key: &str) -> Option<u64> {
+    data.get(key).and_then(serde_json::Value::as_u64)
+}
+
+/// helper 是否提权：优先读显式 `elevated`；旧 helper 没有该字段时，
+/// 退化为「privileges 数组非空且全部 ok」判断（旧协议至少含三个特权）。
+fn helper_elevated(data: &serde_json::Value) -> bool {
+    if let Some(value) = data.get("elevated").and_then(serde_json::Value::as_bool) {
+        return value;
+    }
+    data.get("privileges")
+        .and_then(serde_json::Value::as_array)
+        .map(|entries| {
+            !entries.is_empty()
+                && entries
+                    .iter()
+                    .all(|entry| entry.get("ok").and_then(serde_json::Value::as_bool) == Some(true))
+        })
+        .unwrap_or(false)
+}
+
 /// 把 helper 返回的 `data` 组装成 `MemoryCleanResult`（纯函数，便于单测）。
 pub fn build_memory_clean_result(
     before: MemoryTelemetry,
@@ -332,18 +367,32 @@ pub fn build_memory_clean_result(
 ) -> MemoryCleanResult {
     let freed_mb = compute_freed_mb(&before, &after);
     let timestamp_ms = after.timestamp_ms;
-    let cache_freed_mb = data
-        .get("cacheFreedMb")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or_else(|| before.system_cache_mb.saturating_sub(after.system_cache_mb));
-    let standby_freed_mb = data
-        .get("standbyFreedMb")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or_else(|| {
-            before
-                .standby_estimate_mb
-                .saturating_sub(after.standby_estimate_mb)
-        });
+    let elevated = helper_elevated(data);
+    let cache_helper = helper_opt_u64(data, "cacheFreedMb");
+    let telemetry_cache_real = before.source == "windows" && after.source == "windows";
+    let cache_available = data
+        .get("cacheAvailable")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(cache_helper.is_some() || telemetry_cache_real);
+    // 只有 helper 明确说可用时才回填；旧 helper 有数值，或前后遥测均为真实
+    // Windows 采样时，允许用 before/after 的 SystemCache 差值兜底（两者都是真实读数）。
+    let cache_freed_mb = if cache_available {
+        cache_helper.unwrap_or_else(|| before.system_cache_mb.saturating_sub(after.system_cache_mb))
+    } else {
+        0
+    };
+    let standby_helper = helper_opt_u64(data, "standbyFreedMb");
+    let standby_available = data
+        .get("standbyAvailable")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(standby_helper.is_some());
+    // 待机列表没有可靠兜底：旧的 `standby_estimate_mb` 只是 SystemCache/2 的估算，
+    // 绝不能在不可用时冒充真实释放量。
+    let standby_freed_mb = if standby_available {
+        standby_helper.unwrap_or(0)
+    } else {
+        0
+    };
     let success = data
         .get("success")
         .and_then(serde_json::Value::as_bool)
@@ -353,18 +402,30 @@ pub fn build_memory_clean_result(
         .cloned()
         .or_else(|| data.get("areas_status").cloned())
         .unwrap_or(serde_json::Value::Null);
-    let status = data
+    let mut status = data
         .get("status")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("success")
         .to_string();
-    let message = data
+    let mut message = data
         .get("message")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("内存清理完成")
         .to_string();
+    let degraded = !elevated || !cache_available || !standby_available;
+    if degraded {
+        if matches!(status.as_str(), "done" | "success" | "partial") {
+            status = "degraded".to_string();
+        }
+        if message == "内存清理完成" {
+            message = "未提权或深度清理数据不可用：系统缓存/待机已跳过".to_string();
+        }
+    }
     MemoryCleanResult {
         success,
+        elevated,
+        cache_available,
+        standby_available,
         before,
         after,
         freed_mb,
@@ -566,10 +627,13 @@ fn memory_clean_with_areas(app: &AppHandle, areas: &[String]) -> Result<MemoryCl
                 "INFO",
                 "memory",
                 &format!(
-                    "内存清理完成：已用物理内存释放 {} MB，待机/系统缓存释放 {} MB（缓存差值 {} MB），占用 {}% → {}%，耗时 {} ms",
+                    "内存清理完成：已用物理内存释放 {} MB，待机释放 {} MB（可用={}），系统缓存释放 {} MB（可用={}），elevated={}，占用 {}% → {}%，耗时 {} ms",
                     result.freed_mb,
                     result.standby_freed_mb,
+                    result.standby_available,
                     result.cache_freed_mb,
+                    result.cache_available,
+                    result.elevated,
                     result.before.usage_percent,
                     result.after.usage_percent,
                     result.elapsed_ms
@@ -894,6 +958,7 @@ mod tests {
             standby_estimate_mb: 400,
             cache_mb: 800,
             standby_mb: 400,
+            source: "windows".into(),
             ..Default::default()
         };
         let after = MemoryTelemetry {
@@ -902,10 +967,14 @@ mod tests {
             standby_estimate_mb: 150,
             cache_mb: 300,
             standby_mb: 150,
+            source: "windows".into(),
             ..Default::default()
         };
         let data = serde_json::json!({
             "status": "done",
+            "elevated": true,
+            "cacheAvailable": true,
+            "standbyAvailable": true,
             "freedMb": 300,
             "cacheFreedMb": 500,
             "standbyFreedMb": 250
@@ -918,13 +987,20 @@ mod tests {
             200,
         );
         assert_eq!(result.freed_mb, 300);
+        assert!(result.elevated);
+        assert!(result.cache_available);
+        assert!(result.standby_available);
         assert_eq!(result.cache_freed_mb, 500);
         assert_eq!(result.standby_freed_mb, 250);
         let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["elevated"], true);
+        assert_eq!(value["cacheAvailable"], true);
+        assert_eq!(value["standbyAvailable"], true);
         assert_eq!(value["cacheFreedMb"], 500);
         assert_eq!(value["standbyFreedMb"], 250);
 
-        // Helper 未返回差值时按 before/after 遥测差值兜底。
+        // Helper 未返回差值、但前后遥测都是真实 Windows 采样：缓存允许真实差值兜底；
+        // 待机估算不是真实测量，必须保持 unavailable。
         let fallback = build_memory_clean_result(
             before.clone(),
             after.clone(),
@@ -932,19 +1008,117 @@ mod tests {
             &serde_json::json!({}),
             0,
         );
+        assert!(!fallback.elevated);
+        assert!(fallback.cache_available);
         assert_eq!(fallback.cache_freed_mb, 500);
-        assert_eq!(fallback.standby_freed_mb, 250);
+        assert!(!fallback.standby_available);
+        assert_eq!(fallback.standby_freed_mb, 0);
+        assert_eq!(fallback.status, "degraded");
 
         // 释放量增大时按 0 截断，不出现负数或下溢。
         let increased = build_memory_clean_result(
             after,
             before,
             vec![],
-            &serde_json::json!({"cacheFreedMb": 0, "standbyFreedMb": 0}),
+            &serde_json::json!({
+                "elevated": true,
+                "cacheAvailable": true,
+                "standbyAvailable": true,
+                "cacheFreedMb": 0,
+                "standbyFreedMb": 0
+            }),
             0,
         );
         assert_eq!(increased.cache_freed_mb, 0);
         assert_eq!(increased.standby_freed_mb, 0);
+
+        // 即使缓存/待机采样都可用，只要 helper 未提权，整体也必须降级，
+        // 不能把非管理员的基本清理冒充成完整深度清理。
+        let basic = build_memory_clean_result(
+            MemoryTelemetry::default(),
+            MemoryTelemetry::default(),
+            vec!["working_set".into()],
+            &serde_json::json!({
+                "status": "done",
+                "elevated": false,
+                "cacheAvailable": true,
+                "standbyAvailable": true,
+                "cacheFreedMb": 1,
+                "standbyFreedMb": 2
+            }),
+            0,
+        );
+        assert!(!basic.elevated);
+        assert_eq!(basic.status, "degraded");
+        assert_eq!(basic.cache_freed_mb, 1);
+        assert_eq!(basic.standby_freed_mb, 2);
+    }
+
+    #[test]
+    fn clean_result_marks_unavailable_values_instead_of_fake_zero() {
+        let before = MemoryTelemetry {
+            used_mb: 1000,
+            system_cache_mb: 800,
+            standby_estimate_mb: 400,
+            source: "windows".into(),
+            ..Default::default()
+        };
+        let after = MemoryTelemetry {
+            used_mb: 900,
+            system_cache_mb: 700,
+            standby_estimate_mb: 350,
+            source: "windows".into(),
+            ..Default::default()
+        };
+        let data = serde_json::json!({
+            "status": "done",
+            "success": true,
+            "elevated": false,
+            "cacheAvailable": false,
+            "standbyAvailable": false,
+            "cacheFreedMb": null,
+            "standbyFreedMb": null,
+            "standbyError": "NtQuerySystemInformation(80) NTSTATUS 0xC0000061"
+        });
+        let result =
+            build_memory_clean_result(before, after, vec!["standby_list".into()], &data, 10);
+        assert!(!result.elevated);
+        assert!(!result.cache_available);
+        assert!(!result.standby_available);
+        assert_eq!(result.cache_freed_mb, 0);
+        assert_eq!(result.standby_freed_mb, 0);
+        assert_eq!(result.status, "degraded");
+        assert!(result.message.contains("未提权"));
+    }
+
+    #[test]
+    fn clean_result_new_availability_fields_are_backward_compatible() {
+        let result = MemoryCleanResult {
+            success: true,
+            elevated: false,
+            cache_available: false,
+            standby_available: false,
+            before: MemoryTelemetry::default(),
+            after: MemoryTelemetry::default(),
+            freed_mb: 0,
+            cache_freed_mb: 0,
+            standby_freed_mb: 0,
+            areas: vec![],
+            areas_status: serde_json::Value::Null,
+            status: "success".into(),
+            message: "done".into(),
+            elapsed_ms: 0,
+            timestamp_ms: 0,
+        };
+        let mut value = serde_json::to_value(&result).unwrap();
+        // 旧版序列化结果没有三个新字段时，反序列化必须默认 false，不报错。
+        value.as_object_mut().unwrap().remove("elevated");
+        value.as_object_mut().unwrap().remove("cacheAvailable");
+        value.as_object_mut().unwrap().remove("standbyAvailable");
+        let decoded: MemoryCleanResult = serde_json::from_value(value).unwrap();
+        assert!(!decoded.elevated);
+        assert!(!decoded.cache_available);
+        assert!(!decoded.standby_available);
     }
 
     #[test]

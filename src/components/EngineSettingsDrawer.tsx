@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { FolderOpen, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { Badge, Button, Drawer, Field, Input, Select, Switch, Tabs, TerminalWindow, Textarea, cn } from './ui'
 import { useApp } from '../lib/app-context'
@@ -57,6 +57,18 @@ const RAW_FILES: Record<EngineId, string> = {
   pandoc: 'pandoc.args',
 }
 
+/** Cookie 域名列表：支持每行 / 中英文逗号 / 分号分隔。 */
+function parseCookieDomainList(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(/[\n,，;；]+/)
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  )
+}
+
 /* --------------------------------------------------------------------------
    Trigger button — 组件管理每一行与业务页右上角共用同一个打开入口
    -------------------------------------------------------------------------- */
@@ -94,6 +106,12 @@ export function EngineSettingsDrawer() {
   const { engineDrawer, closeEngineSettings, setEngineDrawerTab, openEngineSettings, config, updateConfig, toast } = useApp()
   const [adminPassword, setAdminPassword] = useState('')
   const [trackerSyncing, setTrackerSyncing] = useState(false)
+  const [cookieDomainsDraft, setCookieDomainsDraft] = useState<string | null>(null)
+  const activeEngine = engineDrawer?.engine
+
+  useEffect(() => {
+    setCookieDomainsDraft(null)
+  }, [activeEngine])
 
   if (!engineDrawer) return null
   const { engine, tab } = engineDrawer
@@ -423,7 +441,22 @@ export function EngineSettingsDrawer() {
                       <option value="none">直连</option>
                     </Select>
                   </Field>
-                  <Field label="浏览器 Cookies 读取" htmlFor="ytdlp-cookiesFromBrowser">
+                  <Field label="Cookie 模式" htmlFor="ytdlp-cookieMode" hint="自动：公开站点空 Cookie，抖音/小红书/微博等按域名自动使用 Cookie。">
+                    <Select id="ytdlp-cookieMode" data-testid="ytdlp-cookieMode" value={ytdlp.cookieMode} onChange={(e) => patchEngine({ cookieMode: e.target.value })}>
+                      <option value="auto">自动（按站点智能选择）</option>
+                      <option value="none">不使用 Cookie</option>
+                      <option value="edge">Edge Cookie</option>
+                      <option value="chrome">Chrome Cookie</option>
+                      <option value="cookies_file">cookies.txt 文件</option>
+                    </Select>
+                  </Field>
+                  <Field label="默认浏览器（自动模式）" htmlFor="ytdlp-cookieDefaultBrowser" hint="仅自动模式下命中需要 Cookie 的域名时使用。">
+                    <Select id="ytdlp-cookieDefaultBrowser" data-testid="ytdlp-cookieDefaultBrowser" value={ytdlp.cookieDefaultBrowser} onChange={(e) => patchEngine({ cookieDefaultBrowser: e.target.value })}>
+                      <option value="edge">Edge</option>
+                      <option value="chrome">Chrome</option>
+                    </Select>
+                  </Field>
+                  <Field label="旧版浏览器 Cookies 读取（兼容）" htmlFor="ytdlp-cookiesFromBrowser" hint="历史字段：新配置请优先使用上方的 Cookie 模式。">
                     <Select id="ytdlp-cookiesFromBrowser" data-testid="ytdlp-cookiesFromBrowser" value={ytdlp.cookiesFromBrowser} onChange={(e) => patchEngine({ cookiesFromBrowser: e.target.value })}>
                       <option value="chrome">Chrome</option>
                       <option value="edge">Edge</option>
@@ -450,6 +483,21 @@ export function EngineSettingsDrawer() {
                         <FolderOpen className="h-4 w-4" /> 选择
                       </Button>
                     </div>
+                  </Field>
+                  <Field label="需要 Cookie 的域名" htmlFor="ytdlp-cookieDomains" className="col-span-2" hint="每行或逗号分隔；支持子域匹配。默认 douyin.com / xiaohongshu.com / weibo.com。">
+                    <Textarea
+                      id="ytdlp-cookieDomains"
+                      data-testid="ytdlp-cookieDomains"
+                      rows={3}
+                      value={cookieDomainsDraft ?? ytdlp.cookieDomains.join('\n')}
+                      onChange={(e) => {
+                        const text = e.target.value
+                        setCookieDomainsDraft(text)
+                        patchEngine({ cookieDomains: parseCookieDomainList(text) })
+                      }}
+                      onBlur={() => setCookieDomainsDraft(null)}
+                      placeholder={'douyin.com\nxiaohongshu.com\nweibo.com'}
+                    />
                   </Field>
                   <Field label="默认封装格式" htmlFor="ytdlp-format">
                     <Select id="ytdlp-format" data-testid="ytdlp-format" value={ytdlp.format} onChange={(e) => patchEngine({ format: e.target.value })}>

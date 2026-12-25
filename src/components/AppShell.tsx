@@ -457,10 +457,10 @@ function ToastHost() {
             key={t.id}
             type="button"
             onClick={() => dismissToast(t.id)}
-            className="ut-fade-up pointer-events-auto flex max-w-[420px] items-center gap-2.5 rounded-lg border border-white/10 bg-surface-dark px-4 py-3 text-left text-[13px] text-on-dark shadow-lg"
+            className="ut-fade-up pointer-events-auto flex w-full max-w-[420px] items-start gap-2.5 overflow-hidden rounded-lg border border-white/10 bg-surface-dark px-4 py-3 text-left text-[13px] text-on-dark shadow-lg"
           >
             <Icon className={cn('h-4 w-4 shrink-0', color)} strokeWidth={1.8} />
-            <span>{t.message}</span>
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words line-clamp-5">{t.message}</span>
           </button>
         )
       })}

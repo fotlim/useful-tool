@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import {
+  AlertCircle,
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
@@ -13,6 +14,7 @@ import {
   Gauge,
   HardDrive,
   Link2,
+  Loader2,
   Pause,
   Play,
   Plus,
@@ -20,6 +22,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Upload,
   Zap,
   type LucideIcon,
 } from 'lucide-react'
@@ -45,6 +48,7 @@ import {
 import { useApp } from '../../lib/app-context'
 import { bridge, isTauri, type Aria2State, type Aria2Task } from '../../lib/bridge'
 import { parseCurlCommand, type CurlParseSuccess } from '../../lib/curl'
+import { useTauriFileDrop } from '../../hooks/useTauriFileDrop'
 
 /* --------------------------------------------------------------------------
    Data
@@ -74,6 +78,17 @@ interface DownloadTask {
   errorMessage?: string
   uploadSpeed?: number
   numSeeders?: number
+}
+
+interface TorrentImportResult {
+  path: string
+  name: string
+  ok: boolean
+  message: string
+}
+
+function baseNameFromPath(path: string): string {
+  return path.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? path
 }
 
 const INITIAL_TASKS: DownloadTask[] = [
@@ -416,21 +431,25 @@ function IconButton({
   onClick,
   children,
   danger = false,
+  disabled = false,
 }: {
   label: string
   onClick: (e: ReactMouseEvent<HTMLButtonElement>) => void
   children: ReactNode
   danger?: boolean
+  disabled?: boolean
 }) {
   return (
     <button
       type="button"
       aria-label={label}
       title={label}
+      disabled={disabled}
       onClick={onClick}
       className={cn(
         'inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-cream-strong',
         danger ? 'hover:text-error' : 'hover:text-ink',
+        disabled && 'cursor-not-allowed opacity-40',
       )}
     >
       {children}
@@ -467,8 +486,12 @@ export function Downloader() {
   const [engineStarting, setEngineStarting] = useState(false)
   const [speedHistory, setSpeedHistory] = useState<number[]>([])
   const [loading, setLoading] = useState(false)
+  const [deletingIds, setDeletingIds] = useState<string[]>([])
   const lastPortShiftRef = useRef<number | null>(null)
 
+  const [createTab, setCreateTab] = useState<'link' | 'torrent'>('link')
+  const [torrentResults, setTorrentResults] = useState<TorrentImportResult[]>([])
+  const [torrentImporting, setTorrentImporting] = useState(false)
   const [formUrl, setFormUrl] = useState('')
   const [formDir, setFormDir] = useState('D:\\Downloads')
   const [formConns, setFormConns] = useState('16')
@@ -492,6 +515,96 @@ export function Downloader() {
     setSelected((prev) => prev.filter((id) => ids.has(id)))
     setActiveId((prev) => (prev && ids.has(prev) ? prev : null))
     return mapped
+  }
+
+  const importTorrentPaths = async (paths: string[]) => {
+    if (torrentImporting) {
+      toast('种子正在导入中，请稍候', 'info')
+      return
+    }
+    const candidates = paths.map((path) => path.trim()).filter((path) => path.length > 0)
+    const torrents = candidates.filter((path) => /\.torrent$/i.test(path))
+    const skipped = candidates.length - torrents.length
+    if (skipped > 0) toast(`已跳过 ${skipped} 个非 .torrent 文件`, 'warning')
+    if (torrents.length === 0) return
+
+    if (!createOpen) {
+      setFormDir(config.moduleDirs.aria2Download || 'D:\\Downloads')
+      setCreateOpen(true)
+    }
+    setCreateTab('torrent')
+
+    if (!isTauri()) {
+      const demoResults: TorrentImportResult[] = torrents.map((path) => ({
+        path,
+        name: baseNameFromPath(path),
+        ok: true,
+        message: '浏览器演示：已模拟加入下载队列',
+      }))
+      setTorrentResults(demoResults)
+      toast(`已导入 ${demoResults.length} 个种子（浏览器演示）`, 'success')
+      return
+    }
+
+    setTorrentImporting(true)
+    setTorrentResults([])
+    const results: TorrentImportResult[] = []
+    const targetDir = createOpen ? formDir.trim() || undefined : undefined
+    for (const path of torrents) {
+      try {
+        const gid = await bridge.downloader.addTorrentFile(path, targetDir)
+        results.push({
+          path,
+          name: baseNameFromPath(path),
+          ok: true,
+          message: `已加入下载队列 · GID ${gid}`,
+        })
+      } catch (error) {
+        results.push({
+          path,
+          name: baseNameFromPath(path),
+          ok: false,
+          message: messageOf(error),
+        })
+      }
+      setTorrentResults([...results])
+    }
+    setTorrentImporting(false)
+
+    const successCount = results.filter((result) => result.ok).length
+    if (successCount > 0) {
+      await syncTasksFromBackend().catch(() => undefined)
+      setSelected([])
+      setActiveId(null)
+    }
+    if (successCount === results.length) {
+      toast(`已导入 ${successCount} 个种子任务`, 'success')
+    } else if (successCount > 0) {
+      toast(`种子导入完成：成功 ${successCount} 个，失败 ${results.length - successCount} 个`, 'warning')
+    } else {
+      toast('种子导入失败，请查看导入结果', 'error')
+    }
+  }
+
+  const tauriDrop = useTauriFileDrop((paths) => {
+    void importTorrentPaths(paths)
+  })
+
+  const pickTorrentFiles = async () => {
+    if (!isTauri()) {
+      await importTorrentPaths(['D:\\Downloads\\demo-movie.torrent', 'D:\\Downloads\\demo-linux.torrent'])
+      return
+    }
+    try {
+      const paths = await bridge.app.pickFiles({
+        multiple: true,
+        title: '选择 .torrent 种子文件',
+        filters: [{ name: 'BitTorrent 种子', extensions: ['torrent'] }],
+      })
+      await importTorrentPaths(paths)
+    } catch (error) {
+      toast(`选择种子文件失败：${messageOf(error)}`, 'error')
+    }
   }
 
   // Simulated aria2 progress: browser demo only — Tauri uses the real engine below.
@@ -695,22 +808,24 @@ export function Downloader() {
   }
 
   const removeTask = (id: string) => {
+    if (deletingIds.includes(id)) return
     const target = tasks.find((t) => t.id === id)
     if (isTauri()) {
+      setDeletingIds((prev) => [...prev, id])
       const run = async () => {
         try {
-          try {
-            await bridge.downloader.taskAction(id, 'remove')
-          } catch (error) {
-            if (target?.status !== 'downloading') throw error
-            await bridge.downloader.taskAction(id, 'forceRemove')
-          }
-          await syncTasksFromBackend()
+          // Backend force-remove is two-stage + idempotent: it handles both
+          // active downloads and stopped results (removed tombstones).
+          await bridge.downloader.taskAction(id, 'forceRemove')
+          setTasks((prev) => prev.filter((task) => task.id !== id))
           setSelected((prev) => prev.filter((x) => x !== id))
           if (activeId === id) setActiveId(null)
+          await syncTasksFromBackend().catch(() => undefined)
           if (target) toast(`已删除任务：${target.name}`, 'info')
         } catch (error) {
           toast(`删除失败：${messageOf(error)}`, 'error')
+        } finally {
+          setDeletingIds((prev) => prev.filter((value) => value !== id))
         }
       }
       void run()
@@ -762,18 +877,18 @@ export function Downloader() {
     if (isTauri()) {
       const items = tasks.filter((t) => selected.includes(t.id))
       if (items.length === 0) return
+      const ids = items.map((item) => item.id)
+      setDeletingIds((prev) => Array.from(new Set([...prev, ...ids])))
       void (async () => {
         const results = await Promise.allSettled(
-          items.map(async (t) => {
-            try {
-              await bridge.downloader.taskAction(t.id, 'remove')
-            } catch (error) {
-              if (t.status !== 'downloading') throw error
-              await bridge.downloader.taskAction(t.id, 'forceRemove')
-            }
-          }),
+          items.map((t) => bridge.downloader.taskAction(t.id, 'forceRemove')),
         )
+        const succeeded = new Set(
+          results.flatMap((result, index) => (result.status === 'fulfilled' ? [items[index].id] : [])),
+        )
+        setTasks((prev) => prev.filter((task) => !succeeded.has(task.id)))
         await syncTasksFromBackend().catch(() => undefined)
+        setDeletingIds((prev) => prev.filter((id) => !ids.includes(id)))
         const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
         if (failed) toast(`部分任务删除失败：${messageOf(failed.reason)}`, 'error')
         else toast(`已删除所选 ${items.length} 个任务`, 'info')
@@ -820,6 +935,9 @@ export function Downloader() {
   }
 
   const openCreate = (prefill: string) => {
+    setCreateTab('link')
+    setTorrentResults([])
+    setTorrentImporting(false)
     setFormUrl(prefill.trim())
     setFormDir(config.moduleDirs.aria2Download || 'D:\\Downloads')
     setFormConns('16')
@@ -1018,6 +1136,21 @@ export function Downloader() {
 
   return (
     <>
+      {tauriDrop.active && (
+        <div
+          data-testid="downloader-drop-overlay"
+          className="pointer-events-none fixed inset-3 z-[80] flex items-center justify-center rounded-xl border-2 border-dashed bg-[#FF7A59]/10"
+          style={{ borderColor: '#FF7A59' }}
+        >
+          <div className="rounded-lg bg-canvas/95 px-7 py-5 text-center shadow-lg">
+            <Upload className="mx-auto h-8 w-8" style={{ color: '#FF7A59' }} />
+            <p className="mt-2 text-[15px] font-semibold" style={{ color: '#FF7A59' }}>
+              松开鼠标导入种子
+            </p>
+            <p className="mt-1 text-[12px] text-muted">仅 .torrent 文件会被导入，其他文件自动跳过</p>
+          </div>
+        </div>
+      )}
       <PageHeader
         eyebrow="传输与媒体 · DOWNLOADER"
         title="下载器"
@@ -1362,14 +1495,19 @@ export function Downloader() {
                           </IconButton>
                         )}
                         <IconButton
-                          label="删除"
+                          label={deletingIds.includes(t.id) ? '删除中…' : '删除'}
                           danger
+                          disabled={deletingIds.includes(t.id)}
                           onClick={(e) => {
                             e.stopPropagation()
                             removeTask(t.id)
                           }}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          {deletingIds.includes(t.id) ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
                         </IconButton>
                       </div>
                     </td>
@@ -1470,21 +1608,37 @@ export function Downloader() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="新建下载任务"
-        description="支持链接 / 磁力 / 种子，或直接粘贴 cURL 命令（自动解析 URL、Referer、User-Agent、Authorization、Cookie）"
+        description="链接 / 磁力与 .torrent 种子导入分两个标签页，也可直接粘贴 cURL 命令自动解析请求头"
         width={640}
         footer={
-          <>
+          createTab === 'torrent' ? (
             <Button variant="secondary" onClick={() => setCreateOpen(false)}>
-              取消
+              关闭
             </Button>
-            <Button variant="primary" onClick={addTask}>
-              <Plus className="h-4 w-4" />
-              开始下载
-            </Button>
-          </>
+          ) : (
+            <>
+              <Button variant="secondary" onClick={() => setCreateOpen(false)}>
+                取消
+              </Button>
+              <Button variant="primary" onClick={addTask}>
+                <Plus className="h-4 w-4" />
+                开始下载
+              </Button>
+            </>
+          )
         }
       >
         <div className="space-y-4">
+          <Tabs
+            items={[
+              { id: 'link', label: '链接 / 磁力' },
+              { id: 'torrent', label: '导入种子（.torrent）' },
+            ]}
+            value={createTab}
+            onChange={(id) => setCreateTab(id === 'torrent' ? 'torrent' : 'link')}
+          />
+          {createTab === 'link' ? (
+            <>
           <div className="rounded-md border border-dashed border-hairline bg-surface-soft p-3.5">
             <Field
               label="粘贴 cURL 命令"
@@ -1611,6 +1765,75 @@ export function Downloader() {
               <Clock3 className="h-3.5 w-3.5" /> 计划任务：空闲带宽时段 23:00 – 07:00 自动开始未完成任务
             </div>
           </div>
+            </>
+          ) : (
+            <>
+              <div
+                data-testid="torrent-drop-zone"
+                className="rounded-md border border-dashed border-hairline bg-surface-soft p-5 text-center"
+              >
+                <FileArchive className="mx-auto h-9 w-9 text-muted" strokeWidth={1.6} />
+                <div className="mt-2 text-[14px] font-medium text-ink">选择或拖入 .torrent 种子文件</div>
+                <div className="mt-1 text-[12px] leading-[1.6] text-muted">
+                  支持一次多选，单个文件 ≤ 32 MB；也可以直接把种子文件拖到下载器页面任意位置。
+                </div>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="mt-3"
+                  data-testid="torrent-pick-button"
+                  onClick={() => void pickTorrentFiles()}
+                  disabled={torrentImporting}
+                >
+                  {torrentImporting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" />
+                  )}
+                  {torrentImporting ? '导入中…' : '选择 .torrent 文件'}
+                </Button>
+              </div>
+              <Field label="保存目录" hint="留空则使用设置里的 aria2 默认下载目录">
+                <Input value={formDir} onChange={(e) => setFormDir(e.target.value)} placeholder="D:\Downloads" />
+              </Field>
+              {torrentResults.length > 0 && (
+                <div data-testid="torrent-import-results" className="rounded-md border border-hairline bg-canvas p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="type-caption-upper text-muted">导入结果（{torrentResults.length}）</span>
+                    <Badge tone={torrentResults.every((result) => result.ok) ? 'success' : 'warning'} dot>
+                      {torrentResults.filter((result) => result.ok).length} 成功 /{' '}
+                      {torrentResults.filter((result) => !result.ok).length} 失败
+                    </Badge>
+                  </div>
+                  <ul className="mt-2 space-y-2">
+                    {torrentResults.map((result) => (
+                      <li key={result.path} className="flex items-start gap-2 text-[12px]">
+                        {result.ok ? (
+                          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
+                        ) : (
+                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-error" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium text-ink">{result.name}</div>
+                          <div className={cn('mt-0.5 break-all font-mono text-[11px]', result.ok ? 'text-muted' : 'text-error')}>
+                            {result.message}
+                          </div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="rounded-md bg-surface-soft px-3 py-2.5 text-[12px] leading-[1.6] text-muted">
+                <div className="flex items-center gap-1.5">
+                  <ShieldCheck className="h-3.5 w-3.5" /> 种子文件只在本地读取，最多 32 MB，扩展名必须为 .torrent
+                </div>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <Link2 className="h-3.5 w-3.5" /> 拖拽时仅导入 .torrent，其他文件会被提示跳过
+                </div>
+              </div>
+            </>
+          )}
         </div>
       </Modal>
 
@@ -1628,10 +1851,15 @@ export function Downloader() {
                 variant="danger"
                 size="sm"
                 className="mr-auto"
+                disabled={deletingIds.includes(active.id)}
                 onClick={() => removeTask(active.id)}
               >
-                <Trash2 className="h-3.5 w-3.5" />
-                删除任务
+                {deletingIds.includes(active.id) ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                {deletingIds.includes(active.id) ? '删除中…' : '删除任务'}
               </Button>
               <Button variant="secondary" size="sm" onClick={() => void copyText(active.url, '已复制下载链接')}>
                 <Copy className="h-3.5 w-3.5" />

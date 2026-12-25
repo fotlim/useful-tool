@@ -898,6 +898,32 @@ impl OpenListClient {
         self.do_login(username, password).await
     }
 
+    /// `GET /api/public/init_status`：OpenList v4 安装向导状态（是否已存在管理员账号）。
+    pub async fn init_status(&self) -> Result<bool, String> {
+        let (status, parsed) = self
+            .send_raw(reqwest::Method::GET, "/api/public/init_status", None, None)
+            .await?;
+        let data = parse_api_response(status, parsed)?;
+        Ok(data
+            .get("initialized")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+    }
+
+    /// `POST /api/public/init/setup`：仅在系统尚未初始化时创建管理员账号。
+    pub async fn init_setup(&self, username: &str, password: &str) -> Result<(), String> {
+        let payload = json!({"username": username, "password": password});
+        let (status, parsed) = self
+            .send_raw(
+                reqwest::Method::POST,
+                "/api/public/init/setup",
+                Some(&payload),
+                None,
+            )
+            .await?;
+        parse_api_response(status, parsed).map(|_| ())
+    }
+
     async fn ensure_token(&self) -> Result<String, String> {
         let (token, credentials) = {
             let auth = self.auth_lock();
@@ -1427,83 +1453,157 @@ pub fn read_admin_password(data_dir: &Path) -> Result<String, String> {
     Ok(password)
 }
 
-/// 清洗 admin set 输出：OpenList CLI 会把密码明文打印到 stdout，任何日志/错误都不得包含它。
+/// 去掉终端 ANSI 控制序列（CSI / OSC）与 CR，供成功判定与日志输出使用。
+fn strip_ansi_escapes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    // CSI：吞到 0x40..=0x7e 的终止字节。
+                    while let Some(c) = chars.next() {
+                        if ('\u{40}'..='\u{7e}').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    // OSC：吞到 BEL 或 ST（ESC \）。
+                    while let Some(c) = chars.next() {
+                        if c == '\u{07}' {
+                            break;
+                        }
+                        if c == '\u{1b}' {
+                            if chars.peek() == Some(&'\\') {
+                                chars.next();
+                            }
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    chars.next();
+                }
+            }
+            continue;
+        }
+        if ch != '\r' {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// OpenList admin set 的致命 / 用法关键字（小写比较）。
+/// v4.2.10 的 `setAdminPassword` 会吞错并仍返回 0，因此不能只看退出码。
+const ADMIN_SET_FATAL_MARKERS: &[&str] = &[
+    "fata",
+    "erro",
+    "fatal",
+    "panic",
+    "usage:",
+    "usage of",
+    "unknown flag",
+    "unknown command",
+    "error:",
+];
+
+/// 纯函数：退出码为 0 且清理 ANSI 后的合并输出不含致命 / 用法关键字即视为“无明确失败”。
+/// 密码是否真正生效由后续登录 / 401 自愈验证，这里不再匹配固定成功文案。
+fn admin_set_output_looks_success(exit_ok: bool, output: &str) -> bool {
+    if !exit_ok {
+        return false;
+    }
+    let cleaned = strip_ansi_escapes(output).to_ascii_lowercase();
+    !ADMIN_SET_FATAL_MARKERS
+        .iter()
+        .any(|marker| cleaned.contains(marker))
+}
+
+fn truncate_tail(text: &str, max_chars: usize) -> String {
+    let mut chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
+        return text.to_string();
+    }
+    let tail: String = chars
+        .split_off(chars.len() - max_chars)
+        .into_iter()
+        .collect();
+    format!("…{tail}")
+}
+
+/// 清洗 admin set 输出：先清 ANSI，再剔除密码行 / 密码明文。
+/// OpenList CLI 会把新密码打印到 stdout，任何日志 / 错误 / 前端消息都不得包含它。
 fn sanitize_admin_output(text: &str, password: &str) -> String {
+    let cleaned = strip_ansi_escapes(text);
     let mut kept = Vec::new();
-    for line in text.lines() {
+    for line in cleaned.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
-        if lower.contains("password:") || (!password.is_empty() && trimmed.contains(password)) {
+        if lower.contains("password") || (!password.is_empty() && trimmed.contains(password)) {
             continue;
         }
-        kept.push(trimmed);
+        kept.push(trimmed.to_string());
     }
-    let mut joined = kept.join(" | ");
-    if joined.len() > 600 {
-        joined = format!("…{}", &joined[joined.len() - 600..]);
-    }
-    joined
+    let joined = kept.join(" | ");
+    truncate_tail(&joined, 600)
 }
 
-fn admin_output_suffix(label: &str, detail: &str) -> String {
-    if detail.is_empty() {
-        String::new()
-    } else {
-        format!("（{label}: {detail}）")
-    }
-}
-
-/// 严格判定 `admin set` 是否真的成功：退出码 0、stderr 无错误关键字、stdout 出现成功标记。
-/// OpenList v4 的 `setAdminPassword` 会吞掉内部错误并仍以 0 退出，因此不能只看退出码。
+/// 失败时返回精简诊断摘要（已去除密码行 / 密码明文）。
 fn evaluate_admin_set_output(
     exit_code: Option<i32>,
     stdout: &str,
     stderr: &str,
     password: &str,
 ) -> Result<(), String> {
+    let merged = format!("{stdout}\n{stderr}");
+    if admin_set_output_looks_success(exit_code == Some(0), &merged) {
+        return Ok(());
+    }
     let safe_stderr = sanitize_admin_output(stderr, password);
     let safe_stdout = sanitize_admin_output(stdout, password);
-    if exit_code != Some(0) {
-        return Err(format!(
-            "E_OPENLIST_ADMIN_SET: admin set 退出码 {exit_code:?}{}",
-            admin_output_suffix("stderr", &safe_stderr)
-        ));
+    let mut parts = Vec::new();
+    if !safe_stdout.is_empty() {
+        parts.push(format!("stdout: {safe_stdout}"));
     }
-    let stderr_lower = stderr.to_ascii_lowercase();
-    if ["failed", "error", "fatal", "panic"]
-        .iter()
-        .any(|needle| stderr_lower.contains(needle))
-    {
-        return Err(format!(
-            "E_OPENLIST_ADMIN_SET: admin set stderr 报告失败{}",
-            admin_output_suffix("stderr", &safe_stderr)
-        ));
+    if !safe_stderr.is_empty() {
+        parts.push(format!("stderr: {safe_stderr}"));
     }
-    let stdout_lower = stdout.to_ascii_lowercase();
-    if stdout_lower.contains("failed get admin user")
-        || stdout_lower.contains("failed update admin user")
-    {
-        return Err(format!(
-            "E_OPENLIST_ADMIN_SET: admin set 未能更新管理员密码{}",
-            admin_output_suffix("stdout", &safe_stdout)
-        ));
+    let summary = if parts.is_empty() {
+        "无输出".to_string()
+    } else {
+        parts.join(" | ")
+    };
+    Err(format!(
+        "E_OPENLIST_ADMIN_SET: admin set 判定失败（exit={exit_code:?}）: {summary}"
+    ))
+}
+
+fn log_admin_set_failure(app: Option<&AppHandle>, detail: &str) {
+    match app {
+        Some(app) => {
+            crate::logger::log_with_app(app, "ERROR", "cloud_drive", detail);
+        }
+        None => crate::logger::log_error("cloud_drive", detail),
     }
-    if !stdout_lower.contains("admin user has been updated") {
-        return Err(format!(
-            "E_OPENLIST_ADMIN_SET: admin set 未返回成功标记{}",
-            admin_output_suffix("stdout", &safe_stdout)
-        ));
-    }
-    Ok(())
 }
 
 /// 运行 `<binary> --data <dataDir>/openlist admin set <pwd>`：无 shell、CREATE_NO_WINDOW，最多 15 秒。
 /// 与 server 使用完全相同的绝对 `--data <dataDir>/openlist`，并把 cwd 固定到该目录。
-/// stdout/stderr 由后台线程读取后做严格判定；密码本身绝不进入日志或错误消息。
-fn run_admin_set(binary: &Path, data_dir: &Path, password: &str) -> Result<(), String> {
+/// stdout/stderr 由后台线程读取后做判定；失败时把 exit code + 清理 ANSI 后的输出写入统一日志，
+/// 密码行 / 密码明文始终脱敏。
+fn run_admin_set(
+    binary: &Path,
+    data_dir: &Path,
+    password: &str,
+    app: Option<&AppHandle>,
+) -> Result<(), String> {
     let openlist_dir = openlist_data_dir(data_dir);
     fs::create_dir_all(&openlist_dir)
         .map_err(|e| format!("E_OPENLIST_ADMIN_SET: 创建 OpenList 数据目录失败: {e}"))?;
@@ -1524,9 +1624,14 @@ fn run_admin_set(binary: &Path, data_dir: &Path, password: &str) -> Result<(), S
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("E_OPENLIST_ADMIN_SET: 启动 admin set 失败: {e}"))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let detail = format!("OpenList admin set 启动失败: {e}");
+            log_admin_set_failure(app, &detail);
+            return Err(format!("E_OPENLIST_ADMIN_SET: 启动 admin set 失败: {e}"));
+        }
+    };
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     let mut stdout_reader = stdout_pipe.map(|mut pipe| {
@@ -1563,6 +1668,13 @@ fn run_admin_set(binary: &Path, data_dir: &Path, password: &str) -> Result<(), S
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = read_outputs();
+                    log_admin_set_failure(
+                        app,
+                        &format!(
+                            "OpenList admin set 超时（{} 秒），进程已终止",
+                            OPENLIST_ADMIN_SET_TIMEOUT_SECS
+                        ),
+                    );
                     return Err(format!(
                         "E_OPENLIST_ADMIN_SET: admin set 超时（{} 秒）",
                         OPENLIST_ADMIN_SET_TIMEOUT_SECS
@@ -1574,27 +1686,55 @@ fn run_admin_set(binary: &Path, data_dir: &Path, password: &str) -> Result<(), S
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = read_outputs();
+                log_admin_set_failure(app, &format!("OpenList admin set 等待失败: {e}"));
                 return Err(format!("E_OPENLIST_ADMIN_SET: 等待 admin set 失败: {e}"));
             }
         }
     };
     let (stdout, stderr) = read_outputs();
+    let merged = format!("{stdout}\n{stderr}");
+    if admin_set_output_looks_success(exit_code == Some(0), &merged) {
+        return Ok(());
+    }
+    let safe_stdout = sanitize_admin_output(&stdout, password);
+    let safe_stderr = sanitize_admin_output(&stderr, password);
+    log_admin_set_failure(
+        app,
+        &format!(
+            "OpenList admin set 失败 exit={exit_code:?} stdout:{} stderr:{}",
+            if safe_stdout.is_empty() {
+                "<空>"
+            } else {
+                &safe_stdout
+            },
+            if safe_stderr.is_empty() {
+                "<空>"
+            } else {
+                &safe_stderr
+            }
+        ),
+    );
     evaluate_admin_set_output(exit_code, &stdout, &stderr, password)
 }
 
 /// 读取（或首次生成并保存）OpenList 管理员密码。
 ///
 /// - 密文已存在：DPAPI 解密后返回，不调用 CLI；
-/// - 密文不存在：生成高熵随机密码 → `<binary> admin set <pwd>`（失败返回
-///   E_OPENLIST_ADMIN_SET，绝不保存一个从未在 OpenList 中生效的密码）→
-///   DPAPI 加密写入 `<dataDir>/secrets/openlist.dpapi` → 返回明文（仅内存使用）。
-pub fn ensure_admin_password(data_dir: &Path, binary: &Path) -> Result<String, String> {
+/// - 密文不存在：生成高熵随机密码 → `<binary> --data <dir> admin set <pwd>` 预写入
+///   （明确失败返回 E_OPENLIST_ADMIN_SET）→ DPAPI 加密写入
+///   `<dataDir>/secrets/openlist.dpapi` → 服务就绪后再由安装向导接口兜底创建 admin。
+///   密码明文只在内存中使用，绝不写日志 / 事件 / 前端快照。
+pub fn ensure_admin_password(
+    data_dir: &Path,
+    binary: &Path,
+    app: Option<&AppHandle>,
+) -> Result<String, String> {
     let path = admin_secret_path(data_dir);
     if path.is_file() {
         return read_admin_password(data_dir);
     }
     let password = generate_admin_password();
-    run_admin_set(binary, data_dir, &password)?;
+    run_admin_set(binary, data_dir, &password, app)?;
     crate::logger::log_info(CLOUD_LOG_MODULE, "OpenList 管理员密码已通过 CLI 初始化");
     save_admin_password(data_dir, &password)?;
     Ok(password)
@@ -1791,6 +1931,35 @@ fn is_login_unauthorized(message: &str) -> bool {
     message.starts_with("E_OPENLIST_LOGIN_UNAUTHORIZED")
 }
 
+/// OpenList v4.2.10 不会再自动创建默认管理员：全新数据目录需要走安装向导接口
+/// `POST /api/public/init/setup` 创建 admin。失败不在这里硬判死，交给后续登录 / 401 自愈做最终验证。
+async fn ensure_admin_initialized(
+    app: Option<&AppHandle>,
+    client: &OpenListClient,
+    password: &str,
+) {
+    match client.init_status().await {
+        Ok(true) => {}
+        Ok(false) => match client.init_setup(OPENLIST_USERNAME, password).await {
+            Ok(()) => log_cloud(
+                app,
+                "INFO",
+                "OpenList 首次初始化：管理员账号已通过安装接口创建",
+            ),
+            Err(e) => log_cloud(
+                app,
+                "WARN",
+                &format!("OpenList 安装接口创建管理员失败（继续尝试登录）: {e}"),
+            ),
+        },
+        Err(e) => log_cloud(
+            app,
+            "WARN",
+            &format!("读取 OpenList 初始化状态失败（继续尝试登录）: {e}"),
+        ),
+    }
+}
+
 /// 首次登录：成功直接返回；遇到 401 时执行一次 `heal`（停进程 → admin set → 重启），
 /// 等待服务重新就绪后再登录一次。返回自愈后新的 sidecar 状态（未自愈则为 None）。
 async fn login_with_optional_heal<F, Fut>(
@@ -1923,8 +2092,9 @@ async fn start_inner(
     let admin_password = {
         let base_for_admin = base_dir.to_path_buf();
         let binary_for_admin = binary.clone();
+        let app_for_admin = app.cloned();
         match tokio::task::spawn_blocking(move || {
-            ensure_admin_password(&base_for_admin, &binary_for_admin)
+            ensure_admin_password(&base_for_admin, &binary_for_admin, app_for_admin.as_ref())
         })
         .await
         {
@@ -2012,6 +2182,9 @@ async fn start_inner(
         return Err(message);
     }
 
+    // v4.2.10 全新数据目录没有 admin 用户，先走安装向导接口；已有 admin 时该调用只读状态。
+    ensure_admin_initialized(app, &client, &admin_password).await;
+
     let heal_result = login_with_optional_heal(app, &client, &admin_password, || async {
         // 1) 停掉旧 sidecar（404 / not running 视为已停止）
         if let Err(e) = sm.stop(OPENLIST_SIDECAR_NAME) {
@@ -2025,8 +2198,14 @@ async fn start_inner(
         let admin_data_dir = base_dir.to_path_buf();
         let admin_binary = binary.clone();
         let admin_password = admin_password.clone();
+        let admin_app = app.cloned();
         match tokio::task::spawn_blocking(move || {
-            run_admin_set(&admin_binary, &admin_data_dir, &admin_password)
+            run_admin_set(
+                &admin_binary,
+                &admin_data_dir,
+                &admin_password,
+                admin_app.as_ref(),
+            )
         })
         .await
         {
@@ -3125,7 +3304,7 @@ mod tests {
         let base = temp_dir("dpapi");
         let fake_binary = base.join("missing-openlist.exe");
         // 首次初始化时 admin set 失败必须返回明确错误，且不能保存未生效的密码。
-        let failed = ensure_admin_password(&base, &fake_binary).unwrap_err();
+        let failed = ensure_admin_password(&base, &fake_binary, None).unwrap_err();
         assert!(failed.starts_with("E_OPENLIST_ADMIN_SET"));
         assert!(!admin_secret_path(&base).exists());
 
@@ -3148,7 +3327,7 @@ mod tests {
         assert_eq!(String::from_utf8(plain).unwrap(), first);
         assert!(crate::campus_auth::dpapi_unprotect(&raw, Some(b"useful-tool:wrong")).is_err());
 
-        let second = ensure_admin_password(&base, &fake_binary).expect("second call");
+        let second = ensure_admin_password(&base, &fake_binary, None).expect("second call");
         assert_eq!(second, first);
         assert_eq!(read_admin_password(&base).unwrap(), first);
 
@@ -4114,32 +4293,106 @@ mod tests {
         assert!(error.contains("E_OPENLIST_ADMIN_SET"));
     }
 
+    #[tokio::test]
+    async fn client_init_status_and_setup_use_v4_public_endpoints() {
+        let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/public/init_status") => MockResponse::ok_json(json!({
+                "code": 200,
+                "message": "success",
+                "data": {"initialized": false}
+            })),
+            ("POST", "/api/public/init/setup") => MockResponse::ok_json(json!({
+                "code": 200,
+                "message": "success",
+                "data": null
+            })),
+            _ => MockResponse::raw(404, "{\"code\":404,\"message\":\"not found\"}"),
+        });
+        let client = server.client();
+        assert!(!client.init_status().await.unwrap());
+        client
+            .init_setup(OPENLIST_USERNAME, "generated-password-123")
+            .await
+            .unwrap();
+        let requests = server.requests_for("/api/public/init/setup");
+        assert_eq!(requests.len(), 1);
+        let body = requests[0].json();
+        assert_eq!(body["username"], OPENLIST_USERNAME);
+        assert_eq!(body["password"], "generated-password-123");
+    }
+
     #[test]
-    fn admin_set_output_requires_success_marker_and_never_leaks_password() {
+    fn admin_set_output_looks_success_covers_success_usage_erro_fata_and_unknown_flag() {
+        // 成功：真实 v4.2.10 成功输出（含 ANSI 的 INFO stderr + 打印密码的 stdout）。
+        assert!(admin_set_output_looks_success(
+            true,
+            "admin user has been updated:\nusername: admin\npassword: super-secret\n\u{1b}[36mINFO\u{1b}[0m[2026-01-01] reading config file"
+        ));
+        // 无任何输出、退出码 0：不匹配固定成功文案，视为“无明确失败”（后续登录验证）。
+        assert!(admin_set_output_looks_success(true, ""));
+        // Usage / 帮助输出。
+        assert!(!admin_set_output_looks_success(
+            true,
+            "Usage:\n  openlist admin set [flags]"
+        ));
+        // logrus ERRO（即使退出码 0）。
+        assert!(!admin_set_output_looks_success(
+            true,
+            "ERRO[2026-01-01] failed get admin user: record not found"
+        ));
+        // logrus FATA。
+        assert!(!admin_set_output_looks_success(
+            true,
+            "FATA[2026-01-01] failed to load config"
+        ));
+        // Cobra unknown flag。
+        assert!(!admin_set_output_looks_success(
+            true,
+            "Error: unknown flag: --data"
+        ));
+        // 非 0 退出码永远失败。
+        assert!(!admin_set_output_looks_success(
+            false,
+            "admin user has been updated:"
+        ));
+        // ANSI 清理后仍能识别 ERRO。
+        assert!(!admin_set_output_looks_success(
+            true,
+            "\u{1b}[31mERRO\u{1b}[0m[2026-01-01] failed update admin user"
+        ));
+    }
+
+    #[test]
+    fn admin_set_output_strips_ansi_and_never_leaks_password() {
+        let ansi = "\u{1b}[36mINFO\u{1b}[0m[2026-01-01 10:00:00] reading config file\r\n";
+        assert_eq!(
+            strip_ansi_escapes(ansi),
+            "INFO[2026-01-01 10:00:00] reading config file\n"
+        );
         let password = "super-secret-password";
-        assert!(evaluate_admin_set_output(
-            Some(0),
-            "admin user has been updated:\nusername: admin\npassword: super-secret-password\n",
-            "time=\"2026-01-01\" level=info msg=\"admin user has been update from CLI\"",
-            password
-        )
-        .is_ok());
         let err = evaluate_admin_set_output(
             Some(0),
-            "admin user has been updated:\npassword: super-secret-password",
-            "level=error msg=\"failed get admin user: db locked\"",
+            "admin user has been updated:\nusername: admin\npassword: super-secret-password",
+            "\u{1b}[31mERRO\u{1b}[0m[2026-01-01] failed update admin user: db locked",
             password,
         )
         .unwrap_err();
         assert!(err.starts_with("E_OPENLIST_ADMIN_SET"));
         assert!(!err.contains(password), "error text leaked password: {err}");
-        assert!(evaluate_admin_set_output(Some(1), "", "", password)
-            .unwrap_err()
-            .starts_with("E_OPENLIST_ADMIN_SET"));
         assert!(
-            evaluate_admin_set_output(Some(0), "no success marker", "", password)
-                .unwrap_err()
-                .contains("成功标记")
+            !err.contains("password:"),
+            "error text leaked password line: {err}"
         );
+        assert!(err.contains("failed update admin user"));
+        // 密码出现在普通消息里也必须脱敏。
+        let sanitized = sanitize_admin_output("prefix super-secret-password suffix", password);
+        assert!(!sanitized.contains(password));
+        assert!(!sanitize_admin_output("\u{1b}[31mboom\u{1b}[0m", password).contains('\u{1b}'));
+        // 非 0 退出码也要返回诊断摘要且不含密码。
+        let err =
+            evaluate_admin_set_output(Some(1), "password: super-secret-password", "", password)
+                .unwrap_err();
+        assert!(err.starts_with("E_OPENLIST_ADMIN_SET"));
+        assert!(!err.contains(password));
     }
 }

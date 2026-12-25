@@ -16,6 +16,7 @@ pub const CONFIG_FILE: &str = "config.json";
 pub const PORTABLE_MARKER: &str = "portable.flag";
 pub const DEFAULT_GREETING: &str = "你好，欢迎回来。";
 pub const ZOOM_LEVELS: &[u32] = &[90, 100, 110, 115, 125];
+pub const DEFAULT_YTDLP_COOKIE_DOMAINS: [&str; 3] = ["douyin.com", "xiaohongshu.com", "weibo.com"];
 pub const MEMORY_AREA_IDS: &[&str] = &[
     "working_set",
     "system_file_cache",
@@ -172,6 +173,14 @@ impl Default for OpenListConfig {
 pub struct YtDlpConfig {
     pub filename_template: String,
     pub proxy_mode: String,
+    /// Phase 2C-Hotfix2.1：Cookie 路由模式。
+    /// `auto` 按域名智能选择；`none` / `edge` / `chrome` / `cookies_file` 为手动覆盖。
+    pub cookie_mode: String,
+    /// 自动模式下 Cookie 强依赖站点默认读取的浏览器（edge / chrome）。
+    pub cookie_default_browser: String,
+    /// 自动模式下需要 Cookie 的域名（含子域匹配）；默认即抖音/小红书/微博。
+    pub cookie_domains: Vec<String>,
+    /// 旧版字段：保留以兼容历史 config.json，手动模式优先读新字段。
     pub cookies_from_browser: String,
     #[serde(default)]
     pub cookies_file: String,
@@ -186,11 +195,17 @@ impl Default for YtDlpConfig {
         Self {
             filename_template: "%(title)s.%(ext)s".into(),
             proxy_mode: "mihomo".into(),
+            cookie_mode: "auto".into(),
+            cookie_default_browser: "edge".into(),
+            cookie_domains: DEFAULT_YTDLP_COOKIE_DOMAINS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             cookies_from_browser: "none".into(),
             cookies_file: String::new(),
             format: "mp4".into(),
             embed_subs: true,
-            embed_thumbnail: true,
+            embed_thumbnail: false,
             embed_metadata: true,
         }
     }
@@ -641,6 +656,33 @@ impl AppConfig {
         for (id, adv) in default_adv {
             self.engine_advanced.entry(id).or_insert(adv);
         }
+        // Phase 2C-Hotfix2.1：yt-dlp Cookie 路由字段兜底，坏值回落到安全默认。
+        let ytdlp = &mut self.engine_settings.ytdlp;
+        let cookie_mode = ytdlp.cookie_mode.trim().to_ascii_lowercase();
+        ytdlp.cookie_mode =
+            if ["auto", "none", "edge", "chrome", "cookies_file"].contains(&cookie_mode.as_str()) {
+                cookie_mode
+            } else {
+                "auto".into()
+            };
+        let default_browser = ytdlp.cookie_default_browser.trim().to_ascii_lowercase();
+        ytdlp.cookie_default_browser = if default_browser == "chrome" {
+            "chrome".into()
+        } else {
+            "edge".into()
+        };
+        let mut cookie_domains: Vec<String> = Vec::new();
+        for raw in std::mem::take(&mut ytdlp.cookie_domains) {
+            let domain = raw
+                .trim()
+                .trim_start_matches('.')
+                .trim_start_matches("*.")
+                .to_ascii_lowercase();
+            if !domain.is_empty() && !cookie_domains.iter().any(|d| d == &domain) {
+                cookie_domains.push(domain);
+            }
+        }
+        ytdlp.cookie_domains = cookie_domains;
         self
     }
 }
@@ -918,6 +960,24 @@ mod tests {
         assert_eq!(cfg.engine_settings.mihomo.dns_mode, "fake-ip");
         assert_eq!(cfg.memory_clean.areas.len(), 5);
         assert_eq!(cfg.window_width, 1500);
+    }
+
+    #[test]
+    fn ytdlp_cookie_defaults_and_legacy_fields_are_backward_compatible() {
+        let cfg: AppConfig = serde_json::from_str(
+            r#"{"engineSettings":{"ytdlp":{"cookiesFromBrowser":"chrome","cookiesFile":"D:\\cookies.txt"}}}"#,
+        )
+        .unwrap();
+        let y = cfg.engine_settings.ytdlp;
+        assert_eq!(y.cookie_mode, "auto");
+        assert_eq!(y.cookie_default_browser, "edge");
+        assert_eq!(
+            y.cookie_domains,
+            vec!["douyin.com", "xiaohongshu.com", "weibo.com"]
+        );
+        assert!(!y.embed_thumbnail);
+        assert_eq!(y.cookies_from_browser, "chrome");
+        assert_eq!(y.cookies_file, "D:\\cookies.txt");
     }
 
     #[test]

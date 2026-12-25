@@ -258,6 +258,13 @@ export interface OpenListConfig {
 export interface YtDlpConfig {
   filenameTemplate: string
   proxyMode: 'mihomo' | 'system' | 'none'
+  /** Phase 2C-Hotfix2.1：auto 按站点智能路由；其余为手动覆盖。 */
+  cookieMode: 'auto' | 'none' | 'edge' | 'chrome' | 'cookies_file'
+  /** 自动模式下 Cookie 强依赖站点默认读取的浏览器。 */
+  cookieDefaultBrowser: 'edge' | 'chrome'
+  /** 自动模式下需要 Cookie 的域名（支持子域匹配）。 */
+  cookieDomains: string[]
+  /** 旧版字段：保留以兼容历史 config.json。 */
   cookiesFromBrowser: 'chrome' | 'edge' | 'firefox' | 'none'
   cookiesFile: string
   format: 'mp4' | 'mkv' | 'webm' | 'best'
@@ -421,11 +428,14 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     ytdlp: {
       filenameTemplate: '%(title)s.%(ext)s',
       proxyMode: 'mihomo',
+      cookieMode: 'auto',
+      cookieDefaultBrowser: 'edge',
+      cookieDomains: ['douyin.com', 'xiaohongshu.com', 'weibo.com'],
       cookiesFromBrowser: 'none',
       cookiesFile: '',
       format: 'mp4',
       embedSubs: true,
-      embedThumbnail: true,
+      embedThumbnail: false,
       embedMetadata: true,
     },
     ncmdump: {
@@ -590,6 +600,21 @@ export function normalizeAppConfig(raw: unknown): AppConfig {
     const advanced = merged.engineAdvanced as Record<string, unknown>
     if (!settings[id]) settings[id] = structuredClone(DEFAULT_APP_CONFIG.engineSettings[id])
     if (!advanced[id]) advanced[id] = structuredClone(DEFAULT_APP_CONFIG.engineAdvanced[id])
+  }
+  const ytdlp = merged.engineSettings.ytdlp
+  if (!['auto', 'none', 'edge', 'chrome', 'cookies_file'].includes(ytdlp.cookieMode)) ytdlp.cookieMode = 'auto'
+  if (ytdlp.cookieDefaultBrowser !== 'edge' && ytdlp.cookieDefaultBrowser !== 'chrome') ytdlp.cookieDefaultBrowser = 'edge'
+  if (!Array.isArray(ytdlp.cookieDomains)) {
+    ytdlp.cookieDomains = [...DEFAULT_APP_CONFIG.engineSettings.ytdlp.cookieDomains]
+  } else {
+    ytdlp.cookieDomains = Array.from(
+      new Set(
+        ytdlp.cookieDomains
+          .filter((domain): domain is string => typeof domain === 'string')
+          .map((domain) => domain.trim().replace(/^\*?\./, '').toLowerCase())
+          .filter(Boolean),
+      ),
+    )
   }
   const allowed = new Set<string>(MEMORY_AREA_IDS)
   merged.memoryClean.areas = Array.from(new Set(merged.memoryClean.areas.filter((a): a is MemoryAreaId => allowed.has(a))))

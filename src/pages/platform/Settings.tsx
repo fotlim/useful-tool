@@ -175,9 +175,6 @@ export function Settings() {
     toast(`已切换为「${mode === 'strict' ? '严格隔离模式' : '个人宽松模式'}」`, 'success')
   }
 
-  const toggleStrictIsolation = (strict: boolean) => {
-    setPluginTrustMode(strict ? 'strict' : 'permissive')
-  }
 
   const resetDefaults = () => {
     setTheme('light')
@@ -348,27 +345,7 @@ export function Settings() {
           description="插件信任策略决定本地插件能否使用原生能力，也是分享插件包时的安全边界。"
           action={<ShieldCheck className="h-4 w-4 text-muted" strokeWidth={1.7} />}
         >
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-hairline-soft bg-surface-soft px-4 py-3">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="type-title-sm text-ink" data-testid="plugin-trust-current">
-                  当前：{config.pluginTrustMode === 'strict' ? '严格隔离模式' : '个人宽松模式'}
-                </span>
-                <Badge tone={config.pluginTrustMode === 'strict' ? 'warning' : 'success'} dot>
-                  {config.pluginTrustMode === 'strict' ? '严格隔离' : '个人宽松'}
-                </Badge>
-              </div>
-              <p className="mt-0.5 text-[12px] leading-[1.55] text-muted">
-                当前策略保存在 AppConfig.pluginTrustMode（config.json），修改立即生效并随配置持久化。
-              </p>
-            </div>
-            <span data-testid="plugin-trust-switch" className="flex shrink-0 items-center gap-2.5">
-              <span className="text-[12.5px] font-medium text-ink">启用严格隔离模式</span>
-              <Switch checked={config.pluginTrustMode === 'strict'} onChange={toggleStrictIsolation} label="启用严格隔离模式" />
-            </span>
-          </div>
-
-          <div className="mt-3 grid grid-cols-2 gap-3" role="radiogroup" aria-label="插件信任模式">
+          <div className="grid grid-cols-2 gap-3" role="radiogroup" aria-label="插件信任模式">
             {PLUGIN_TRUST_OPTIONS.map((option) => {
               const active = config.pluginTrustMode === option.id
               return (
@@ -399,9 +376,7 @@ export function Settings() {
               )
             })}
           </div>
-          <p className="mt-3 text-[11.5px] leading-[1.6] text-muted-soft">
-            对应 Rust PluginPolicy：PermissivePersonalPolicy / StrictSandboxPolicy。个人宽松模式适合个人自用；严格隔离模式仅允许 builtin 预装插件使用 native / nativeBindings，适合分享给他人。
-          </p>
+          <p className="mt-3 text-[11.5px] leading-[1.6] text-muted-soft">修改立即生效并保存至 config.json</p>
         </Panel>
 
         {/* ---- startup & tray switches ---- */}

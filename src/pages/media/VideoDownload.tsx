@@ -93,7 +93,13 @@ const VIDEO_INFO = {
 type VideoResult = typeof VIDEO_INFO & {
   thumbnail?: string | null
   webpageUrl?: string | null
+  /** Phase 2C-Hotfix2.1：实际 Cookie 策略（后端 `VideoInfo.cookieStrategy`）。 */
+  cookieStrategy?: string | null
 }
+
+/** 后端 VideoInfo / VideoTask 已序列化 `cookieStrategy`，bridge 类型暂未覆盖时用交叉类型读取。 */
+type VideoInfoWithCookieStrategy = VideoInfo & { cookieStrategy?: string | null }
+type VideoTaskWithCookieStrategy = VideoTask & { cookieStrategy?: string | null }
 
 const SAMPLE_LINKS = [
   { label: 'bilibili', url: 'https://www.bilibili.com/video/BV1GJ411x7h7' },
@@ -115,6 +121,7 @@ interface QueueItem {
   baseSpeed: number
   status: QueueStatus
   error?: string | null
+  cookieStrategy?: string | null
 }
 
 const INITIAL_QUEUE: QueueItem[] = [
@@ -236,7 +243,7 @@ function fmtBytes(bytes?: number | null): string {
   return `${bytes} B`
 }
 
-function adaptVideoInfo(v: VideoInfo): VideoResult {
+function adaptVideoInfo(v: VideoInfoWithCookieStrategy): VideoResult {
   return {
     id: v.id,
     title: v.title,
@@ -251,6 +258,7 @@ function adaptVideoInfo(v: VideoInfo): VideoResult {
     tags: v.tags ?? [],
     thumbnail: v.thumbnail ?? null,
     webpageUrl: v.webpageUrl ?? null,
+    cookieStrategy: v.cookieStrategy ?? null,
   }
 }
 
@@ -325,7 +333,7 @@ function buildSubtitleOptions(info: VideoInfo): SubtitleOption[] {
   return out
 }
 
-function mapVideoTask(task: VideoTask): QueueItem {
+function mapVideoTask(task: VideoTaskWithCookieStrategy): QueueItem {
   const totalBytes = task.progress.totalBytes || task.fileSize || 0
   const quality = task.formatSummary?.split(' · ')[0]?.trim() || '—'
   return {
@@ -341,6 +349,7 @@ function mapVideoTask(task: VideoTask): QueueItem {
     baseSpeed: 0,
     status: task.status as QueueStatus,
     error: task.error ?? null,
+    cookieStrategy: task.cookieStrategy ?? null,
   }
 }
 
@@ -457,7 +466,7 @@ export function VideoDownload() {
   const [queue, setQueue] = useState<QueueItem[]>(() => (isTauri() ? [] : INITIAL_QUEUE))
   const [logs, setLogs] = useState<LogLine[]>(() => (isTauri() ? [] : INITIAL_LOGS))
   const [lastAdded, setLastAdded] = useState<string | null>(null)
-  const [rawInfo, setRawInfo] = useState<VideoInfo | null>(null)
+  const [rawInfo, setRawInfo] = useState<VideoInfoWithCookieStrategy | null>(null)
   const [parseError, setParseError] = useState<string | null>(null)
   const [engine, setEngine] = useState<VideoEngineStatus | null>(null)
   const [engineError, setEngineError] = useState<string | null>(null)
@@ -520,6 +529,9 @@ export function VideoDownload() {
         if (cancelled) return
         if (event.line.includes('字幕被限流') && event.line.includes('429')) {
           toast('字幕被限流 (429) 已自动跳过，继续下载视频', 'warning')
+        }
+        if (event.line.includes('封面保存失败')) {
+          toast('封面保存失败，已保留视频本体', 'warning')
         }
         setLogs((prev) => {
           const nextLevel = normalizeLogLevel(event.level)
@@ -713,7 +725,7 @@ export function VideoDownload() {
     toast(`已加入下载队列：${chosen.label} · ${chosen.size}`, 'success')
   }
 
-  /** 清空 cookiesFromBrowser / cookiesFile 并立即持久化，保证接下来的重试读到新配置。 */
+  /** 关闭 Cookie（cookieMode=none 并清空旧字段）并立即持久化，保证重试读到新配置。 */
   const saveCookiesDisabled = async () => {
     const nextConfig = {
       ...config,
@@ -721,6 +733,7 @@ export function VideoDownload() {
         ...config.engineSettings,
         ytdlp: {
           ...config.engineSettings.ytdlp,
+          cookieMode: 'none' as const,
           cookiesFromBrowser: 'none' as const,
           cookiesFile: '',
         },
@@ -1089,6 +1102,12 @@ export function VideoDownload() {
                   <Badge tone="teal" dot>
                     解析成功
                   </Badge>
+                  <span
+                    data-testid="video-cookie-strategy"
+                    className="rounded-pill bg-surface-card px-2.5 py-0.5 text-[11.5px] text-muted"
+                  >
+                    Cookie：{tauri ? (result.cookieStrategy ?? rawInfo?.cookieStrategy ?? '未知') : '自动 · 空 Cookie'}
+                  </span>
                   <span className="text-[12px] text-muted-soft">
                     {result.id} · {result.date}
                   </span>
@@ -1301,7 +1320,10 @@ export function VideoDownload() {
                         </span>
                         <span className="min-w-0">
                           <span className="block truncate text-[13px] font-medium text-ink">{it.title}</span>
-                          <span className="block truncate text-[11.5px] text-muted-soft">{it.format}</span>
+                          <span className="block truncate text-[11.5px] text-muted-soft">
+                            {it.format}
+                            {it.cookieStrategy ? ` · ${it.cookieStrategy}` : ''}
+                          </span>
                         </span>
                       </div>
                     </td>

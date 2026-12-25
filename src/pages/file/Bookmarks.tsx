@@ -3,10 +3,9 @@ import {
   ArchiveRestore,
   Bookmark,
   Check,
-  CircleAlert,
-  CircleCheck,
   ExternalLink,
   FileDown,
+  FileUp,
   Layers,
   Pin,
   PinOff,
@@ -222,50 +221,52 @@ function CheckSquare({
 }
 
 function StatusBadge({ status }: { status: BookmarkStatus }) {
+  const pillClass = 'inline-flex min-w-[76px] items-center justify-center gap-1.5 whitespace-nowrap'
   if (status === 'ok') {
     return (
-      <Badge tone="success" dot>
+      <Badge tone="success" dot className={pillClass}>
         正常
       </Badge>
     )
   }
   if (status === 'redirect') {
     return (
-      <Badge tone="teal" dot>
+      <Badge tone="teal" dot className={pillClass}>
         重定向
       </Badge>
     )
   }
   if (status === 'restricted') {
     return (
-      <Badge tone="warning" dot>
+      <Badge tone="warning" dot className={pillClass}>
         受限
       </Badge>
     )
   }
   if (status === 'dead') {
     return (
-      <Badge tone="error" dot>
+      <Badge tone="error" dot className={pillClass}>
         失效
       </Badge>
     )
   }
   if (status === '404') {
     return (
-      <Badge tone="error" dot>
+      <Badge tone="error" dot className={pillClass}>
         404
       </Badge>
     )
   }
   if (status === 'unknown') {
     return (
-      <Badge tone="outline" dot>
+      <Badge tone="outline" className={pillClass}>
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full border border-muted-soft" aria-hidden />
         未检测
       </Badge>
     )
   }
   return (
-    <Badge tone="warning" dot>
+    <Badge tone="warning" dot className={pillClass}>
       超时
     </Badge>
   )
@@ -389,6 +390,14 @@ export function Bookmarks() {
       for (const off of unsubs) off()
     }
   }, [tauri, toast])
+
+  useEffect(() => {
+    if (tauri) return
+    void bridge.bookmarks
+      .getPinned()
+      .then((pins) => setPinned(pins))
+      .catch(() => undefined)
+  }, [tauri])
 
   const toggleSource = (id: string) => {
     setSources((prev) => prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)))
@@ -614,6 +623,47 @@ export function Bookmarks() {
       .finally(() => setExporting(false))
   }
 
+  const rescanSources = () => {
+    if (!tauri) {
+      setSources(INITIAL_SOURCES)
+      setItems(BOOKMARKS)
+      setSummary(null)
+      toast('已重新扫描浏览器书签来源（演示数据）', 'success')
+      return
+    }
+    void (async () => {
+      try {
+        await reloadAll()
+        toast('已重新扫描浏览器书签来源', 'success')
+      } catch (err) {
+        toast(`重新扫描来源失败：${errorText(err)}`, 'error')
+      }
+    })()
+  }
+
+  const importBookmarksHtml = () => {
+    if (!tauri) {
+      toast('导入 HTML 仅在桌面版可用', 'info')
+      return
+    }
+    void (async () => {
+      try {
+        const [path] = await bridge.app.pickFiles({
+          filters: [{ name: '书签 HTML', extensions: ['html', 'htm'] }],
+          multiple: false,
+          title: '导入 HTML 书签',
+        })
+        if (!path) return
+        const entries = await bridge.bookmarks.importHtml({ path })
+        setItems(entries.map(mapEntry))
+        setSummary(null)
+        toast(`已导入 ${entries.length} 条 HTML 书签`, 'success')
+      } catch (err) {
+        toast(`导入书签失败：${errorText(err)}`, 'error')
+      }
+    })()
+  }
+
   const categoryList = useMemo(() => {
     if (!tauri) return CATEGORIES
     const counts = new Map<string, number>()
@@ -632,6 +682,12 @@ export function Bookmarks() {
     { id: 'dupes', label: '重复项', count: stats.dup },
     { id: 'categories', label: '分类整理' },
   ]
+
+  const hasScanResult = tauri ? summary !== null : true
+  const okMetric = hasScanResult ? stats.ok : '—'
+  const deadMetric = hasScanResult ? stats.dead : '—'
+  const dupMetric = hasScanResult ? stats.dup : '—'
+  const healthPct = hasScanResult && stats.total > 0 ? Math.round((stats.ok / stats.total) * 100) : 0
 
   return (
     <>
@@ -660,66 +716,161 @@ export function Bookmarks() {
         }
       />
 
-      <section className="grid grid-cols-12 items-stretch gap-4">
-        <div className="col-span-8 grid grid-cols-3 gap-3">
-          {tauri && sources.length === 0 && (
-            <p className="col-span-3 rounded-lg border border-dashed border-hairline px-4 py-6 text-center text-[12.5px] text-muted">
-              未发现可用的浏览器书签文件。请确认 Chrome / Edge / Firefox 至少使用过一次。
-            </p>
-          )}
-          {sources.map((s) => (
-            <Card
-              key={s.id}
-              onClick={() => toggleSource(s.id)}
-              className={cn(
-                'flex h-full cursor-pointer flex-col p-4 transition-colors',
-                s.enabled ? 'border-primary bg-surface-soft' : 'hover:bg-surface-soft',
-              )}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-card text-[15px] font-semibold text-ink">
+      <section className="grid grid-cols-12 items-stretch gap-4" aria-label="书签概览">
+        <Card className="col-span-7 flex min-h-[300px] flex-col p-5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Bookmark className="h-4 w-4 text-primary" strokeWidth={1.8} />
+                <h2 className="type-title-md text-ink">书签来源与分布</h2>
+              </div>
+              <p className="mt-1 text-[12.5px] text-muted">
+                已选 <span className="ut-tnum text-ink">{selectedSources.length}</span> / {sources.length} 个来源 · 本地只读扫描
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button variant="ghost" size="sm" onClick={rescanSources}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                重新扫描来源
+              </Button>
+              <Button variant="ghost" size="sm" onClick={importBookmarksHtml}>
+                <FileUp className="h-3.5 w-3.5" />
+                导入 HTML
+              </Button>
+            </div>
+          </div>
+
+          <div className="mt-3 border-y border-hairline-soft">
+            {sources.length === 0 ? (
+              <p className="px-3 py-7 text-center text-[12.5px] text-muted">
+                未发现可用的浏览器书签文件。请确认 Chrome / Edge / Firefox 至少使用过一次。
+              </p>
+            ) : (
+              sources.map((s) => (
+                <div
+                  key={s.id}
+                  onClick={() => toggleSource(s.id)}
+                  className={cn(
+                    'flex cursor-pointer items-center gap-3 px-2 py-2.5 transition-colors first:pt-3 last:pb-3 hover:bg-surface-soft',
+                    !s.enabled && 'opacity-60',
+                  )}
+                >
+                  <CheckSquare
+                    checked={s.enabled}
+                    onToggle={() => toggleSource(s.id)}
+                    label={`选择 ${s.name} 书签来源`}
+                  />
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-surface-card text-[13px] font-semibold text-ink">
                     {(s.name || '?')[0]}
                   </span>
-                  <div className="min-w-0">
-                    <div className="type-title-sm text-ink">{s.name}</div>
-                    <div className="truncate text-[11px] text-muted-soft">{s.meta}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-[13.5px] font-[500] text-ink">{s.name}</span>
+                      <span className="shrink-0 rounded-pill border border-hairline px-1.5 py-0.5 text-[10px] text-muted-soft">
+                        {s.meta}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[10.5px] text-muted-soft" title={s.path}>
+                      {s.path}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div className="ut-tnum text-[16px] leading-none text-ink">
+                      {s.count}
+                      <span className="ml-1 text-[11px] font-normal text-muted">条</span>
+                    </div>
+                    <div className={cn('mt-1 text-[10.5px]', s.enabled ? 'text-primary' : 'text-muted-soft')}>
+                      {s.enabled ? '已选择' : '未选择'}
+                    </div>
                   </div>
                 </div>
-                <CheckSquare
-                  checked={s.enabled}
-                  onToggle={() => toggleSource(s.id)}
-                  label={`选择 ${s.name} 书签来源`}
-                />
-              </div>
-              <div className="mt-3 flex items-baseline gap-1.5">
-                <span className="ut-tnum type-display-sm text-ink">{s.count}</span>
-                <span className="text-[12px] text-muted">条书签</span>
-              </div>
-              <p className="mt-1 truncate font-mono text-[10.5px] text-muted-soft" title={s.path}>
-                {s.path}
-              </p>
-              <div className="mt-auto flex items-center justify-between pt-2 text-[11px] text-muted-soft">
-                <span>{tauri ? (s.enabled ? '本地浏览器数据' : '未找到书签文件') : '上次同步 12 分钟前'}</span>
-                <span className={s.enabled ? 'text-primary' : undefined}>{s.enabled ? '已选择' : '未选择'}</span>
-              </div>
-            </Card>
-          ))}
-        </div>
-
-        <Card className="col-span-4 flex flex-col justify-between p-5">
-          <div>
-            <div className="flex items-center justify-between">
-              <span className="type-caption-upper text-muted">LINK CHECK</span>
-              <Badge tone={scanning ? 'warning' : 'success'} dot>
-                {scanning ? '扫描中' : '就绪'}
-              </Badge>
-            </div>
-            <h2 className="mt-1.5 type-title-md text-ink">书签体检</h2>
-            <p className="mt-1 text-[12.5px] text-muted">
-              逐个检查 HTTP 状态与重复 URL，并给出分类建议。只读扫描，不会改动浏览器数据。
-            </p>
+              ))
+            )}
           </div>
+
+          <div className="mt-auto pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Layers className="h-3.5 w-3.5 text-muted" />
+                <span className="type-caption-upper text-muted">文件夹分布</span>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-[11.5px] text-muted">
+                <Pin className="h-3 w-3 text-muted-soft" />
+                已置顶到工作台 <span className="ut-tnum text-ink">{pinned.length}</span> 个
+              </span>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {categoryList.length > 0 ? (
+                <>
+                  {categoryList.slice(0, 8).map((c) => (
+                    <span
+                      key={c.name}
+                      className="inline-flex items-center gap-1.5 rounded-pill border border-hairline bg-surface-soft px-2.5 py-1 text-[11.5px] text-ink"
+                    >
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" aria-hidden />
+                      {c.name}
+                      <span className="ut-tnum text-muted-soft">· {c.count}</span>
+                    </span>
+                  ))}
+                  {categoryList.length > 8 && (
+                    <span className="inline-flex items-center rounded-pill border border-hairline px-2.5 py-1 text-[11.5px] text-muted">
+                      +{categoryList.length - 8} 个分类
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="text-[11.5px] text-muted-soft">暂无文件夹数据，扫描后自动统计。</span>
+              )}
+            </div>
+          </div>
+        </Card>
+
+        <Card className="col-span-5 flex flex-col p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="type-caption-upper text-muted">LINK CHECK</div>
+              <h2 className="mt-1 type-title-md text-ink">书签体检</h2>
+              <p className="mt-1 text-[12.5px] leading-[1.5] text-muted">
+                逐个检查 HTTP 状态与重复 URL；只读扫描，不会改动浏览器数据。
+              </p>
+            </div>
+            <Badge tone={scanning ? 'warning' : 'success'} dot className="mt-0.5 shrink-0">
+              {scanning ? '扫描中' : '就绪'}
+            </Badge>
+          </div>
+
+          <div className="mt-4 grid grid-cols-4 divide-x divide-hairline-soft rounded-md border border-hairline-soft bg-surface-soft py-2.5">
+            <div className="px-3 pl-4">
+              <div className="type-caption-upper text-muted">总数</div>
+              <div className="ut-tnum mt-0.5 font-mono text-[20px] leading-tight text-ink">{stats.total}</div>
+            </div>
+            <div className="px-3">
+              <div className="type-caption-upper text-muted">可用</div>
+              <div className="ut-tnum mt-0.5 font-mono text-[20px] leading-tight text-accent-teal">{okMetric}</div>
+            </div>
+            <div className="px-3">
+              <div className="type-caption-upper text-muted">失效</div>
+              <div className="ut-tnum mt-0.5 font-mono text-[20px] leading-tight text-error">{deadMetric}</div>
+            </div>
+            <div className="px-3 pr-4">
+              <div className="type-caption-upper text-muted">重复</div>
+              <div className="ut-tnum mt-0.5 font-mono text-[20px] leading-tight text-ink">{dupMetric}</div>
+            </div>
+          </div>
+
+          <div className="mt-3">
+            <div className="flex items-center justify-between text-[11.5px]">
+              <span className="text-muted">健康度</span>
+              <span className="ut-tnum text-ink">{hasScanResult ? `${healthPct}%` : '待扫描'}</span>
+            </div>
+            <Progress
+              value={healthPct}
+              tone={healthPct >= 90 ? 'teal' : healthPct >= 70 ? 'primary' : 'warning'}
+              className="mt-1.5"
+              height={4}
+            />
+          </div>
+
           <div className="mt-3">
             {scanning ? (
               <div className="rounded-md border border-hairline-soft bg-surface-soft px-3 py-2.5">
@@ -738,21 +889,22 @@ export function Bookmarks() {
                 <span>
                   已选 {selectedSources.length} / {sources.length} 个来源
                 </span>
-                <span className="ut-tnum">{selectedTotal} 条</span>
+                <span>只读扫描 · 不改浏览器数据</span>
               </div>
             )}
-            <Button variant="primary" className="mt-3 w-full" onClick={startScan} disabled={scanning}>
-              <RefreshCw className={cn('h-4 w-4', scanning && 'animate-spin')} />
-              {scanning ? '正在扫描…' : '开始扫描'}
-            </Button>
-            <p className="mt-2 text-center text-[11px] text-muted-soft">
-              {tauri
-                ? summary
-                  ? `上次扫描：${summary.total} 条 · 用时 ${(summary.elapsedMs / 1000).toFixed(1)} 秒`
-                  : '尚未扫描'
-                : '上次扫描：今天 09:42 · 用时 1.6 秒'}
-            </p>
           </div>
+
+          <Button variant="primary" className="mt-3 w-full" onClick={startScan} disabled={scanning}>
+            <RefreshCw className={cn('h-4 w-4', scanning && 'animate-spin')} />
+            {scanning ? '正在扫描…' : '开始扫描'}
+          </Button>
+          <p className="mt-2 text-center text-[11px] text-muted-soft">
+            {tauri
+              ? summary
+                ? `上次扫描：${summary.total} 条 · 用时 ${(summary.elapsedMs / 1000).toFixed(1)} 秒`
+                : '尚未扫描'
+              : '上次扫描：今天 09:42 · 用时 1.6 秒'}
+          </p>
         </Card>
       </section>
 
@@ -794,52 +946,6 @@ export function Bookmarks() {
           </Card>
         </section>
       )}
-
-      <section className="mt-4 grid grid-cols-4 gap-4" aria-label="扫描结果">
-        <Card className="flex items-start gap-4 px-5 py-4">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-card text-ink">
-            <Bookmark className="h-4 w-4" />
-          </span>
-          <div>
-            <div className="type-caption-upper text-muted">书签总数</div>
-            <div className="ut-tnum type-display-sm text-ink">{stats.total}</div>
-            <div className="text-[11.5px] text-muted-soft">{selectedSources.length} 个来源已选</div>
-          </div>
-        </Card>
-        <Card className="flex items-start gap-4 px-5 py-4">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-card text-accent-teal">
-            <CircleCheck className="h-4 w-4" />
-          </span>
-          <div>
-            <div className="type-caption-upper text-muted">可用</div>
-            <div className="ut-tnum type-display-sm text-ink">{stats.ok}</div>
-            <div className="text-[11.5px] text-muted-soft">
-              {stats.total > 0 ? ((stats.ok / stats.total) * 100).toFixed(1) : '0.0'}% 可正常访问
-              {tauri ? '（含重定向）' : ''}
-            </div>
-          </div>
-        </Card>
-        <Card className="flex items-start gap-4 px-5 py-4">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-card text-error">
-            <CircleAlert className="h-4 w-4" />
-          </span>
-          <div>
-            <div className="type-caption-upper text-muted">失效</div>
-            <div className="ut-tnum type-display-sm text-ink">{stats.dead}</div>
-            <div className="text-[11.5px] text-muted-soft">{tauri ? '死链 · 受限' : '404 · 超时'}</div>
-          </div>
-        </Card>
-        <Card className="flex items-start gap-4 px-5 py-4">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-card text-ink">
-            <Layers className="h-4 w-4" />
-          </span>
-          <div>
-            <div className="type-caption-upper text-muted">重复</div>
-            <div className="ut-tnum type-display-sm text-ink">{stats.dup}</div>
-            <div className="text-[11.5px] text-muted-soft">可合并去重</div>
-          </div>
-        </Card>
-      </section>
 
       <Card className="mt-4 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3">
@@ -927,16 +1033,16 @@ export function Bookmarks() {
                   <th scope="col" className="type-caption-upper px-3 py-2.5 font-medium text-muted">
                     标题
                   </th>
-                  <th scope="col" className="type-caption-upper w-[300px] px-3 py-2.5 font-medium text-muted">
+                  <th scope="col" className="type-caption-upper w-[280px] px-3 py-2.5 font-medium text-muted">
                     URL
                   </th>
-                  <th scope="col" className="type-caption-upper w-[96px] px-3 py-2.5 font-medium text-muted">
+                  <th scope="col" className="type-caption-upper w-[92px] px-3 py-2.5 font-medium text-muted">
                     文件夹
                   </th>
-                  <th scope="col" className="type-caption-upper w-[78px] px-3 py-2.5 font-medium text-muted">
+                  <th scope="col" className="type-caption-upper w-[132px] whitespace-nowrap px-3 py-2.5 font-medium text-muted">
                     来源
                   </th>
-                  <th scope="col" className="type-caption-upper w-[88px] px-3 py-2.5 font-medium text-muted">
+                  <th scope="col" className="type-caption-upper w-[116px] px-3 py-2.5 pr-6 font-medium text-muted">
                     状态
                   </th>
                 </tr>
@@ -957,19 +1063,19 @@ export function Bookmarks() {
                         label={`选择书签 ${b.title}`}
                       />
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td className="min-w-0 px-3 py-2.5">
                       <div className="flex min-w-0 items-center gap-2">
                         {tauri ? (
                           <button
                             type="button"
                             onClick={() => openBookmark(b)}
-                            className="truncate text-left text-[13px] text-ink hover:text-primary"
+                            className="min-w-0 flex-1 truncate text-left text-[13px] text-ink hover:text-primary"
                             title={b.url}
                           >
                             {b.title}
                           </button>
                         ) : (
-                          <span className="truncate text-[13px] text-ink">{b.title}</span>
+                          <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{b.title}</span>
                         )}
                         {b.duplicate && (
                           <span className="shrink-0 rounded-pill border border-hairline px-2 py-0.5 text-[10px] text-muted">
@@ -988,12 +1094,12 @@ export function Bookmarks() {
                         )}
                       </div>
                     </td>
-                    <td className="px-3 py-2.5">
-                      <span className="block truncate font-mono text-[11.5px] text-muted">{b.url}</span>
+                    <td className="min-w-0 px-3 py-2.5">
+                      <span className="block min-w-0 max-w-full truncate font-mono text-[11.5px] text-muted">{b.url}</span>
                     </td>
                     <td className="px-3 py-2.5 text-[12px] text-muted">{b.folder}</td>
-                    <td className="px-3 py-2.5 text-[12px] text-muted">{b.source}</td>
-                    <td className="px-3 py-2.5">
+                    <td className="whitespace-nowrap px-3 py-2.5 text-[12px] text-muted">{b.source}</td>
+                    <td className="px-3 py-2.5 pr-6">
                       <StatusBadge status={b.status} />
                     </td>
                   </tr>
@@ -1011,9 +1117,7 @@ export function Bookmarks() {
               </tbody>
             </table>
             <div className="flex items-center justify-between border-t border-hairline-soft px-5 py-2.5 text-[12px] text-muted">
-              <span>
-                显示 {visibleBookmarks.length} 条{tauri ? '' : '示例'} · 共 {stats.total} 条书签
-              </span>
+              <span>显示 {visibleBookmarks.length} 条{tauri ? '' : '示例'}</span>
               <span className="text-muted-soft">
                 {tab === 'dead'
                   ? tauri

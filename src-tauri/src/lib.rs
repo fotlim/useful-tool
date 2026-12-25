@@ -11,6 +11,7 @@ pub mod converter;
 pub mod downloader;
 pub mod helper_client;
 pub mod logger;
+pub mod logs;
 pub mod memory;
 pub mod ncm;
 pub mod network_tools;
@@ -86,6 +87,7 @@ pub fn run() {
             downloader::aria2_get_task,
             downloader::aria2_add_uri,
             downloader::aria2_add_torrent,
+            downloader::aria2_add_torrent_file,
             downloader::aria2_task_action,
             downloader::aria2_pause,
             downloader::aria2_unpause,
@@ -203,6 +205,8 @@ pub fn run() {
             network_tools::hosts_read_current,
             logger::logs_query,
             logger::logs_clear,
+            logs::logs_modules,
+            logs::logs_export,
             sidecar::sidecar_list,
             sidecar::sidecar_stop,
             components::components_list,
