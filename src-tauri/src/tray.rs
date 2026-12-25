@@ -166,8 +166,14 @@ fn build_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
     // Top core area — always present, even with zero plugin items.
     let show = MenuItem::with_id(app, "tray-show", "显示/隐藏主窗口", true, None::<&str>)?;
+    let proxy_state = crate::proxy::proxy_state_snapshot();
+    let proxy_label = if proxy_state.system_proxy_enabled {
+        "系统代理：已开启（点击关闭）"
+    } else {
+        "系统代理：已关闭（点击开启）"
+    };
     let toggle_proxy =
-        MenuItem::with_id(app, "tray-toggle-proxy", "系统代理开关", true, None::<&str>)?;
+        MenuItem::with_id(app, "tray-toggle-proxy", proxy_label, true, None::<&str>)?;
     let memory_now = crate::memory::sample_memory_telemetry();
     let memory_label = if memory_now.total_mb > 0 {
         format!("一键释放内存 · 已用 {:.0}%", memory_now.usage_percent)
@@ -290,14 +296,37 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
 fn handle_menu_event(app: &AppHandle, menu_id: &str) {
     match menu_id {
         "tray-show" => show_main_window(app),
-        "tray-toggle-proxy" => emit_action(app, "toggle-proxy"),
+        "tray-toggle-proxy" => {
+            let enabled = !crate::proxy::proxy_state_snapshot().system_proxy_enabled;
+            match crate::proxy::proxy_set_system_proxy(
+                app.clone(),
+                app.state::<crate::app_state::AppState>(),
+                enabled,
+            ) {
+                Ok(_) => {
+                    let _ = refresh_tray_menu(app);
+                    emit_action(app, "toggle-proxy");
+                }
+                Err(err) => {
+                    crate::logger::log_with_app(
+                        app,
+                        "WARN",
+                        "tray",
+                        &format!("托盘切换系统代理失败：{err}"),
+                    );
+                }
+            }
+        }
         "tray-release-memory" => emit_action(app, "release-memory"),
         "tray-clipboard" => emit_action(app, "open-clipboard"),
         "tray-settings" => {
             show_main_window(app);
             emit_action(app, "open-settings");
         }
-        "tray-quit" => app.exit(0),
+        "tray-quit" => {
+            crate::proxy::shutdown_for_exit(Some(app));
+            app.exit(0);
+        }
         other => {
             if let Some(key) = tray_plugin_key_from_menu_id(other) {
                 emit_plugin_tray_action(app, key);

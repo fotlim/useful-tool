@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronRight,
   FileMusic,
+  FolderOpen,
   FolderOutput,
   Info,
   LoaderCircle,
@@ -30,12 +31,13 @@ import {
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
 import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
+import { bridge, isTauri, type NcmEngineStatus, type NcmTask } from '../../lib/bridge'
 
 /* --------------------------------------------------------------------------
    Data
    -------------------------------------------------------------------------- */
 
-type NcmStatus = 'waiting' | 'decrypting' | 'done'
+type NcmStatus = 'waiting' | 'decrypting' | 'done' | 'failed' | 'skipped' | 'cancelled'
 
 interface NcmFile {
   id: string
@@ -44,6 +46,10 @@ interface NcmFile {
   sizeMB: number
   status: NcmStatus
   output: string
+  progress?: number
+  durationMs?: number | null
+  error?: string | null
+  message?: string | null
 }
 
 const SAMPLE_NCM: NcmFile[] = [
@@ -52,10 +58,52 @@ const SAMPLE_NCM: NcmFile[] = [
   { id: 'ncm-03', name: '稻香 - 周杰伦.ncm', size: '37.9 MB', sizeMB: 37.9, status: 'waiting', output: '稻香 - 周杰伦.flac' },
 ]
 
-const NCM_STATUS: Record<NcmStatus, { label: string; tone: 'neutral' | 'teal' | 'success' }> = {
+const NCM_STATUS: Record<NcmStatus, { label: string; tone: 'neutral' | 'teal' | 'success' | 'warning' | 'error' }> = {
   waiting: { label: '等待', tone: 'neutral' },
   decrypting: { label: '解密中', tone: 'teal' },
   done: { label: '已完成', tone: 'success' },
+  failed: { label: '失败', tone: 'error' },
+  skipped: { label: '已跳过', tone: 'warning' },
+  cancelled: { label: '已取消', tone: 'neutral' },
+}
+
+function errorText(err: unknown): string {
+  if (typeof err === 'string') return err
+  if (err instanceof Error) return err.message
+  try {
+    return JSON.stringify(err)
+  } catch {
+    return String(err)
+  }
+}
+
+function toNcmStatus(status: string): NcmStatus {
+  if (
+    status === 'waiting' ||
+    status === 'decrypting' ||
+    status === 'done' ||
+    status === 'failed' ||
+    status === 'skipped' ||
+    status === 'cancelled'
+  ) {
+    return status
+  }
+  return 'waiting'
+}
+
+function mapNcmTask(task: NcmTask): NcmFile {
+  return {
+    id: task.id,
+    name: task.name || task.fileName || task.sourcePath,
+    size: task.size || '—',
+    sizeMB: task.sizeMB ?? 0,
+    status: toNcmStatus(task.status),
+    output: task.output || task.outputPath || '—',
+    progress: task.progress ?? 0,
+    durationMs: task.durationMs ?? null,
+    error: task.error ?? null,
+    message: task.message ?? null,
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -123,7 +171,8 @@ function Bullet({ children }: { children: ReactNode }) {
    -------------------------------------------------------------------------- */
 
 export function NcmUnlock() {
-  const { toast } = useApp()
+  const { toast, config, updateConfig } = useApp()
+  const realMode = isTauri()
   const [files, setFiles] = useState<NcmFile[]>([])
   const [running, setRunning] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -131,6 +180,10 @@ export function NcmUnlock() {
   const [keepMeta, setKeepMeta] = useState(true)
   const [recursive, setRecursive] = useState(false)
   const [conflict, setConflict] = useState('rename')
+  const [engine, setEngine] = useState<NcmEngineStatus | null>(null)
+  const [engineError, setEngineError] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
+  const completedRef = useRef(0)
 
   const timers = useRef<number[]>([])
   useEffect(() => {
@@ -139,16 +192,145 @@ export function NcmUnlock() {
     }
   }, [])
 
+  const applyQueue = (tasks: NcmTask[]) => {
+    setFiles(tasks.map(mapNcmTask))
+  }
+
+  /* ---- Phase 2B：Tauri 桌面端接入 ncmdump 真实队列；浏览器保持原演示流程 ---- */
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    let offTask: (() => void) | undefined
+    let offQueue: (() => void) | undefined
+    let offDrop: (() => void) | undefined
+    const fail = (error: unknown) => {
+      if (cancelled) return
+      const message = errorText(error)
+      setEngineError(message)
+      toast(`音乐解锁引擎错误：${message}`, 'error')
+    }
+    void bridge.ncm
+      .engineStatus()
+      .then((status) => {
+        if (!cancelled) setEngine(status)
+      })
+      .catch(fail)
+    void bridge.ncm
+      .getQueue()
+      .then((queue) => {
+        if (!cancelled) applyQueue(queue)
+      })
+      .catch(fail)
+    void bridge.ncm
+      .onTask((task) => {
+        if (cancelled) return
+        setEngineError(null)
+        setFiles((prev) => {
+          const mapped = mapNcmTask(task)
+          const index = prev.findIndex((f) => f.id === mapped.id)
+          if (index < 0) return [...prev, mapped]
+          const next = [...prev]
+          next[index] = mapped
+          return next
+        })
+      })
+      .then((off) => {
+        if (cancelled) off()
+        else offTask = off
+      })
+      .catch(fail)
+    void bridge.ncm
+      .onQueue((queue) => {
+        if (!cancelled) applyQueue(queue)
+      })
+      .then((off) => {
+        if (cancelled) off()
+        else offQueue = off
+      })
+      .catch(fail)
+    void bridge
+      .onDragDrop(({ paths }) => {
+        if (cancelled || paths.length === 0) return
+        setDragging(false)
+        setPending(true)
+        setEngineError(null)
+        void bridge.ncm
+          .enqueue(paths)
+          .then((queue) => applyQueue(queue))
+          .catch(fail)
+          .finally(() => setPending(false))
+      })
+      .then((off) => {
+        if (cancelled) off()
+        else offDrop = off
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+      offTask?.()
+      offQueue?.()
+      offDrop?.()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const activeRunning = realMode ? files.some((f) => f.status === 'decrypting') : running
   const doneCount = files.filter((f) => f.status === 'done').length
   const waitingCount = files.filter((f) => f.status === 'waiting').length
-  const allDone = files.length > 0 && files.every((f) => f.status === 'done')
+  const failedCount = files.filter((f) => f.status === 'failed').length
+  const allDone = files.length > 0 && files.every((f) => f.status === 'done' || f.status === 'skipped')
   const overallPct =
     files.length === 0
       ? 0
-      : Math.round(files.reduce((sum, f) => sum + (f.status === 'done' ? 100 : f.status === 'decrypting' ? 50 : 0), 0) / SAMPLE_NCM.length)
+      : Math.round(
+          files.reduce(
+            (sum, f) =>
+              sum + (typeof f.progress === 'number' ? f.progress : f.status === 'done' ? 100 : f.status === 'decrypting' ? 50 : 0),
+            0,
+          ) / files.length,
+        )
   const totalSize = files.reduce((sum, f) => sum + f.sizeMB, 0)
+  const elapsedSeconds = realMode
+    ? Math.max(0, files.reduce((sum, f) => sum + (f.durationMs ?? 0), 0) / 1000)
+    : 4.2
+  const effectiveConflict = realMode ? config.engineSettings.ncmdump.conflictPolicy : conflict
+  const realOutDir = config.moduleDirs.ncmSameSource ? '' : config.moduleDirs.ncmOutput
+  const realKeepMeta = config.engineSettings.ncmdump.keepMetadata
+  const realThreads = config.engineSettings.ncmdump.threads
+
+  useEffect(() => {
+    if (!realMode) return
+    if (files.length === 0) {
+      completedRef.current = 0
+      return
+    }
+    const terminal = files.every((f) => f.status !== 'waiting' && f.status !== 'decrypting')
+    if (terminal && files.length > completedRef.current) {
+      completedRef.current = files.length
+      const failed = files.filter((f) => f.status === 'failed').length
+      if (failed > 0) toast(`解锁结束：${doneCount} 个成功 · ${failed} 个失败`, 'warning')
+      else toast(`解锁完成：${doneCount} 个文件 · ${totalSize.toFixed(1)} MB · ${elapsedSeconds.toFixed(1)} 秒`, 'success')
+    }
+  }, [files, realMode, doneCount, totalSize, elapsedSeconds, toast])
 
   const addSamples = () => {
+    if (realMode) {
+      setPending(true)
+      setEngineError(null)
+      void bridge.app
+        .pickFiles({ multiple: true, title: '选择 .ncm 文件', filters: [{ name: 'NCM 音频', extensions: ['ncm'] }] })
+        .then((paths) => (paths.length > 0 ? bridge.ncm.enqueue(paths) : null))
+        .then((queue) => {
+          if (queue) applyQueue(queue)
+        })
+        .catch((err: unknown) => {
+          const message = errorText(err)
+          setEngineError(message)
+          toast(`添加文件失败：${message}`, 'error')
+        })
+        .finally(() => setPending(false))
+      return
+    }
     if (running) {
       toast('解锁进行中，请稍候…', 'info')
       return
@@ -164,6 +346,15 @@ export function NcmUnlock() {
   }
 
   const clearFiles = () => {
+    if (realMode) {
+      setPending(true)
+      void bridge.ncm
+        .clearFinished()
+        .then(applyQueue)
+        .catch((err: unknown) => toast(`清空列表失败：${errorText(err)}`, 'error'))
+        .finally(() => setPending(false))
+      return
+    }
     if (running) {
       toast('解锁进行中，暂时不能清空列表', 'info')
       return
@@ -174,6 +365,13 @@ export function NcmUnlock() {
   }
 
   const removeFile = (id: string) => {
+    if (realMode) {
+      void bridge.ncm
+        .removeTask(id)
+        .then(applyQueue)
+        .catch((err: unknown) => toast(`移除失败：${errorText(err)}`, 'error'))
+      return
+    }
     if (running) {
       toast('解锁进行中，暂时不能移除文件', 'info')
       return
@@ -182,6 +380,29 @@ export function NcmUnlock() {
   }
 
   const startUnlock = () => {
+    if (realMode) {
+      if (activeRunning || pending) return
+      if (files.length === 0) {
+        toast('请先拖入 .ncm 文件，或点击拖拽区选择文件', 'warning')
+        return
+      }
+      if (!files.some((f) => f.status === 'waiting')) {
+        toast(allDone ? '所有文件都已解锁' : '没有等待解锁的文件', 'info')
+        return
+      }
+      setPending(true)
+      setEngineError(null)
+      void bridge.ncm
+        .start()
+        .then(applyQueue)
+        .catch((err: unknown) => {
+          const message = errorText(err)
+          setEngineError(message)
+          toast(`开始解锁失败：${message}`, 'error')
+        })
+        .finally(() => setPending(false))
+      return
+    }
     if (running) return
     if (files.length === 0) {
       toast('请先拖入 .ncm 文件，或点击拖拽区载入示例文件', 'warning')
@@ -214,6 +435,19 @@ export function NcmUnlock() {
     step()
   }
 
+  const openOutput = () => {
+    if (realMode) {
+      void bridge.ncm
+        .openOutput()
+        .then((opened) => {
+          if (!opened) toast('输出目录尚不存在', 'info')
+        })
+        .catch((err: unknown) => toast(`打开输出目录失败：${errorText(err)}`, 'error'))
+      return
+    }
+    toast(`输出目录：${outDir}`, 'info')
+  }
+
   return (
     <>
       <PageHeader
@@ -223,9 +457,25 @@ export function NcmUnlock() {
         actions={
           <>
             <EngineSettingsButton engine="ncmdump" />
-            <span className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted">
-              <ShieldCheck className="h-3.5 w-3.5 text-success" /> ncmdump 1.9.3 · 本地引擎
+            <span
+              data-testid="ncm-engine-state"
+              data-source={realMode ? 'tauri' : 'demo'}
+              data-installed={realMode ? String(Boolean(engine?.installed)) : 'true'}
+              className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-success" />
+              {realMode
+                ? engine
+                  ? `ncmdump ${engine.version ?? '—'} · ${engine.installed ? '已就绪' : '未安装'}${engine.pluginEnabled ? '' : ' · 插件已禁用'}`
+                  : 'ncmdump · 读取引擎状态…'
+                : 'ncmdump 1.9.3 · 本地引擎'}
             </span>
+            {realMode && (
+              <Button variant="secondary" onClick={openOutput} data-testid="ncm-open-output">
+                <FolderOpen className="h-4 w-4" />
+                打开输出目录
+              </Button>
+            )}
             <Button variant="secondary" onClick={() => toast('ncmdump 1.9.3 已是最新版本', 'info')}>
               <Info className="h-4 w-4" />
               版本说明
@@ -234,12 +484,22 @@ export function NcmUnlock() {
         }
       />
 
+      {realMode && engineError && (
+        <div
+          data-testid="ncm-error"
+          className="mb-4 rounded-md border border-error/40 bg-error/10 px-3.5 py-2 font-mono text-[12px] text-error"
+        >
+          {engineError}
+        </div>
+      )}
+
       {/* Drop zone + completion stats */}
       <section className="grid grid-cols-12 gap-4">
         <div
           role="button"
           tabIndex={0}
           aria-label="选择或拖入 .ncm 文件"
+          data-testid="ncm-dropzone"
           onClick={addSamples}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -273,7 +533,7 @@ export function NcmUnlock() {
           <div className="mt-3 flex items-center gap-2 text-[12px] text-muted-soft">
             <FileMusic className="h-3.5 w-3.5" /> 仅支持 .ncm 格式 · 输出 .flac / .mp3
             <span>·</span>
-            <span>点击载入 3 个示例文件（98.4 MB）</span>
+            <span>{realMode ? 'Tauri 桌面端：点击选择或直接拖入文件/文件夹' : '点击载入 3 个示例文件（98.4 MB）'}</span>
           </div>
         </div>
 
@@ -281,7 +541,7 @@ export function NcmUnlock() {
           <div className="flex items-center justify-between">
             <span className="type-caption-upper text-on-dark-soft">完成统计</span>
             <span className="text-[12px] text-on-dark-soft">
-              {allDone ? '本次完成' : running ? '解锁中…' : '等待开始'}
+              {allDone ? '本次完成' : activeRunning ? '解锁中…' : '等待开始'}
             </span>
           </div>
           <div className="mt-3 flex items-center gap-5">
@@ -298,23 +558,29 @@ export function NcmUnlock() {
             <div>
               <div className="ut-tnum type-display-sm text-on-dark">
                 {doneCount}
-                <span className="ml-1 text-[13px] text-on-dark-soft">/ 3 个文件</span>
+                <span className="ml-1 text-[13px] text-on-dark-soft">/ {realMode ? files.length : 3} 个文件</span>
               </div>
-              <div className="mt-1 text-[12px] text-on-dark-soft">等待 → 解密中 → 已完成</div>
+              <div className="mt-1 text-[12px] text-on-dark-soft">
+                等待 → 解密中 → 已完成{realMode && failedCount > 0 ? ` · 失败 ${failedCount}` : ''}
+              </div>
             </div>
           </div>
           <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/10 pt-3">
             <div>
               <div className="type-caption-upper text-on-dark-soft">文件</div>
-              <div className="ut-tnum type-title-sm text-on-dark">3 个</div>
+              <div className="ut-tnum type-title-sm text-on-dark">{realMode ? files.length : 3} 个</div>
             </div>
             <div>
               <div className="type-caption-upper text-on-dark-soft">总大小</div>
-              <div className="ut-tnum type-title-sm text-on-dark">98.4 MB</div>
+              <div className="ut-tnum type-title-sm text-on-dark">
+                {realMode ? `${totalSize.toFixed(1)} MB` : '98.4 MB'}
+              </div>
             </div>
             <div>
               <div className="type-caption-upper text-on-dark-soft">用时</div>
-              <div className="ut-tnum type-title-sm text-on-dark">4.2 秒</div>
+              <div className="ut-tnum type-title-sm text-on-dark">
+                {realMode ? `${elapsedSeconds.toFixed(1)} 秒` : '4.2 秒'}
+              </div>
             </div>
           </div>
         </div>
@@ -331,12 +597,12 @@ export function NcmUnlock() {
             )}
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="ghost" size="sm" onClick={clearFiles}>
+            <Button variant="ghost" size="sm" onClick={clearFiles} disabled={pending}>
               清空列表
             </Button>
-            <Button variant="primary" onClick={startUnlock} disabled={running}>
-              {running ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-              {running ? `解锁中… ${doneCount}/${files.length}` : '开始解锁'}
+            <Button variant="primary" onClick={startUnlock} disabled={activeRunning || pending} data-testid="ncm-start-unlock">
+              {activeRunning || pending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+              {activeRunning ? `解锁中… ${doneCount}/${files.length}` : pending ? '处理中…' : '开始解锁'}
             </Button>
           </div>
         </div>
@@ -345,7 +611,9 @@ export function NcmUnlock() {
           <div className="flex flex-col items-center justify-center gap-1.5 px-5 py-12 text-center">
             <FileMusic className="h-6 w-6 text-muted-soft" />
             <p className="text-[13px] text-muted">队列是空的</p>
-            <p className="text-[12px] text-muted-soft">点击上方拖拽区，自动添加 3 个 .ncm 示例文件</p>
+            <p className="text-[12px] text-muted-soft">
+              {realMode ? '点击上方拖拽区选择 .ncm 文件或文件夹，或直接拖入窗口' : '点击上方拖拽区，自动添加 3 个 .ncm 示例文件'}
+            </p>
           </div>
         ) : (
           <table className="w-full table-fixed border-collapse text-left">
@@ -385,9 +653,11 @@ export function NcmUnlock() {
                           解密中
                         </span>
                       ) : (
-                        <Badge tone={meta.tone} dot={f.status === 'done'}>
-                          {meta.label}
-                        </Badge>
+                        <span data-testid={`ncm-status-${f.id}`} title={f.error ?? f.message ?? undefined}>
+                          <Badge tone={meta.tone} dot={f.status === 'done'}>
+                            {meta.label}
+                          </Badge>
+                        </span>
                       )}
                     </td>
                     <td className="py-3 pr-3">
@@ -398,13 +668,21 @@ export function NcmUnlock() {
                         </span>
                       ) : f.status === 'decrypting' ? (
                         <span className="text-[12px] text-muted">正在写入 → {f.output}</span>
+                      ) : f.status === 'failed' ? (
+                        <span className="block truncate font-mono text-[12px] text-error" title={f.error ?? f.message ?? undefined}>
+                          {f.error || f.message || '解密失败'}
+                        </span>
+                      ) : f.status === 'skipped' ? (
+                        <span className="block truncate font-mono text-[12px] text-muted" title={f.message ?? undefined}>
+                          {f.message || '同名文件已存在，已跳过'}
+                        </span>
                       ) : (
                         <span className="truncate font-mono text-[12px] text-muted-soft">{f.output}</span>
                       )}
                     </td>
                     <td className="py-3 pr-3">
                       <div className="flex justify-end">
-                        <IconButton label={`移除 ${f.name}`} onClick={() => removeFile(f.id)} disabled={running}>
+                        <IconButton label={`移除 ${f.name}`} onClick={() => removeFile(f.id)} disabled={activeRunning}>
                           <Trash2 className="h-3.5 w-3.5" />
                         </IconButton>
                       </div>
@@ -418,8 +696,10 @@ export function NcmUnlock() {
         <div className="flex items-center justify-between border-t border-hairline-soft bg-surface-soft px-5 py-2.5 text-[12px] text-muted">
           <span>
             {files.length === 0
-              ? '等待添加文件 · 支持拖放 或 点击选择'
-              : `${doneCount} / ${files.length} 已完成 · ${waitingCount} 个等待中`}
+              ? realMode
+                ? '等待添加文件 · 拖放或点击选择 .ncm'
+                : '等待添加文件 · 支持拖放 或 点击选择'
+              : `${doneCount} / ${files.length} 已完成 · ${waitingCount} 个等待中${realMode && failedCount > 0 ? ` · ${failedCount} 个失败` : ''}`}
           </span>
           <span className="flex items-center gap-1.5">
             <ShieldCheck className="h-3.5 w-3.5 text-success" /> 全程本地处理 · 不上传任何文件
@@ -435,13 +715,40 @@ export function NcmUnlock() {
             <Field label="输出目录" htmlFor="ncm-out-dir" hint="解锁后的 FLAC / MP3 保存在这里">
               <Input
                 id="ncm-out-dir"
-                value={outDir}
-                onChange={(e) => setOutDir(e.target.value)}
+                value={realMode ? config.moduleDirs.ncmOutput : outDir}
+                onChange={(e) => {
+                  if (realMode) {
+                    const value = e.target.value
+                    updateConfig((prev) => ({ ...prev, moduleDirs: { ...prev.moduleDirs, ncmOutput: value, ncmSameSource: false } }))
+                  } else {
+                    setOutDir(e.target.value)
+                  }
+                }}
                 className="font-mono text-[13px]"
               />
             </Field>
             <Field label="同名文件处理" htmlFor="ncm-conflict" hint="目标目录存在同名文件时">
-              <Select id="ncm-conflict" value={conflict} onChange={(e) => setConflict(e.target.value)}>
+              <Select
+                id="ncm-conflict"
+                value={realMode ? effectiveConflict : conflict}
+                onChange={(e) => {
+                  if (realMode) {
+                    const value = e.target.value
+                    updateConfig((prev) => ({
+                      ...prev,
+                      engineSettings: {
+                        ...prev.engineSettings,
+                        ncmdump: {
+                          ...prev.engineSettings.ncmdump,
+                          conflictPolicy: value as typeof prev.engineSettings.ncmdump.conflictPolicy,
+                        },
+                      },
+                    }))
+                  } else {
+                    setConflict(e.target.value)
+                  }
+                }}
+              >
                 <option value="rename">自动重命名（追加序号）</option>
                 <option value="overwrite">直接覆盖</option>
                 <option value="skip">跳过</option>
@@ -452,8 +759,20 @@ export function NcmUnlock() {
             <OptionSwitch
               title="保留元数据"
               desc="保留歌名、歌手、专辑、年度与内嵌封面（ID3v2 / FLAC Vorbis Comment）"
-              checked={keepMeta}
-              onChange={setKeepMeta}
+              checked={realMode ? realKeepMeta : keepMeta}
+              onChange={(value) => {
+                if (realMode) {
+                  updateConfig((prev) => ({
+                    ...prev,
+                    engineSettings: {
+                      ...prev.engineSettings,
+                      ncmdump: { ...prev.engineSettings.ncmdump, keepMetadata: value },
+                    },
+                  }))
+                } else {
+                  setKeepMeta(value)
+                }
+              }}
             />
             <OptionSwitch
               title="递归子文件夹"
@@ -465,10 +784,19 @@ export function NcmUnlock() {
           <div className="mt-4 flex items-center gap-2 rounded-md bg-surface-soft px-3 py-2 font-mono text-[11.5px] text-muted">
             <FolderOutput className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">
-              ncmdump {keepMeta ? '--preserve-meta ' : ''}
-              {recursive ? '--recursive ' : ''}-o &quot;{outDir}&quot;
+              {realMode
+                ? `ncmdump · 并发 ${realThreads} · 输出 ${realOutDir || '源目录'}`
+                : `ncmdump ${keepMeta ? '--preserve-meta ' : ''}${recursive ? '--recursive ' : ''}-o "${outDir}"`}
             </span>
-            <span className="ml-auto shrink-0 text-muted-soft">{conflict === 'rename' ? '--rename' : conflict === 'overwrite' ? '--force' : '--skip-existing'}</span>
+            <span className="ml-auto shrink-0 text-muted-soft">
+              {realMode
+                ? `同名策略 ${effectiveConflict === 'rename' ? '重命名' : effectiveConflict === 'overwrite' ? '覆盖' : '跳过'}`
+                : conflict === 'rename'
+                  ? '--rename'
+                  : conflict === 'overwrite'
+                    ? '--force'
+                    : '--skip-existing'}
+            </span>
           </div>
         </Card>
 

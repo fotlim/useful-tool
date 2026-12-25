@@ -7,16 +7,17 @@
 ## 1. 权限模型
 
 - 主应用以普通用户运行 —— 保证 Windows 资源管理器文件拖到窗口中始终可用（不被 UIPI 拦截）。
-- 需要管理员权限的操作（内存深度清理 `memory.clean`、TUN 模式、Winsock / TCP-IP / ARP 重置、`HKLM` 开机项、Hosts 写入）只通过 `ut-helper.exe --pipe <name>`（Phase 2A 主路径，Windows Named Pipe）或 `ut-helper.exe --stdio`（测试/兼容）一次性调用；UAC 由 `ShellExecuteExW(lpVerb="runas")` 触发。
+- 需要管理员权限的操作（内存深度清理 `memory.clean`、TUN 模式、Winsock / TCP-IP / ARP 重置、`HKLM` 开机项、Hosts 写入）只通过 `ut-helper.exe --pipe <name>`（Windows Named Pipe，Phase 2A 主路径）或 `ut-helper.exe --stdio`（测试/兼容）调用；UAC 由 `ShellExecuteExW(lpVerb="runas")` 触发。
 - 用户拒绝 UAC → 请求立即以 `E_UAC_DECLINED` 失败，主界面可继续使用，不重试循环。
-- Helper 是 **one-shot**：读一条 JSON 请求 → 校验 → 执行/拒绝 → 输出一行 JSON → 进程退出。无常驻进程、无服务。
+- Helper 默认是 **one-shot**：读一条 JSON 请求 → 校验 → 执行/拒绝 → 输出一行 JSON → 进程退出。无常驻服务。
+- **例外（Phase 2B）**：`proxy.tun_enable` 成功后 helper 会驻留托管 mihomo，直到主进程退出或收到 stop 信号（`<dataDir>/mihomo/tun.stop`）；详见 §9.2 与 §10。其余 12 个 action 仍为一次性调用。
 - 主进程绝不把用户输入拼成命令行：提权路径 `ShellExecuteExW` 的 `lpParameters` 只含固定字符串 `--pipe <name>`（name 为随机 UUID），JSON 只经 Named Pipe 传递；legacy `--stdio` 路径只用 stdin 传 JSON。
 
 ## 2. 传输
 
-- 主入口（Phase 2A）：`ut-helper.exe --pipe <name>` 连接主端创建的一次性 Named Pipe `\\.\pipe\<name>`（名字形如 `\\.\pipe\useful-tool-helper-<uuid>`）；读一条 NDJSON 请求行 → `handle_line` → 写一条 JSON 响应行 → 退出。单次交换，stdout 不输出其他内容。详见 §9.1。
+- 主入口（Phase 2A 起）：`ut-helper.exe --pipe <name>` 连接主端创建的一次性 Named Pipe `\\.\pipe\<name>`（名字形如 `\\.\pipe\useful-tool-helper-<uuid>`）；读一条 NDJSON 请求行 → `handle_line` → 写一条 JSON 响应行 → 退出。单次交换，stdout 不输出其他内容。Phase 2B 例外：`proxy.tun_enable` 成功响应后 helper 驻留托管 mihomo 直到主进程退出或 stop 文件出现（§9.2、§10）。详见 §9.1。
 - 兼容入口：`ut-helper.exe --stdio`（标准输入恰一条 UTF-8 JSON 行，标准输出恰一条 JSON 行；可多行循环）。
-- 辅助入口：`ut-helper.exe --describe` 打印 `{protocol,version,phase,actions,memoryCleanAreas,autostartRoots}`；`--version` 打印版本。`memoryCleanAreas` 是 `memory.clean` 的 `areas` 枚举全集：`working_set`、`system_file_cache`、`standby_list`、`low_priority_standby_list`、`modified_page_list`。Phase 2A 起 `phase="2A"`。
+- 辅助入口：`ut-helper.exe --describe` 打印 `{protocol,version,phase,actions,memoryCleanAreas,autostartRoots}`；`--version` 打印版本。`memoryCleanAreas` 是 `memory.clean` 的 `areas` 枚举全集：`working_set`、`system_file_cache`、`standby_list`、`low_priority_standby_list`、`modified_page_list`。Phase 2A 起 `phase="2A"`，Phase 2B 起 `phase="2B"`；`actions` 仍为 13 个，其中 `proxy.tun_enable`/`proxy.tun_disable` 已真实实现（见 §9.2、§9.3）。
 - 消息是单行 NDJSON，不允许额外换行；普通请求最大 1 MiB（`hosts.apply` 的 `content` 例外 ≤2 MiB）。
 
 ## 3. 请求（Request）
@@ -39,7 +40,7 @@
 | `nonce` | 是 | 16 字节随机数；单次有效，TTL 60 秒，防重放 |
 | `action` | 是 | 必须与 §5 白名单**精确字符串**匹配（不做前缀匹配） |
 | `params` | 否 | 严格按 action 的参数 schema 校验，多余字段拒绝 |
-| `timeout_ms` | 否 | 默认 30000，最大 60000；主端在连接成功后按此等待 helper 退出，超时 `TerminateProcess` |
+| `timeout_ms` | 否 | 默认 30000，最大 60000；主端在连接成功后按此等待 helper 退出，超时 `TerminateProcess`。`proxy.tun_enable` 成功时例外：主端立即返回，不等待 helper 退出（§9.2） |
 
 ## 4. 响应（Response）
 
@@ -80,8 +81,8 @@
 | `hosts.apply` | `{ "content": "..." }` | 目标固定 `%SystemRoot%\\System32\\drivers\\etc\\hosts`；content ≤2 MiB；先自动备份 hosts.bak-<epoch-ms> |
 | `hosts.restore` | `{}` | 用最近备份还原 |
 | `autostart.set_hklm` | `{ "root": "hklm", "name": "Useful Tool", "enabled": true, "command": "..." }` | root 五选一白名单（见 §9.2）；Run 走 REG_SZ，StartupApproved 走 12 字节 REG_BINARY |
-| `proxy.tun_enable` | `{}` | 创建 Wintun 网卡（Phase 2 实现） |
-| `proxy.tun_disable` | `{}` | 删除 Wintun 网卡 |
+| `proxy.tun_enable` | `{ binary, config, dataDir, mainPid }` | 严格校验（见 §9.2）：真实启动受控 mihomo（固定 argv、独立 Job Object KILL_ON_JOB_CLOSE）+ 驻留回收；成功后 helper 驻留直到主进程退出或 stop 文件出现 |
+| `proxy.tun_disable` | `{ dataDir }` | 只接受 `dataDir`；写 `<dataDir>/mihomo/tun.stop` 通知驻留 helper 回收 |
 
 **明确禁止**：任意 `exec`、任意 PowerShell / cmd 字符串、任意文件路径、注册表任意键、服务安装、驱动加载、网络下载。
 白名单常量在 `src-tauri/src/helper_client.rs::ALLOWED_ACTIONS` 与 `crates/ut-helper/src/main.rs::ALLOWED_ACTIONS` 必须逐项一致（两处都用同一张表，PR 改一处必须同步另一处 + 测试）。
@@ -113,14 +114,14 @@
 
 ## 8. 相关文件
 
-- 客户端：`src-tauri/src/helper_client.rs`（`is_action_allowed` / `build_request` / `validate_response` / `helper_call` / `call_helper_elevated` / `call_helper_auto` / `map_shell_execute_error` / `pipe_name_for`）
+- 客户端：`src-tauri/src/helper_client.rs`（`is_action_allowed` / `build_request` / `validate_response` / `helper_call` / `call_helper_elevated` / `call_helper_auto` / `map_shell_execute_error` / `pipe_name_for` / Phase 2B：`build_tun_enable_params` / `request_tun_disable` / `clear_tun_stop` / `tun_stop_file`）
 - Helper：`crates/ut-helper/src/main.rs`（`--pipe <name>` / `--stdio` / `--describe` / `--version`）
 - 前端桥接：`src/lib/bridge.ts` → `invoke('helper_call', ...)`（仅主窗口调用）
 
-## 9. Phase 2A：真实提权链与 Win32 动作
+## 9. Phase 2A：真实提权链与 Win32 动作（Phase 2B 延续）
 
-> 协议串保持 `useful-tool-helper/v1` 不变；`--describe` 增加 `"phase": "2A"`；`actions` 13 个（新增 `net.clear_arp`）。
-> `--stdio` 多行语义与 Phase 1 完全一致；新增 `--pipe <name>` 主入口。
+> 协议串保持 `useful-tool-helper/v1` 不变；`--describe` 在 Phase 2A 为 `"phase": "2A"`，Phase 2B 起为 `"phase": "2B"`；`actions` 仍 13 个（Phase 2A 新增 `net.clear_arp`，Phase 2B 将 `proxy.tun_enable`/`proxy.tun_disable` 升级为真实实现，不增减 action）。
+> `--stdio` 多行语义与 Phase 1 完全一致；`--pipe <name>` 主入口在 Phase 2B 起对 `proxy.tun_enable` 成功响应后驻留（见 §9.2、§10）。
 
 ### 9.1 Named Pipe 握手（`call_helper_elevated`）
 
@@ -198,10 +199,49 @@ params 仅可含 `root`, `name`, `enabled`, `command?`；`root` 必须是以下�
 
 `name` 非空、≤128 字符、不得含反斜杠或 NUL；未知字段一律 `E_INVALID_PARAMS`。响应 `{"action":"autostart.set_hklm","root":"hklm","name":"Useful Tool","enabled":true,"status":"done","valueType":"REG_SZ"}`（disabled/run 删值多 `"removed":true|false`）。
 
-#### proxy.tun_*
+#### proxy.tun_enable / proxy.tun_disable（Phase 2B 真实协议）
 
-Phase 2B 占位：params 必须为空；`data = {"action":"proxy.tun_enable","status":"skeleton","phase":"2B"}`（disable 同）。
+**`proxy.tun_enable`** params 必须**恰好**含 4 个字段 `{binary, config, dataDir, mainPid}`，任何缺字段 / 多余字段 / 类型错误 → `E_INVALID_PARAMS`（fail-closed）：
 
-### 9.3 `--describe`（Phase 2A）
+| 字段 | 校验 |
+|---|---|
+| `dataDir` | 非空字符串、不含 NUL、绝对路径、必须是已存在目录；其下 `mihomo` 必须已存在且为目录（canonicalize 后比较） |
+| `config` | 非空字符串、不含 NUL、绝对路径、必须是已存在文件；`canonicalize(config).parent()` 必须等于 `canonicalize(dataDir/mihomo)`（或 `<dataDir>/mihomo`），否则拒绝——`..` 穿越、`mihomo-evil` 前缀目录、目录外文件均被拒 |
+| `binary` | 非空字符串、不含 NUL、绝对路径、必须是已存在文件；文件名必须为 `mihomo.exe`（忽略大小写，原始路径与 canonical 路径双重校验）；头两字节必须为 PE 魔数 `MZ` |
+| `mainPid` | 必须为正整数 `u32`（>0）；不得等于 helper 自身 PID；校验阶段只做数值校验，真正运行时才 `OpenProcess(SYNCHRONIZE, ...)` |
 
-多返回 `"phase":"2A"` 与 `"autostartRoots":["hklm","wow6432","startup_approved_run","startup_approved_run32","startup_approved_folder"]`；`actions` 13 项（含 `net.clear_arp`），`memoryCleanAreas` 仍 5 项。
+执行步骤（仅在上述校验全部通过后）：
+
+1. 若已有活动 TUN 运行时 → 拒绝（`a TUN runtime is already active`）。
+2. 先删除陈旧 stop 文件 `<dataDir>/mihomo/tun.stop`（不存在视为成功；真实 IO 错误拒绝启动），避免新 helper 立即退出。
+3. `OpenProcess(SYNCHRONIZE, mainPid)` 打开主进程句柄，用于监测主进程退出。
+4. 以**固定 argv** 启动 mihomo：`<binary> -d <dataDir> -f <config>`（`CREATE_NO_WINDOW`，stdin/stdout/stderr 均 `NUL`，无 shell、无用户拼接文本）。
+5. 创建独立 Job Object 并以 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 配置，把刚启动的 mihomo 子进程 `AssignProcessToJobObject`（失败则 kill/reap 子进程并关闭句柄）。
+6. 返回成功响应：
+
+```json
+{"action":"proxy.tun_enable","status":"running","pid":12345,"helperPid":23456,"stopFile":"<dataDir>\\mihomo\\tun.stop"}
+```
+
+`--pipe` 模式下 helper 写出该响应后**不退出**：驻留循环每 100 ms 检查 ① stop 文件 `<dataDir>/mihomo/tun.stop` 是否存在 ② 主进程 PID 句柄是否已 signaled（`WaitForSingleObject(main_handle, 0) == WAIT_OBJECT_0`）③ mihomo 子进程是否已退出（`try_wait`）。任一触发即进入统一 `Drop` 清理：`TerminateJobObject` → `child.wait()` → `CloseHandle(job)` + `CloseHandle(main_handle)` → 删除 stop 文件 → helper 退出。
+
+**`proxy.tun_disable`** params 只允许 `{dataDir}`：非空字符串、不含 NUL、绝对路径、已存在目录，多余字段 → `E_INVALID_PARAMS`。执行：确保 `<dataDir>/mihomo` 目录存在并写入 stop 文件（内容 `stop`），返回：
+
+```json
+{"action":"proxy.tun_disable","status":"stopping","stopFile":"<dataDir>\\mihomo\\tun.stop"}
+```
+
+该动作本身无需提权——主进程用 `helper_client::request_tun_disable(&data_dir)` 直接写同一个 stop 文件即可让驻留 helper 回收；`clear_tun_stop(&data_dir)` 在下次 `tun_enable` 前清理陈旧标记（不存在视为成功）；`tun_stop_file(&data_dir)` 返回 `<dataDir>/mihomo/tun.stop`；`build_tun_enable_params(binary, config, data_dir, main_pid)` 生成恰好 4 字段的 params 对象。
+
+客户端 `call_helper_elevated`：对 `proxy.tun_enable`，读到成功响应（`ok:true`、`data.action=="proxy.tun_enable"`、`data.status=="running"`）后**立即返回该 data，不 `WaitForSingleObject` 等待 helper 退出**（仅关闭自己持有的 process handle）；其余 action 仍按 `timeout_ms` 等待 helper 退出并检查退出码。
+
+### 9.3 `--describe`（Phase 2B）
+
+返回 `"phase":"2B"`；`actions` 13 项不变（含 `net.clear_arp`，且 `proxy.tun_enable`/`proxy.tun_disable` 已真实实现）；`memoryCleanAreas` 仍 5 项；`autostartRoots` 为 `["hklm","wow6432","startup_approved_run","startup_approved_run32","startup_approved_folder"]`。
+
+## 10. Phase 2B 更新摘要
+
+- **ut-helper `PHASE="2B"`**：`--describe` 的 `phase` 由 `"2A"` 升级为 `"2B"`；协议串 `useful-tool-helper/v1` 不变；白名单仍 13 个 action。`proxy.tun_enable` 在 kill-on-close Job Object 中真实启动受控 mihomo，`--pipe` 回包后驻留至主进程退出或 stop 文件出现，`Drop` 统一 `TerminateJobObject` + 回收 + 删 stop 文件；`proxy.tun_disable` 写 stop 文件。
+- **主进程 SidecarManager 新增 `spawn_with_logging`**：仅用于普通权限 sidecar（mihomo / aria2c）的 stdout/stderr 行捕获并写入统一日志总线（mihomo 记 `module="proxy"`），**不改变提权边界**——主进程仍普通用户，提权动作仍只走 ut-helper 白名单。
+- **`USEFUL_TOOL_HELPER_STDIO=1` / `--stdio`**：保持 one-shot 多行测试语义，**不驻留**，仅 dev / 测试 / 非 Windows 回退使用；驻留托管只在 `--pipe` 主路径生效。
+- **TUN 生命周期接线**：`proxy::proxy_set_tun` 经 `call_helper_auto("proxy.tun_enable", ...)` 启动、关闭时 `request_tun_disable` 写 stop；`lib.rs` 退出钩子 `proxy::shutdown_for_exit` 强制还原系统代理 + 停 sidecar + 写 tun stop。

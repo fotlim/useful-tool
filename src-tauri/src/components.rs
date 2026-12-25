@@ -1,22 +1,73 @@
-//! `bin/` core component manager: catalogue, scanning, streaming download and SHA-256 verification.
+//! `bin/` core component manager: catalogue, path resolution, version probing,
+//! streaming download, SHA-256 verification and archive extraction.
 //!
-//! Phase 1 only seeds the catalogue and the download pipeline. The actual open-source
-//! binaries are never bundled in the repository; they are downloaded on demand into
-//! `bin/` and verified before use. See THIRD_PARTY_NOTICES.md for licence boundaries.
+//! The actual open-source binaries are never bundled in the repository; they are
+//! downloaded on demand into `bin/` and verified before use. See THIRD_PARTY_NOTICES.md
+//! for licence boundaries.
 //!
 //! Phase 1.8 reserves one optional extension component (TranslucentTB). It is listed in
 //! `component_specs()` but never counted among the 7 core default engines returned by
 //! `core_component_specs()`.
+//!
+//! Phase 2B: real path resolution (`componentPaths` -> `<root>/<id>/<file>` -> legacy
+//! `<root>/<file>`), real version probing with a 3 s kill timeout, and real downloads
+//! with streaming progress, SHA-256 verification and .zip / .gz / bare-exe unpacking.
 
+use crate::app_state::AppConfig;
 use futures_util::StreamExt;
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 pub const COMPONENT_EVENT: &str = "useful-tool://component-progress";
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+static VERSION_PATTERN: Lazy<regex::Regex> =
+    Lazy::new(|| regex::Regex::new(r"\d+\.\d+\.\d+").expect("valid version regex"));
+static DOWNLOAD_ERRORS: Lazy<Mutex<HashMap<String, String>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+/// 进行中的下载取消标记：`components_cancel_download(id)` 置 true，流式循环在每个分片间检查。
+static DOWNLOAD_CANCELS: Lazy<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+struct CancelGuard {
+    id: String,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        DOWNLOAD_CANCELS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.id);
+    }
+}
+
+/// 请求取消某个进行中的组件下载；返回是否确有活动任务。
+pub fn request_download_cancel(id: &str) -> bool {
+    let guard = DOWNLOAD_CANCELS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match guard.get(id) {
+        Some(flag) => {
+            flag.store(true, Ordering::SeqCst);
+            true
+        }
+        None => false,
+    }
+}
+
+fn is_cancelled(flag: &AtomicBool) -> bool {
+    flag.load(Ordering::SeqCst)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +111,33 @@ pub struct ComponentStatus {
     pub license: Option<String>,
     pub requires_plugin: Option<String>,
     pub isolated_process: bool,
+    /// Phase 2B: where the executable was found (`custom` | `managed` | `missing`).
+    pub source: String,
+    /// Phase 2B: true when `componentPaths[id]` supplied the path.
+    pub local_override: bool,
+    /// Phase 2B: version actually reported by the binary itself.
+    pub detected_version: Option<String>,
+    /// Phase 2B: `detected` | `manifest` | `none`.
+    pub version_source: String,
+    /// Phase 2B: `installed-local` | `installed` | `missing`.
+    pub install_state: String,
+    /// Phase 2B: last download/extraction error for this component, cleared on retry.
+    pub download_error: Option<String>,
+}
+
+/// Result of resolving one component for a real `AppConfig`.
+///
+/// `source` is one of `custom` | `managed` | `missing`. `path` is the normalized
+/// (canonical) path string and is only `Some` when the file exists.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedComponent {
+    pub id: String,
+    pub path: Option<String>,
+    pub installed: bool,
+    pub source: String,
+    pub version: Option<String>,
+    pub version_source: String,
 }
 
 fn spec(
@@ -89,29 +167,44 @@ fn spec(
     }
 }
 
-/// The 7 core default engines. Hashes are pinned in the signed release manifest at
-/// download time — Phase 1 deliberately ships no invented hash.
+fn pinned(spec: ComponentSpec, sha256: &str) -> ComponentSpec {
+    let mut spec = spec;
+    spec.sha256 = Some(sha256.into());
+    spec
+}
+
+/// The 7 core default engines. Direct official download URLs and SHA-256 digests
+/// are pinned for the 2026-12-25 releases.
 pub fn core_component_specs() -> Vec<ComponentSpec> {
     vec![
-        spec(
-            "mihomo",
-            "mihomo",
-            "1.19.12",
-            "代理内核 · 规则分流 · 端口 7890",
-            "core",
-            "mihomo.exe",
-            18.4,
-            "https://github.com/MetaCubeX/mihomo/releases",
+        pinned(
+            spec(
+                "mihomo",
+                "mihomo",
+                "1.19.36",
+                "代理内核 · 规则分流 · 端口 7890",
+                "core",
+                "mihomo.exe",
+                18.4,
+                "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-windows-amd64-v1.19.36.zip",
+            ),
+            "be7d4d65be38412824e1e2b0a416ca05ddacaaf74153756b4f0b7285c678cde7",
         ),
-        spec(
-            "aria2c",
-            "aria2c",
-            "1.37.0",
-            "下载内核 · HTTP / BT · 端口 6800",
-            "core",
-            "aria2c.exe",
-            5.2,
-            "https://github.com/aria2/aria2/releases",
+        // aria2c：官方 release API 未发布 digest；2026-12-25 从官方 GitHub release 实测下载
+        // aria2-1.37.0-win-64bit-build1.zip（2,475,379 bytes），SHA-256 =
+        // 67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288，并在此固定校验。
+        pinned(
+            spec(
+                "aria2c",
+                "aria2c",
+                "1.37.0",
+                "下载内核 · HTTP / BT · 端口 6800",
+                "core",
+                "aria2c.exe",
+                5.2,
+                "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",
+            ),
+            "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288",
         ),
         spec(
             "openlist",
@@ -123,35 +216,44 @@ pub fn core_component_specs() -> Vec<ComponentSpec> {
             42.6,
             "https://github.com/OpenListTeam/OpenList/releases",
         ),
-        spec(
-            "ytdlp",
-            "yt-dlp",
-            "2026.11.18",
-            "网页视频解析",
-            "core",
-            "yt-dlp.exe",
-            3.1,
-            "https://github.com/yt-dlp/yt-dlp/releases",
+        pinned(
+            spec(
+                "ytdlp",
+                "yt-dlp",
+                "2026.12.12",
+                "网页视频解析",
+                "core",
+                "yt-dlp.exe",
+                3.1,
+                "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
+            ),
+            "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6",
         ),
-        spec(
-            "ncmdump",
-            "ncmdump",
-            "1.9.3",
-            "音乐文件解锁",
-            "core",
-            "ncmdump.exe",
-            1.2,
-            "https://github.com/taurusxin/ncmdump/releases",
+        pinned(
+            spec(
+                "ncmdump",
+                "ncmdump",
+                "2.0.1",
+                "音乐文件解锁",
+                "core",
+                "ncmdump.exe",
+                1.2,
+                "https://github.com/taurusxin/ncmdump/releases/download/v2.0.1/ncmdump-cli-2.0.1-windows-x64.zip",
+            ),
+            "f1fb90a3a8e2edec3a913f40ea8085e6111a390be18fd6d0182a0ac394fcc858",
         ),
-        spec(
-            "ffmpeg",
-            "ffmpeg",
-            "7.1.1",
-            "音视频转码引擎（重型，按需下载）",
-            "heavy",
-            "ffmpeg.exe",
-            186.0,
-            "https://github.com/BtbN/FFmpeg-Builds/releases",
+        pinned(
+            spec(
+                "ffmpeg",
+                "ffmpeg",
+                "7.1.1",
+                "音视频转码引擎（重型，按需下载）",
+                "heavy",
+                "ffmpeg.exe",
+                186.0,
+                "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+            ),
+            "c96332ba0de89a3e4a3d20c1f0a66a8912d681d0f85a2ea3d7faaefdb1520685",
         ),
         spec(
             "pandoc",
@@ -200,6 +302,10 @@ pub fn component_specs() -> Vec<ComponentSpec> {
     specs
 }
 
+fn find_component_spec(id: &str) -> Option<ComponentSpec> {
+    component_specs().into_iter().find(|spec| spec.id == id)
+}
+
 pub fn bin_dir() -> PathBuf {
     if let Some(custom) = std::env::var_os("USEFUL_TOOL_BIN_DIR") {
         return PathBuf::from(custom);
@@ -210,12 +316,308 @@ pub fn bin_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("bin"))
 }
 
+fn current_exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 把 `componentRoot` 解析成绝对目录：绝对路径原样使用，相对路径相对 exe 所在目录。
+/// 空字符串回退默认值 `bin`。
+fn normalize_component_root(component_root: &str, exe_dir: &Path) -> PathBuf {
+    let trimmed = component_root.trim();
+    let root = if trimmed.is_empty() { "bin" } else { trimmed };
+    let candidate = PathBuf::from(root);
+    if candidate.is_absolute() {
+        candidate
+    } else {
+        exe_dir.join(candidate)
+    }
+}
+
+pub fn component_root_dir(config: &AppConfig) -> PathBuf {
+    normalize_component_root(&config.component_root, &current_exe_dir())
+}
+
+fn strip_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+/// 规范化后的展示路径字符串（canonicalize 后去掉 Windows verbatim 前缀）。
+fn display_path(path: &Path) -> String {
+    let normalized = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    strip_verbatim_prefix(&normalized.to_string_lossy())
+}
+
+/// 三级路径优先级，返回 (存在时 Some 的路径, source)。
+///
+/// 1. `config.componentPaths[id]` 的 trim 非空值：即使文件不存在也只报 `custom`，
+///    不静默回落到托管路径；
+/// 2. `<componentRoot>/<id>/<file_name>`（新版按 id 分目录）；
+/// 3. `<componentRoot>/<file_name>`（旧版扁平布局的兼容回落）。
+fn resolve_component_location(id: &str, config: &AppConfig) -> (Option<PathBuf>, &'static str) {
+    if let Some(configured) = config.component_paths.get(id) {
+        let trimmed = configured.trim();
+        if !trimmed.is_empty() {
+            let given = PathBuf::from(trimmed);
+            let candidate = if given.is_absolute() {
+                given
+            } else {
+                current_exe_dir().join(given)
+            };
+            return if candidate.is_file() {
+                (Some(candidate), "custom")
+            } else {
+                (None, "custom")
+            };
+        }
+    }
+    let Some(spec) = find_component_spec(id) else {
+        return (None, "missing");
+    };
+    let root = component_root_dir(config);
+    let per_id = root.join(id).join(&spec.file_name);
+    if per_id.is_file() {
+        return (Some(per_id), "managed");
+    }
+    let legacy = root.join(&spec.file_name);
+    if legacy.is_file() {
+        return (Some(legacy), "managed");
+    }
+    (None, "missing")
+}
+
+/// 解析组件可用的可执行文件，并对其做真实版本探测。
+///
+/// 版本来源：探测成功 `version_source == "detected"`；探测失败按清单版本回退并
+/// 标 `version_source == "none"`；未安装时 `version == None` / `version_source == "none"`。
+pub fn resolve_component_binary(id: &str, config: &AppConfig) -> ResolvedComponent {
+    let (candidate, source) = resolve_component_location(id, config);
+    let Some(path) = candidate else {
+        return ResolvedComponent {
+            id: id.to_string(),
+            path: None,
+            installed: false,
+            source: source.to_string(),
+            version: None,
+            version_source: "none".to_string(),
+        };
+    };
+    let path_string = display_path(&path);
+    match detect_component_version(id, &path) {
+        Some(version) => ResolvedComponent {
+            id: id.to_string(),
+            path: Some(path_string),
+            installed: true,
+            source: source.to_string(),
+            version: Some(version),
+            version_source: "detected".to_string(),
+        },
+        None => ResolvedComponent {
+            id: id.to_string(),
+            path: Some(path_string),
+            installed: true,
+            source: source.to_string(),
+            version: find_component_spec(id).map(|spec| spec.version),
+            version_source: "none".to_string(),
+        },
+    }
+}
+
+/// Per-component version flag conventions.
+fn version_probe_args(id: &str) -> &'static [&'static str] {
+    match id {
+        "mihomo" => &["-v"],
+        "aria2c" => &["--version"],
+        "ytdlp" => &["--version"],
+        "ncmdump" => &["-v"],
+        "ffmpeg" => &["-version"],
+        "pandoc" => &["--version"],
+        _ => &["--version"],
+    }
+}
+
+/// 从版本输出（stdout + stderr 合并文本）里取第一段 semver 数字。
+pub fn parse_version_output(text: &str) -> Option<String> {
+    VERSION_PATTERN.find(text).map(|m| m.as_str().to_string())
+}
+
+fn version_command(path: &Path, id: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(path);
+    command
+        .args(version_probe_args(id))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(parent) = path.parent() {
+        command.current_dir(parent);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// 运行 `<binary> <version-flag>`，读取 stdout + stderr 的第一段 semver。
+/// 超过 3 秒的探测会被 kill 并视为失败（异步等待通过 try_wait 轮询，不阻塞超过时限）。
+fn detect_component_version(id: &str, path: &Path) -> Option<String> {
+    let mut child = version_command(path, id).spawn().ok()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout_reader = stdout.map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_reader = stderr.map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    let completed = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break true,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    if !completed {
+        return None;
+    }
+
+    let out_bytes = stdout_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let err_bytes = stderr_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let mut text = String::from_utf8_lossy(&out_bytes).into_owned();
+    text.push('\n');
+    text.push_str(&String::from_utf8_lossy(&err_bytes));
+    parse_version_output(&text)
+}
+
+fn download_error_snapshot(id: &str) -> Option<String> {
+    DOWNLOAD_ERRORS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(id)
+        .cloned()
+}
+
+fn clear_download_error(id: &str) {
+    DOWNLOAD_ERRORS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(id);
+}
+
+fn record_download_error(id: &str, message: &str) {
+    DOWNLOAD_ERRORS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(id.to_string(), message.to_string());
+}
+
+fn install_state_for(resolved: &ResolvedComponent) -> String {
+    if !resolved.installed {
+        "missing".to_string()
+    } else if resolved.source == "custom" {
+        "installed-local".to_string()
+    } else {
+        "installed".to_string()
+    }
+}
+
+fn status_from_resolved(spec: &ComponentSpec, resolved: &ResolvedComponent) -> ComponentStatus {
+    let size_bytes = resolved
+        .path
+        .as_deref()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map(|meta| meta.len());
+    let detected_version = if resolved.version_source == "detected" {
+        resolved.version.clone()
+    } else {
+        None
+    };
+    ComponentStatus {
+        id: spec.id.clone(),
+        name: spec.name.clone(),
+        version: spec.version.clone(),
+        description: spec.description.clone(),
+        kind: spec.kind.clone(),
+        file_name: spec.file_name.clone(),
+        size_mb: spec.size_mb,
+        url: spec.url.clone(),
+        installed: resolved.installed,
+        path: resolved.path.clone(),
+        size_bytes,
+        sha256: spec.sha256.clone(),
+        optional: spec.optional,
+        license: spec.license.clone(),
+        requires_plugin: spec.requires_plugin.clone(),
+        isolated_process: spec.isolated_process,
+        source: resolved.source.clone(),
+        local_override: resolved.source == "custom",
+        detected_version,
+        version_source: resolved.version_source.clone(),
+        install_state: install_state_for(resolved),
+        download_error: download_error_snapshot(&spec.id),
+    }
+}
+
+fn component_status_for_config(config: &AppConfig, id: &str) -> Option<ComponentStatus> {
+    let spec = find_component_spec(id)?;
+    let resolved = resolve_component_binary(id, config);
+    Some(status_from_resolved(&spec, &resolved))
+}
+
+/// 用真实 `AppConfig` 的 `componentRoot` / `componentPaths` 扫描组件状态。
+pub fn scan_with_config(config: &AppConfig) -> Vec<ComponentStatus> {
+    component_specs()
+        .into_iter()
+        .map(|spec| {
+            let resolved = resolve_component_binary(&spec.id, config);
+            status_from_resolved(&spec, &resolved)
+        })
+        .collect()
+}
+
+/// 旧版扫描：只看一个扁平 `bin/` 目录，保留给旧测试和兼容调用。
 pub fn scan_bin(dir: &Path) -> Vec<ComponentStatus> {
     component_specs()
         .into_iter()
         .map(|s| {
             let p = dir.join(&s.file_name);
             let meta = std::fs::metadata(&p).ok();
+            let installed = meta.is_some();
             ComponentStatus {
                 id: s.id,
                 name: s.name,
@@ -225,7 +627,7 @@ pub fn scan_bin(dir: &Path) -> Vec<ComponentStatus> {
                 file_name: s.file_name,
                 size_mb: s.size_mb,
                 url: s.url,
-                installed: meta.is_some(),
+                installed,
                 path: meta.as_ref().map(|_| p.to_string_lossy().into_owned()),
                 size_bytes: meta.map(|m| m.len()),
                 sha256: s.sha256,
@@ -233,6 +635,20 @@ pub fn scan_bin(dir: &Path) -> Vec<ComponentStatus> {
                 license: s.license,
                 requires_plugin: s.requires_plugin,
                 isolated_process: s.isolated_process,
+                source: if installed {
+                    "managed".into()
+                } else {
+                    "missing".into()
+                },
+                local_override: false,
+                detected_version: None,
+                version_source: "none".into(),
+                install_state: if installed {
+                    "installed".into()
+                } else {
+                    "missing".into()
+                },
+                download_error: None,
             }
         })
         .collect()
@@ -243,80 +659,488 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[tauri::command]
-pub fn components_list() -> Vec<ComponentStatus> {
-    scan_bin(&bin_dir())
+fn verify_checksum(id: &str, expected: Option<&str>, actual: &str) -> Result<(), String> {
+    match expected {
+        Some(expected) if !expected.eq_ignore_ascii_case(actual) => Err(format!(
+            "checksum mismatch for {id}: expected {expected}, got {actual}"
+        )),
+        _ => Ok(()),
+    }
 }
 
-/// Streaming download into `bin/<file>.part`, hashing every chunk, then atomic rename.
-/// Emits `useful-tool://component-progress` after each chunk.
-#[tauri::command]
-pub async fn components_download(app: AppHandle, id: String) -> Result<ComponentStatus, String> {
-    let spec = component_specs()
-        .into_iter()
-        .find(|s| s.id == id)
-        .ok_or_else(|| format!("unknown component: {id}"))?;
-    let dir = bin_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create bin dir: {e}"))?;
-    let target = dir.join(&spec.file_name);
-    let part = dir.join(format!("{}.part", spec.file_name));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PackageKind {
+    Zip,
+    Gzip,
+    Exe,
+}
 
-    let client = reqwest::Client::builder()
+fn package_kind_for_url(url: &str) -> PackageKind {
+    let path = url.split(|c| c == '?' || c == '#').next().unwrap_or(url);
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".zip") {
+        PackageKind::Zip
+    } else if lower.ends_with(".gz") {
+        PackageKind::Gzip
+    } else {
+        PackageKind::Exe
+    }
+}
+
+/// 从 zip 里挑一个可执行条目并写到 `staged`（.new 临时文件）。
+/// 先用 `enclosed_name` 做 Zip Slip 校验，再优先精确文件名，其次任意 `*.exe`。
+fn extract_zip_package(archive_path: &Path, staged: &Path, file_name: &str) -> Result<(), String> {
+    let file = File::open(archive_path).map_err(|e| format!("open zip: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("read zip: {e}"))?;
+
+    let mut exact: Option<usize> = None;
+    let mut any_exe: Option<usize> = None;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|e| format!("read zip entry {index}: {e}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(enclosed) = entry.enclosed_name() else {
+            return Err(format!("unsafe zip entry path: {}", entry.name()));
+        };
+        let base = enclosed
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if exact.is_none() && base.eq_ignore_ascii_case(file_name) {
+            exact = Some(index);
+        }
+        if any_exe.is_none() && base.to_ascii_lowercase().ends_with(".exe") {
+            any_exe = Some(index);
+        }
+    }
+
+    let chosen = exact.or(any_exe).ok_or_else(|| {
+        format!("zip archive contains no .exe entry (expected {file_name} or any *.exe)")
+    })?;
+    let mut entry = archive
+        .by_index(chosen)
+        .map_err(|e| format!("read zip entry {chosen}: {e}"))?;
+    let mut out = File::create(staged).map_err(|e| format!("create staged file: {e}"))?;
+    std::io::copy(&mut entry, &mut out).map_err(|e| format!("extract zip entry: {e}"))?;
+    out.flush().map_err(|e| format!("flush staged file: {e}"))?;
+    Ok(())
+}
+
+fn extract_gzip_package(archive_path: &Path, staged: &Path) -> Result<(), String> {
+    let file = File::open(archive_path).map_err(|e| format!("open gzip: {e}"))?;
+    let mut decoder = flate2::read::GzDecoder::new(file);
+    let mut out = File::create(staged).map_err(|e| format!("create staged file: {e}"))?;
+    std::io::copy(&mut decoder, &mut out).map_err(|e| format!("extract gzip: {e}"))?;
+    out.flush().map_err(|e| format!("flush staged file: {e}"))?;
+    Ok(())
+}
+
+fn stage_downloaded_package(
+    package_path: &Path,
+    url: &str,
+    staged: &Path,
+    file_name: &str,
+) -> Result<(), String> {
+    match package_kind_for_url(url) {
+        PackageKind::Zip => extract_zip_package(package_path, staged, file_name),
+        PackageKind::Gzip => extract_gzip_package(package_path, staged),
+        PackageKind::Exe => {
+            std::fs::copy(package_path, staged).map_err(|e| format!("stage exe: {e}"))?;
+            Ok(())
+        }
+    }
+}
+
+/// 把 `staged`（.new）原子改名到最终目标路径。
+fn finalize_staged(staged: &Path, target: &Path) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create target dir: {e}"))?;
+    }
+    match std::fs::rename(staged, target) {
+        Ok(()) => Ok(()),
+        Err(first_err) => {
+            if target.exists() {
+                let _ = std::fs::remove_file(target);
+                std::fs::rename(staged, target)
+                    .map_err(|e| format!("activate {}: {e}", target.display()))
+            } else {
+                Err(format!("activate {}: {first_err}", target.display()))
+            }
+        }
+    }
+}
+
+fn percent_complete(downloaded: u64, total: u64) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        ((downloaded as f64 / total as f64) * 100.0).min(100.0)
+    }
+}
+
+fn transfer_metrics(downloaded: u64, total: u64, elapsed: Duration) -> (f64, u64) {
+    let seconds = elapsed.as_secs_f64();
+    if downloaded == 0 || seconds <= 0.0 {
+        return (0.0, 0);
+    }
+    let speed = downloaded as f64 / seconds;
+    let eta = if total > downloaded && speed > 0.0 {
+        ((total - downloaded) as f64 / speed).ceil() as u64
+    } else {
+        0
+    };
+    (speed, eta)
+}
+
+fn progress_payload(
+    id: &str,
+    phase: &str,
+    downloaded: u64,
+    total: u64,
+    speed_bps: f64,
+    eta_sec: u64,
+    message: Option<&str>,
+) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "id": id,
+        "phase": phase,
+        "downloaded": downloaded,
+        "total": total,
+        "percent": percent_complete(downloaded, total),
+        "speedBps": speed_bps,
+        "etaSec": eta_sec,
+    });
+    if let Some(message) = message {
+        payload["message"] = serde_json::Value::String(message.to_string());
+    }
+    payload
+}
+
+fn emit_progress(
+    app: &AppHandle,
+    id: &str,
+    phase: &str,
+    downloaded: u64,
+    total: u64,
+    speed_bps: f64,
+    eta_sec: u64,
+    message: Option<&str>,
+) {
+    let payload = progress_payload(id, phase, downloaded, total, speed_bps, eta_sec, message);
+    let _ = app.emit(COMPONENT_EVENT, payload);
+}
+
+/// 若 127.0.0.1:<mixed_port> TCP 可连，则建一个走该 Mihomo 混合端口的客户端；否则直连。
+async fn build_download_client(config: &AppConfig) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .user_agent(format!("UsefulTool/{}", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(20));
+    let port = config.engine_settings.mihomo.mixed_port;
+    if port != 0 {
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let probe = tokio::time::timeout(
+            Duration::from_millis(300),
+            tokio::net::TcpStream::connect(address),
+        )
+        .await;
+        if let Ok(Ok(_stream)) = probe {
+            let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))
+                .map_err(|e| format!("mihomo proxy: {e}"))?;
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("build http client: {e}"))
+}
+
+async fn fetch_component_package(
+    app: &AppHandle,
+    config: &AppConfig,
+    spec: &ComponentSpec,
+    part: &Path,
+    cancel: &AtomicBool,
+) -> Result<(String, u64, u64), String> {
+    let client = build_download_client(config).await?;
     let response = client
         .get(&spec.url)
         .send()
         .await
-        .map_err(|e| format!("download {id}: {e}"))?;
+        .map_err(|e| format!("download {}: {e}", spec.id))?;
     if !response.status().is_success() {
-        return Err(format!("download {id}: HTTP {}", response.status()));
+        return Err(format!("download {}: HTTP {}", spec.id, response.status()));
     }
     let total = response.content_length().unwrap_or(0);
-    let mut file = File::create(&part).map_err(|e| format!("create part file: {e}"))?;
+    let mut file = File::create(part).map_err(|e| format!("create part file: {e}"))?;
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
+    let started = Instant::now();
+    emit_progress(
+        app,
+        &spec.id,
+        "downloading",
+        0,
+        total,
+        0.0,
+        0,
+        Some("开始下载"),
+    );
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("stream {id}: {e}"))?;
+        if is_cancelled(cancel) {
+            drop(file);
+            let _ = std::fs::remove_file(part);
+            return Err(format!("E_CANCELLED: {} 下载已取消", spec.id));
+        }
+        let chunk = chunk.map_err(|e| format!("stream {}: {e}", spec.id))?;
         hasher.update(&chunk);
         file.write_all(&chunk)
-            .map_err(|e| format!("write {id}: {e}"))?;
+            .map_err(|e| format!("write {}: {e}", spec.id))?;
         downloaded += chunk.len() as u64;
-        let _ = app.emit(
-            COMPONENT_EVENT,
-            serde_json::json!({ "id": &spec.id, "downloaded": downloaded, "total": total }),
+        let (speed, eta) = transfer_metrics(downloaded, total, started.elapsed());
+        emit_progress(
+            app,
+            &spec.id,
+            "downloading",
+            downloaded,
+            total,
+            speed,
+            eta,
+            None,
         );
     }
-    file.flush().ok();
+    file.flush()
+        .map_err(|e| format!("flush {}: {e}", spec.id))?;
     drop(file);
+    if is_cancelled(cancel) {
+        let _ = std::fs::remove_file(part);
+        return Err(format!("E_CANCELLED: {} 下载已取消", spec.id));
+    }
     let actual: String = hasher
         .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    if let Some(expected) = &spec.sha256 {
-        if !expected.eq_ignore_ascii_case(&actual) {
-            let _ = std::fs::remove_file(&part);
+    emit_progress(
+        app,
+        &spec.id,
+        "verifying",
+        downloaded,
+        total,
+        0.0,
+        0,
+        Some("校验 SHA-256"),
+    );
+    if let Err(err) = verify_checksum(&spec.id, spec.sha256.as_deref(), &actual) {
+        let _ = std::fs::remove_file(part);
+        return Err(err);
+    }
+    Ok((actual, downloaded, total))
+}
+
+async fn download_component(
+    app: &AppHandle,
+    config: &AppConfig,
+    id: &str,
+    force: bool,
+) -> Result<ComponentStatus, String> {
+    let spec = find_component_spec(id).ok_or_else(|| format!("unknown component: {id}"))?;
+    let current = resolve_component_binary(id, config);
+    if current.installed && !force {
+        return Ok(status_from_resolved(&spec, &current));
+    }
+    if current.source == "custom" {
+        if current.installed {
             return Err(format!(
-                "checksum mismatch for {id}: expected {expected}, got {actual}"
+                "E_CUSTOM_PATH: {id} 使用本机路径覆盖，更新请手动替换该文件或先恢复托管路径"
             ));
         }
+        let raw = config
+            .component_paths
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or("");
+        return Err(format!(
+            "custom component path for {id} does not exist: {}",
+            raw.trim()
+        ));
     }
-    std::fs::rename(&part, &target).map_err(|e| format!("activate {id}: {e}"))?;
+
+    let root = component_root_dir(config);
+    let dir = root.join(id);
+    let cache_dir = dir.join("cache");
+    let part = cache_dir.join(format!("{}.part", spec.file_name));
+    let staged = dir.join(format!("{}.new", spec.file_name));
+    let target = dir.join(&spec.file_name);
+
+    if let Err(err) = std::fs::create_dir_all(&cache_dir) {
+        return Err(format!("create component dir: {err}"));
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    DOWNLOAD_CANCELS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(id.to_string(), cancel.clone());
+    let _cancel_guard = CancelGuard { id: id.to_string() };
+
+    let outcome: Result<(String, u64, u64), String> = async {
+        let (actual, downloaded, total) =
+            fetch_component_package(app, config, &spec, &part, &cancel).await?;
+        if is_cancelled(&cancel) {
+            return Err(format!("E_CANCELLED: {} 下载已取消", spec.id));
+        }
+        emit_progress(
+            app,
+            &spec.id,
+            "extracting",
+            downloaded,
+            total,
+            0.0,
+            0,
+            Some("解包组件"),
+        );
+        stage_downloaded_package(&part, &spec.url, &staged, &spec.file_name)
+            .map_err(|e| format!("extract {id}: {e}"))?;
+        finalize_staged(&staged, &target)?;
+        Ok((actual, downloaded, total))
+    }
+    .await;
+
+    let _ = std::fs::remove_dir_all(&cache_dir);
+
+    let (actual, downloaded, total) = match outcome {
+        Ok(values) => values,
+        Err(err) => {
+            let _ = std::fs::remove_file(&staged);
+            return Err(err);
+        }
+    };
+
+    let final_size = std::fs::metadata(&target)
+        .map(|meta| meta.len())
+        .unwrap_or(total);
+    emit_progress(
+        app,
+        &spec.id,
+        "done",
+        final_size,
+        final_size,
+        0.0,
+        0,
+        Some("下载完成"),
+    );
     crate::logger::log_with_app(
-        &app,
+        app,
         "INFO",
         "components",
         &format!("{id} 下载完成 · {downloaded} bytes · sha256 {actual}"),
     );
-    Ok(scan_bin(&dir).into_iter().find(|s| s.id == id).unwrap())
+    component_status_for_config(config, id)
+        .ok_or_else(|| format!("download {id}: component disappeared from catalogue"))
+}
+
+#[tauri::command]
+pub fn components_list(
+    state: tauri::State<'_, crate::app_state::AppState>,
+) -> Vec<ComponentStatus> {
+    let config = state
+        .config
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    scan_with_config(&config)
+}
+
+#[tauri::command]
+pub fn components_resolve(
+    state: tauri::State<'_, crate::app_state::AppState>,
+    id: String,
+) -> ResolvedComponent {
+    let config = state
+        .config
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    resolve_component_binary(&id, &config)
+}
+
+#[tauri::command]
+pub fn components_check_versions(
+    state: tauri::State<'_, crate::app_state::AppState>,
+) -> Vec<ComponentStatus> {
+    let config = state
+        .config
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    scan_with_config(&config)
+}
+
+/// Streaming download into `<componentRoot>/<id>/<file>.part`, hashing every chunk,
+/// verifying SHA-256, unpacking .zip/.gz/bare exe to `<file>.new` and atomically
+/// renaming to the final target. Emits `useful-tool://component-progress` throughout.
+#[tauri::command]
+pub async fn components_download(
+    app: AppHandle,
+    state: tauri::State<'_, crate::app_state::AppState>,
+    id: String,
+    force: Option<bool>,
+) -> Result<ComponentStatus, String> {
+    let config = state
+        .config
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    clear_download_error(&id);
+    match download_component(&app, &config, &id, force.unwrap_or(false)).await {
+        Ok(status) => Ok(status),
+        Err(err) => {
+            if err.starts_with("E_CANCELLED") {
+                emit_progress(&app, &id, "error", 0, 0, 0.0, 0, Some("下载已取消"));
+                crate::logger::log_with_app(&app, "INFO", "components", &err);
+                return Err(err);
+            }
+            record_download_error(&id, &err);
+            emit_progress(&app, &id, "error", 0, 0, 0.0, 0, Some(&err));
+            crate::logger::log_with_app(&app, "ERROR", "components", &err);
+            Err(err)
+        }
+    }
+}
+
+/// 取消进行中的组件下载（流式循环在下个分片返回 E_CANCELLED 并清理 .part）。
+#[tauri::command]
+pub fn components_cancel_download(id: String) -> bool {
+    request_download_cancel(&id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "useful-tool-components-{tag}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
 
     #[test]
     fn catalogue_has_seven_unique_components() {
@@ -348,6 +1172,45 @@ mod tests {
         assert!(ext.description.contains("GPL-3.0"));
         assert!(ext.description.contains("独立进程隔离"));
         assert!(ext.description.contains("仅对应插件启用时生效"));
+    }
+
+    #[test]
+    fn catalogue_pins_official_release_urls_and_sha256() {
+        let specs = core_component_specs();
+        let find = |id: &str| specs.iter().find(|spec| spec.id == id).unwrap();
+
+        assert_eq!(find("mihomo").version, "1.19.36");
+        assert_eq!(
+            find("mihomo").url,
+            "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-windows-amd64-v1.19.36.zip"
+        );
+        assert_eq!(
+            find("mihomo").sha256.as_deref(),
+            Some("be7d4d65be38412824e1e2b0a416ca05ddacaaf74153756b4f0b7285c678cde7")
+        );
+        assert_eq!(
+            find("aria2c").sha256.as_deref(),
+            Some("67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288")
+        );
+        assert!(find("aria2c")
+            .url
+            .ends_with("aria2-1.37.0-win-64bit-build1.zip"));
+        assert_eq!(find("ytdlp").version, "2026.12.12");
+        assert_eq!(
+            find("ytdlp").sha256.as_deref(),
+            Some("4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6")
+        );
+        assert_eq!(find("ncmdump").version, "2.0.1");
+        assert_eq!(
+            find("ncmdump").sha256.as_deref(),
+            Some("f1fb90a3a8e2edec3a913f40ea8085e6111a390be18fd6d0182a0ac394fcc858")
+        );
+        assert_eq!(
+            find("ffmpeg").sha256.as_deref(),
+            Some("c96332ba0de89a3e4a3d20c1f0a66a8912d681d0f85a2ea3d7faaefdb1520685")
+        );
+        assert_eq!(find("pandoc").version, "3.6.4");
+        assert_eq!(find("openlist").version, "4.1.0");
     }
 
     #[test]
@@ -404,5 +1267,345 @@ mod tests {
         assert_eq!(mihomo.size_bytes, Some(4));
         assert!(out.iter().find(|c| c.id == "ffmpeg").unwrap().installed == false);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resolved_component_serializes_camel_case_fields() {
+        let resolved = ResolvedComponent {
+            id: "mihomo".into(),
+            path: Some("C:\\bin\\mihomo.exe".into()),
+            installed: true,
+            source: "custom".into(),
+            version: Some("1.19.36".into()),
+            version_source: "detected".into(),
+        };
+        let json = serde_json::to_value(&resolved).unwrap();
+        assert_eq!(json["id"], "mihomo");
+        assert_eq!(json["installed"], true);
+        assert_eq!(json["source"], "custom");
+        assert_eq!(json["versionSource"], "detected");
+        assert!(json.get("version_source").is_none());
+    }
+
+    #[test]
+    fn path_resolution_prefers_custom_override_over_managed() {
+        let root = temp_dir("path-custom");
+        let nested = root.join("mihomo").join("mihomo.exe");
+        let custom = root.join("my-mihomo.exe");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, b"managed").unwrap();
+        std::fs::write(&custom, b"custom").unwrap();
+
+        let mut config = AppConfig::default();
+        config.component_root = root.to_string_lossy().into_owned();
+
+        let (managed_path, managed_source) = resolve_component_location("mihomo", &config);
+        assert_eq!(managed_source, "managed");
+        assert_eq!(managed_path.as_deref(), Some(nested.as_path()));
+
+        config
+            .component_paths
+            .insert("mihomo".into(), format!("  {}  ", custom.to_string_lossy()));
+        let (custom_path, custom_source) = resolve_component_location("mihomo", &config);
+        assert_eq!(custom_source, "custom");
+        assert_eq!(custom_path.as_deref(), Some(custom.as_path()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn missing_custom_path_does_not_fall_back_to_managed() {
+        let root = temp_dir("path-missing-custom");
+        let nested = root.join("mihomo").join("mihomo.exe");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, b"managed").unwrap();
+
+        let mut config = AppConfig::default();
+        config.component_root = root.to_string_lossy().into_owned();
+        config.component_paths.insert(
+            "mihomo".into(),
+            root.join("does-not-exist.exe")
+                .to_string_lossy()
+                .into_owned(),
+        );
+
+        let (path, source) = resolve_component_location("mihomo", &config);
+        assert!(path.is_none());
+        assert_eq!(source, "custom");
+
+        let resolved = resolve_component_binary("mihomo", &config);
+        assert!(!resolved.installed);
+        assert_eq!(resolved.source, "custom");
+        assert_eq!(resolved.path, None);
+        assert_eq!(resolved.version, None);
+        assert_eq!(resolved.version_source, "none");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn blank_custom_path_falls_back_to_managed() {
+        let root = temp_dir("path-blank-custom");
+        let nested = root.join("mihomo").join("mihomo.exe");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, b"managed").unwrap();
+
+        let mut config = AppConfig::default();
+        config.component_root = root.to_string_lossy().into_owned();
+        config.component_paths.insert("mihomo".into(), "   ".into());
+        let (path, source) = resolve_component_location("mihomo", &config);
+        assert_eq!(source, "managed");
+        assert_eq!(path.as_deref(), Some(nested.as_path()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn path_resolution_prefers_id_directory_over_legacy_root() {
+        let root = temp_dir("path-layout");
+        let nested = root.join("mihomo").join("mihomo.exe");
+        let legacy = root.join("mihomo.exe");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, b"nested").unwrap();
+        std::fs::write(&legacy, b"legacy").unwrap();
+
+        let mut config = AppConfig::default();
+        config.component_root = root.to_string_lossy().into_owned();
+        let (path, source) = resolve_component_location("mihomo", &config);
+        assert_eq!(source, "managed");
+        assert_eq!(path.as_deref(), Some(nested.as_path()));
+
+        std::fs::remove_file(&nested).unwrap();
+        let (path, source) = resolve_component_location("mihomo", &config);
+        assert_eq!(source, "managed");
+        assert_eq!(path.as_deref(), Some(legacy.as_path()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn relative_component_root_resolves_against_exe_dir() {
+        let exe_dir = Path::new("C:\\Program Files\\UsefulTool");
+        assert_eq!(
+            normalize_component_root("bin", exe_dir),
+            PathBuf::from("C:\\Program Files\\UsefulTool\\bin")
+        );
+        assert_eq!(
+            normalize_component_root("  ", exe_dir),
+            PathBuf::from("C:\\Program Files\\UsefulTool\\bin")
+        );
+        assert_eq!(
+            normalize_component_root("D:\\UsefulTool\\bin", exe_dir),
+            PathBuf::from("D:\\UsefulTool\\bin")
+        );
+    }
+
+    #[test]
+    fn parse_version_output_reads_mihomo_multiline_output() {
+        let sample = "Mihomo Meta v1.19.36 windows amd64 with go1.26.12 Thu Dec 24 13:34:34 UTC 2026\nUse tags: with_gvisor\n";
+        assert_eq!(parse_version_output(sample).as_deref(), Some("1.19.36"));
+    }
+
+    #[test]
+    fn parse_version_output_reads_aria2_version_line() {
+        let sample = "aria2 version 1.37.0\nCopyright (C) 2006, 2019 Tatsuhiro Tsujikawa\n";
+        assert_eq!(parse_version_output(sample).as_deref(), Some("1.37.0"));
+    }
+
+    #[test]
+    fn parse_version_output_returns_none_without_semver() {
+        assert_eq!(parse_version_output("no version here"), None);
+        assert_eq!(parse_version_output("version 1.2"), None);
+    }
+
+    #[test]
+    fn version_probe_args_match_component_conventions() {
+        assert_eq!(version_probe_args("mihomo"), &["-v"][..]);
+        assert_eq!(version_probe_args("aria2c"), &["--version"][..]);
+        assert_eq!(version_probe_args("ytdlp"), &["--version"][..]);
+        assert_eq!(version_probe_args("ncmdump"), &["-v"][..]);
+        assert_eq!(version_probe_args("ffmpeg"), &["-version"][..]);
+        assert_eq!(version_probe_args("pandoc"), &["--version"][..]);
+    }
+
+    #[test]
+    fn checksum_verification_accepts_match_and_rejects_mismatch() {
+        let actual = sha256_hex(b"abc");
+        assert!(verify_checksum("mihomo", Some(&actual), &actual).is_ok());
+        assert!(verify_checksum("mihomo", Some(&actual.to_ascii_uppercase()), &actual).is_ok());
+        assert!(verify_checksum("mihomo", None, &actual).is_ok());
+        let err = verify_checksum("mihomo", Some("deadbeef"), &actual).unwrap_err();
+        assert!(err.contains("checksum mismatch"));
+        assert!(err.contains("mihomo"));
+    }
+
+    #[test]
+    fn gzip_unpack_writes_staged_file() {
+        let dir = temp_dir("gzip");
+        let archive = dir.join("payload.gz");
+        let staged = dir.join("target.exe.new");
+        let file = File::create(&archive).unwrap();
+        let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        encoder.write_all(b"gzip-payload").unwrap();
+        encoder.finish().unwrap();
+
+        extract_gzip_package(&archive, &staged).unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"gzip-payload");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn zip_unpack_finds_nested_exe_entry() {
+        let dir = temp_dir("zip-nested");
+        let archive = dir.join("payload.zip");
+        let staged = dir.join("mihomo.exe.new");
+        write_zip(
+            &archive,
+            &[
+                ("mihomo-1.19.36/README.txt", b"readme"),
+                ("mihomo-1.19.36/mihomo-windows-amd64.exe", b"zip-exe"),
+            ],
+        );
+
+        extract_zip_package(&archive, &staged, "mihomo.exe").unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"zip-exe");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn zip_unpack_prefers_exact_file_name() {
+        let dir = temp_dir("zip-exact");
+        let archive = dir.join("payload.zip");
+        let staged = dir.join("ncmdump.exe.new");
+        write_zip(
+            &archive,
+            &[("pkg/other.exe", b"other"), ("pkg/ncmdump.exe", b"exact")],
+        );
+
+        extract_zip_package(&archive, &staged, "ncmdump.exe").unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"exact");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn zip_without_exe_reports_clear_error() {
+        let dir = temp_dir("zip-no-exe");
+        let archive = dir.join("payload.zip");
+        let staged = dir.join("out.new");
+        write_zip(&archive, &[("README.txt", b"just text")]);
+
+        let err = extract_zip_package(&archive, &staged, "mihomo.exe").unwrap_err();
+        assert!(err.contains("no .exe entry"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn zip_slip_entry_path_is_rejected() {
+        let dir = temp_dir("zip-slip");
+        let archive = dir.join("payload.zip");
+        let staged = dir.join("out.new");
+        write_zip(&archive, &[("../evil.exe", b"evil")]);
+
+        let err = extract_zip_package(&archive, &staged, "mihomo.exe").unwrap_err();
+        assert!(err.contains("unsafe zip entry path"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn finalize_staged_replaces_target_atomically() {
+        let dir = temp_dir("atomic");
+        let target = dir.join("mihomo.exe");
+        let staged = dir.join("mihomo.exe.new");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&staged, b"new").unwrap();
+
+        finalize_staged(&staged, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!staged.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn package_kind_detects_zip_gzip_and_bare_exe() {
+        assert_eq!(
+            package_kind_for_url("https://x/releases/a.zip?download=1"),
+            PackageKind::Zip
+        );
+        assert_eq!(
+            package_kind_for_url("https://x/releases/a.gz"),
+            PackageKind::Gzip
+        );
+        assert_eq!(
+            package_kind_for_url("https://x/releases/yt-dlp.exe"),
+            PackageKind::Exe
+        );
+    }
+
+    #[test]
+    fn progress_payload_contains_required_fields() {
+        let payload = progress_payload("mihomo", "downloading", 50, 200, 1234.5, 3, Some("go"));
+        assert_eq!(payload["id"], "mihomo");
+        assert_eq!(payload["phase"], "downloading");
+        assert_eq!(payload["downloaded"], 50);
+        assert_eq!(payload["total"], 200);
+        assert_eq!(payload["percent"].as_f64().unwrap(), 25.0);
+        assert_eq!(payload["speedBps"].as_f64().unwrap(), 1234.5);
+        assert_eq!(payload["etaSec"], 3);
+        assert_eq!(payload["message"], "go");
+
+        let quiet = progress_payload("mihomo", "done", 200, 200, 0.0, 0, None);
+        assert_eq!(quiet["percent"].as_f64().unwrap(), 100.0);
+        assert!(quiet.get("message").is_none());
+    }
+
+    #[test]
+    fn status_from_resolved_marks_local_override_and_install_state() {
+        let spec = find_component_spec("mihomo").unwrap();
+        let resolved = ResolvedComponent {
+            id: "mihomo".into(),
+            path: None,
+            installed: true,
+            source: "custom".into(),
+            version: Some("1.19.36".into()),
+            version_source: "detected".into(),
+        };
+        let status = status_from_resolved(&spec, &resolved);
+        assert_eq!(status.source, "custom");
+        assert!(status.local_override);
+        assert_eq!(status.install_state, "installed-local");
+        assert_eq!(status.detected_version.as_deref(), Some("1.19.36"));
+        assert_eq!(status.version_source, "detected");
+
+        let missing = ResolvedComponent {
+            id: "mihomo".into(),
+            path: None,
+            installed: false,
+            source: "missing".into(),
+            version: None,
+            version_source: "none".into(),
+        };
+        let status = status_from_resolved(&spec, &missing);
+        assert_eq!(status.install_state, "missing");
+        assert!(!status.local_override);
+        assert_eq!(status.detected_version, None);
+
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["detectedVersion"], serde_json::Value::Null);
+        assert_eq!(json["versionSource"], "none");
+        assert_eq!(json["installState"], "missing");
+        assert_eq!(json["localOverride"], false);
+        assert_eq!(json["downloadError"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn scan_with_config_reports_missing_components_without_installed_state() {
+        let root = temp_dir("scan-config");
+        let mut config = AppConfig::default();
+        config.component_root = root.to_string_lossy().into_owned();
+        let out = scan_with_config(&config);
+        assert_eq!(out.len(), 8);
+        for status in &out {
+            assert!(!status.installed);
+            assert_eq!(status.source, "missing");
+            assert_eq!(status.install_state, "missing");
+            assert_eq!(status.version_source, "none");
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }

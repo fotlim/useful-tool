@@ -37,6 +37,16 @@ import {
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
 import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
+import {
+  bridge,
+  isTauri,
+  type VideoDownloadRequest,
+  type VideoEngineStatus,
+  type VideoFormat,
+  type VideoInfo,
+  type VideoLogEvent,
+  type VideoTask,
+} from '../../lib/bridge'
 
 /* --------------------------------------------------------------------------
    Data
@@ -49,6 +59,8 @@ interface QualityOption {
   size: string
   sizeMB: number
   tag?: string
+  /** yt-dlp 的 height（用于默认档位匹配）。 */
+  height?: number
 }
 
 const QUALITIES: QualityOption[] = [
@@ -78,13 +90,18 @@ const VIDEO_INFO = {
   tags: ['科技', '深度解析', '开源模型'],
 }
 
+type VideoResult = typeof VIDEO_INFO & {
+  thumbnail?: string | null
+  webpageUrl?: string | null
+}
+
 const SAMPLE_LINKS = [
   { label: 'bilibili', url: 'https://www.bilibili.com/video/BV1GJ411x7h7' },
   { label: 'YouTube', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
   { label: '抖音', url: 'https://www.douyin.com/video/7461234567890' },
 ]
 
-type QueueStatus = 'queued' | 'downloading' | 'paused' | 'completed'
+type QueueStatus = 'queued' | 'downloading' | 'processing' | 'paused' | 'completed' | 'failed' | 'cancelled'
 
 interface QueueItem {
   id: string
@@ -97,6 +114,7 @@ interface QueueItem {
   speed: number
   baseSpeed: number
   status: QueueStatus
+  error?: string | null
 }
 
 const INITIAL_QUEUE: QueueItem[] = [
@@ -138,17 +156,20 @@ const INITIAL_QUEUE: QueueItem[] = [
   },
 ]
 
-const QUEUE_META: Record<QueueStatus, { label: string; tone: 'teal' | 'success' | 'warning' | 'neutral' }> = {
+const QUEUE_META: Record<QueueStatus, { label: string; tone: 'teal' | 'success' | 'warning' | 'neutral' | 'error' }> = {
   queued: { label: '排队中', tone: 'neutral' },
   downloading: { label: '下载中', tone: 'teal' },
+  processing: { label: '处理中', tone: 'teal' },
   paused: { label: '已暂停', tone: 'warning' },
   completed: { label: '已完成', tone: 'success' },
+  failed: { label: '失败', tone: 'error' },
+  cancelled: { label: '已取消', tone: 'neutral' },
 }
 
 interface LogLine {
   id: number
   t: string
-  level: 'INFO' | 'DEBUG' | 'WARN' | 'OK'
+  level: 'INFO' | 'DEBUG' | 'WARN' | 'OK' | 'ERROR'
   text: string
 }
 
@@ -165,6 +186,179 @@ const INITIAL_LOGS: LogLine[] = [
 function nowStamp(): string {
   const d = new Date()
   return d.toTimeString().slice(0, 8)
+}
+
+/* --------------------------------------------------------------------------
+   Phase 2B — bridge 类型 → 页面演示类型的适配（只在 isTauri 分支使用）
+   -------------------------------------------------------------------------- */
+
+function errorText(err: unknown): string {
+  if (typeof err === 'string') return err
+  if (err instanceof Error) return err.message
+  try {
+    return JSON.stringify(err)
+  } catch {
+    return String(err)
+  }
+}
+
+function fmtCountValue(n?: number | null): string {
+  if (n === null || n === undefined) return '—'
+  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(1)} 亿`
+  if (n >= 10_000) return `${(n / 10_000).toFixed(1)} 万`
+  return n.toLocaleString('en-US')
+}
+
+function fmtDurationText(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '—'
+  const total = Math.round(sec)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${m}:${String(s).padStart(2, '0')}`
+}
+
+function fmtBytes(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return '未知'
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`
+  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${bytes} B`
+}
+
+function adaptVideoInfo(v: VideoInfo): VideoResult {
+  return {
+    id: v.id,
+    title: v.title,
+    uploader: v.uploader ?? '',
+    followers: v.channelFollowerCount != null ? `${fmtCountValue(v.channelFollowerCount)}粉丝` : '',
+    duration: v.durationString?.trim() || fmtDurationText(v.durationSec),
+    views: fmtCountValue(v.viewCount),
+    likes: fmtCountValue(v.likeCount),
+    comments: fmtCountValue(v.commentCount),
+    date: v.uploadDate ?? '',
+    description: v.description ?? '',
+    tags: v.tags ?? [],
+    thumbnail: v.thumbnail ?? null,
+    webpageUrl: v.webpageUrl ?? null,
+  }
+}
+
+/** 把 yt-dlp 的 VideoFormat[] 压成清晰度单选列表：每个高度只留码率最高的一条，最后补「仅音频」。 */
+function buildQualityOptions(info: VideoInfo): QualityOption[] {
+  const sorted = info.formats
+    .filter((f) => f.hasVideo)
+    .slice()
+    .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.tbr ?? 0) - (a.tbr ?? 0))
+  const byHeight = new Map<string, VideoFormat>()
+  for (const f of sorted) {
+    const key = f.height && f.height > 0 ? `h:${f.height}` : `id:${f.formatId}`
+    if (!byHeight.has(key)) byHeight.set(key, f)
+  }
+  const out: QualityOption[] = Array.from(byHeight.values()).map((f) => {
+    const bytes = f.filesize ?? f.filesizeApprox ?? 0
+    const label = (f.qualityLabel?.trim() || f.resolution?.trim() || (f.height ? `${f.height}p` : f.formatId)).trim()
+    const bits = [
+      f.resolution?.trim() || (f.width && f.height ? `${f.width}×${f.height}` : ''),
+      f.vcodec && f.vcodec !== 'none' ? f.vcodec : '',
+      f.fps ? `${Math.round(f.fps)} fps` : '',
+      f.ext ? f.ext.toUpperCase() : '',
+    ].filter(Boolean)
+    return {
+      id: f.formatId,
+      label: label || f.formatId,
+      detail: bits.join(' · ') || f.formatId,
+      size: fmtBytes(bytes),
+      sizeMB: Math.round((bytes / 1048576) * 10) / 10,
+      height: f.height ?? undefined,
+    }
+  })
+  const audio = info.formats
+    .filter((f) => f.hasAudio && !f.hasVideo)
+    .slice()
+    .sort((a, b) => (b.tbr ?? 0) - (a.tbr ?? 0))[0]
+  const audioBytes = (audio?.filesize ?? audio?.filesizeApprox ?? 0) || 0
+  out.push({
+    id: 'audio',
+    label: '仅音频',
+    detail: audio
+      ? `${audio.ext ? audio.ext.toUpperCase() : 'M4A'} · ${audio.acodec && audio.acodec !== 'none' ? audio.acodec : '音频'}${audio.tbr ? ` · ${Math.round(audio.tbr)} kbps` : ''} · 无画面`
+      : '仅提取音频 · 无画面',
+    size: fmtBytes(audioBytes),
+    sizeMB: Math.round((audioBytes / 1048576) * 10) / 10,
+    height: 0,
+  })
+  return out
+}
+
+interface SubtitleOption {
+  id: string
+  label: string
+  meta: string
+  lang?: string
+}
+
+function buildSubtitleOptions(info: VideoInfo): SubtitleOption[] {
+  const out: SubtitleOption[] = []
+  const seen = new Set<string>()
+  for (const s of info.subtitles) {
+    const key = `${s.lang}|${s.isAuto ? 'auto' : 'manual'}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      id: key,
+      label: s.name || s.lang,
+      meta: `${s.lang}${s.ext ? ` · ${s.ext.toUpperCase()}` : ''}${s.isAuto ? ' · 自动' : ''}`,
+      lang: s.lang,
+    })
+  }
+  return out
+}
+
+function mapVideoTask(task: VideoTask): QueueItem {
+  const totalBytes = task.progress.totalBytes || task.fileSize || 0
+  const quality = task.formatSummary?.split(' · ')[0]?.trim() || '—'
+  return {
+    id: task.id,
+    title: task.title || task.url,
+    quality,
+    format: task.formatSummary || '—',
+    size: totalBytes > 0 ? fmtBytes(totalBytes) : '—',
+    sizeMB: Math.round((totalBytes / 1048576) * 10) / 10,
+    progress: Number.isFinite(task.progress.percent) ? task.progress.percent : 0,
+    speed: (task.progress.downloadSpeedBps ?? 0) / 1048576,
+    baseSpeed: 0,
+    status: task.status as QueueStatus,
+    error: task.error ?? null,
+  }
+}
+
+function normalizeLogLevel(level: string): LogLine['level'] {
+  const up = (level || '').toUpperCase()
+  if (up === 'ERROR' || up === 'WARN' || up === 'WARNING' || up === 'DEBUG' || up === 'OK') {
+    return up === 'WARNING' ? 'WARN' : up
+  }
+  return 'INFO'
+}
+
+function upsertQueueItem(prev: QueueItem[], task: VideoTask): QueueItem[] {
+  const mapped = mapVideoTask(task)
+  const index = prev.findIndex((it) => it.id === mapped.id)
+  if (index === -1) return [mapped, ...prev]
+  const next = prev.slice()
+  next[index] = mapped
+  return next
+}
+
+function pickDefaultQuality(options: QualityOption[]): QualityOption | undefined {
+  return (
+    options.find((q) => q.height === 1080) ??
+    options.find((q) => /1080/i.test(q.label)) ??
+    options.find((q) => q.id !== 'audio') ??
+    options[0]
+  )
 }
 
 /* --------------------------------------------------------------------------
@@ -236,19 +430,27 @@ function Step({ n, title, desc }: { n: number; title: string; desc: string }) {
    -------------------------------------------------------------------------- */
 
 export function VideoDownload() {
-  const { toast } = useApp()
+  const { toast, navigate, config } = useApp()
+  const tauri = isTauri()
   const [url, setUrl] = useState('')
   const [parsing, setParsing] = useState(false)
-  const [result, setResult] = useState<typeof VIDEO_INFO | null>(null)
+  const [result, setResult] = useState<VideoResult | null>(null)
   const [qualityId, setQualityId] = useState('1080p')
+  const [qualities, setQualities] = useState<QualityOption[]>(QUALITIES)
+  const [subtitleOptions, setSubtitleOptions] = useState<SubtitleOption[]>(SUBTITLES)
   const [subs, setSubs] = useState<string[]>(['zh-auto'])
   const [extras, setExtras] = useState({ danmaku: true, cover: false, nfo: true })
-  const [queue, setQueue] = useState<QueueItem[]>(INITIAL_QUEUE)
-  const [logs, setLogs] = useState<LogLine[]>(INITIAL_LOGS)
+  const [queue, setQueue] = useState<QueueItem[]>(() => (isTauri() ? [] : INITIAL_QUEUE))
+  const [logs, setLogs] = useState<LogLine[]>(() => (isTauri() ? [] : INITIAL_LOGS))
   const [lastAdded, setLastAdded] = useState<string | null>(null)
+  const [rawInfo, setRawInfo] = useState<VideoInfo | null>(null)
+  const [parseError, setParseError] = useState<string | null>(null)
+  const [engine, setEngine] = useState<VideoEngineStatus | null>(null)
+  const [engineError, setEngineError] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
 
   const parseTimer = useRef<number | null>(null)
-  const logSeq = useRef(INITIAL_LOGS.length)
+  const logSeq = useRef(isTauri() ? 0 : INITIAL_LOGS.length)
   const queueSeq = useRef(0)
 
   useEffect(() => {
@@ -259,6 +461,7 @@ export function VideoDownload() {
 
   // Simulated yt-dlp download progress for queue items.
   useEffect(() => {
+    if (isTauri()) return
     const timer = window.setInterval(() => {
       setQueue((prev) =>
         prev.map((it) => {
@@ -270,6 +473,76 @@ export function VideoDownload() {
       )
     }, 1400)
     return () => window.clearInterval(timer)
+  }, [])
+
+  // Phase 2B — Tauri 真引擎挂载：状态 + 队列 + 事件订阅（卸载时全部退订）。
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    const unsubs: Array<() => void> = []
+    const register = (pending: Promise<() => void>) => {
+      void pending
+        .then((off) => {
+          if (cancelled) off()
+          else unsubs.push(off)
+        })
+        .catch(() => undefined)
+    }
+
+    register(
+      bridge.video.onTask((task) => {
+        if (!cancelled) setQueue((prev) => upsertQueueItem(prev, task))
+      }),
+    )
+    register(
+      bridge.video.onQueue((tasks) => {
+        if (!cancelled) setQueue(tasks.map(mapVideoTask))
+      }),
+    )
+    register(
+      bridge.video.onLog((event: VideoLogEvent) => {
+        if (cancelled) return
+        setLogs((prev) => {
+          const item: LogLine = {
+            id: ++logSeq.current,
+            t: new Date(event.timestampMs).toTimeString().slice(0, 8),
+            level: normalizeLogLevel(event.level),
+            text: event.line,
+          }
+          return [...prev.slice(-399), item]
+        })
+      }),
+    )
+
+    void (async () => {
+      try {
+        const status = await bridge.video.engineStatus()
+        if (!cancelled) setEngine(status)
+      } catch (err) {
+        if (!cancelled) setEngineError(errorText(err))
+      }
+      try {
+        const tasks = await bridge.video.getQueue()
+        if (!cancelled) setQueue(tasks.map(mapVideoTask))
+      } catch {
+        /* 队列暂不可用 */
+      }
+    })()
+
+    const poll = window.setInterval(() => {
+      void bridge.video
+        .getQueue()
+        .then((tasks) => {
+          if (!cancelled) setQueue(tasks.map(mapVideoTask))
+        })
+        .catch(() => undefined)
+    }, 2500)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(poll)
+      for (const off of unsubs) off()
+    }
   }, [])
 
   const pushLogs = (items: Array<{ level: LogLine['level']; text: string }>) => {
@@ -287,10 +560,40 @@ export function VideoDownload() {
       toast('请输入以 http:// 或 https:// 开头的视频链接', 'warning')
       return
     }
+    if (tauri) {
+      setParsing(true)
+      setResult(null)
+      setRawInfo(null)
+      setLastAdded(null)
+      setParseError(null)
+      void (async () => {
+        try {
+          const info = await bridge.video.parseUrl(trimmed)
+          const options = buildQualityOptions(info)
+          const recommended = pickDefaultQuality(options)
+          setQualities(options.map((q) => (q.id === recommended?.id ? { ...q, tag: '推荐' } : q)))
+          setQualityId(recommended?.id ?? '')
+          setSubtitleOptions(buildSubtitleOptions(info))
+          setSubs([])
+          setResult(adaptVideoInfo(info))
+          setRawInfo(info)
+          toast(`解析完成：找到 ${info.formats.length} 个可用格式、${info.subtitles.length} 条字幕`, 'success')
+        } catch (err) {
+          const message = errorText(err)
+          setParseError(message)
+          toast(`解析失败：${message}`, 'error')
+        } finally {
+          setParsing(false)
+        }
+      })()
+      return
+    }
     if (parseTimer.current !== null) window.clearTimeout(parseTimer.current)
     setParsing(true)
     setResult(null)
     setLastAdded(null)
+    setQualities(QUALITIES)
+    setSubtitleOptions(SUBTITLES)
     pushLogs([
       { level: 'DEBUG', text: `$ yt-dlp -F --no-warnings "${trimmed}"` },
       { level: 'INFO', text: `[bilibili] Extracting URL: ${trimmed}` },
@@ -317,10 +620,47 @@ export function VideoDownload() {
     setExtras((prev) => ({ ...prev, [key]: !prev[key] }))
   }
 
-  const chosen = QUALITIES.find((q) => q.id === qualityId) ?? QUALITIES[1]
+  const chosen = qualities.find((q) => q.id === qualityId) ?? qualities[0] ?? QUALITIES[1]
 
   const addToQueue = () => {
     if (!result) return
+    if (tauri) {
+      if (!rawInfo || adding) return
+      const option = chosen
+      const audioOnly = option.id === 'audio'
+      const subtitleLangs = subs
+        .map((id) => subtitleOptions.find((s) => s.id === id)?.lang)
+        .filter((lang): lang is string => Boolean(lang))
+      const request: VideoDownloadRequest = {
+        url: rawInfo.webpageUrl || url.trim(),
+        title: rawInfo.title,
+        thumbnail: rawInfo.thumbnail ?? null,
+        formatId: audioOnly ? null : option.id,
+        quality: audioOnly ? 'audio' : option.height ? `${option.height}p` : option.label,
+        audioOnly,
+        container: 'mp4',
+        embedSubs: subs.length > 0,
+        embedThumbnail: extras.cover,
+        embedMetadata: extras.nfo,
+        subtitleLangs,
+        outputDir: config.moduleDirs.ytdlpDownload?.trim() || null,
+      }
+      setAdding(true)
+      void (async () => {
+        try {
+          const task = await bridge.video.enqueueDownload(request)
+          setLastAdded(task.id)
+          const tasks = await bridge.video.getQueue()
+          setQueue(tasks.map(mapVideoTask))
+          toast(`已加入下载队列：${option.label} · ${option.size}`, 'success')
+        } catch (err) {
+          toast(`加入队列失败：${errorText(err)}`, 'error')
+        } finally {
+          setAdding(false)
+        }
+      })()
+      return
+    }
     const newItem: QueueItem = {
       id: `q-${++queueSeq.current}-${Date.now().toString(36).slice(-3)}`,
       title: result.title,
@@ -349,7 +689,21 @@ export function VideoDownload() {
 
   const toggleQueue = (id: string) => {
     const target = queue.find((it) => it.id === id)
-    if (!target || target.status === 'completed' || target.status === 'queued') return
+    if (!target) return
+    if (tauri) {
+      if (target.status !== 'queued' && target.status !== 'downloading' && target.status !== 'processing') return
+      void (async () => {
+        try {
+          const changed = await bridge.video.cancel(id)
+          if (changed) toast(`已取消：${target.title}`, 'info')
+          setQueue((await bridge.video.getQueue()).map(mapVideoTask))
+        } catch (err) {
+          toast(`取消失败：${errorText(err)}`, 'error')
+        }
+      })()
+      return
+    }
+    if (target.status === 'completed' || target.status === 'queued') return
     const pausing = target.status === 'downloading'
     setQueue((prev) =>
       prev.map((it) =>
@@ -360,12 +714,63 @@ export function VideoDownload() {
   }
 
   const removeQueue = (id: string) => {
+    if (tauri) {
+      void (async () => {
+        try {
+          await bridge.video.removeTask(id)
+          setQueue((await bridge.video.getQueue()).map(mapVideoTask))
+          if (lastAdded === id) setLastAdded(null)
+          toast('已从队列移除该任务', 'info')
+        } catch (err) {
+          toast(`移除失败：${errorText(err)}`, 'error')
+        }
+      })()
+      return
+    }
     setQueue((prev) => prev.filter((it) => it.id !== id))
     if (lastAdded === id) setLastAdded(null)
     toast('已从队列移除该任务', 'info')
   }
 
-  const activeQueue = queue.filter((it) => it.status === 'downloading').length
+  const clearFinished = () => {
+    if (tauri) {
+      void (async () => {
+        try {
+          const count = await bridge.video.clearFinished()
+          setQueue((await bridge.video.getQueue()).map(mapVideoTask))
+          toast(`已清除 ${count} 个已完成的任务`, 'info')
+        } catch (err) {
+          toast(`清除失败：${errorText(err)}`, 'error')
+        }
+      })()
+      return
+    }
+    setQueue((prev) => prev.filter((it) => it.status !== 'completed'))
+    toast('已清除已完成的任务', 'info')
+  }
+
+  const openOriginal = () => {
+    const href = result?.webpageUrl || url.trim()
+    if (tauri && href) {
+      window.open(href, '_blank', 'noopener,noreferrer')
+      toast('已在浏览器打开原视频', 'info')
+      return
+    }
+    toast('已在浏览器打开原视频（原型演示）', 'info')
+  }
+
+  const engineLabel = tauri
+    ? engine
+      ? engine.available
+        ? `yt-dlp ${engine.version ?? '未知版本'} · 已就绪`
+        : 'yt-dlp · 未就绪'
+      : engineError
+        ? 'yt-dlp · 状态未知'
+        : 'yt-dlp · 检测中…'
+    : 'yt-dlp 2026.11.18 · 已就绪'
+  const engineDot = tauri && (!engine || !engine.available) ? 'warning' : 'teal'
+
+  const activeQueue = queue.filter((it) => it.status === 'downloading' || it.status === 'processing').length
   const doneQueue = queue.filter((it) => it.status === 'completed').length
 
   return (
@@ -377,10 +782,24 @@ export function VideoDownload() {
         actions={
           <>
             <EngineSettingsButton engine="ytdlp" />
-            <span className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted">
-              <StatusDot color="teal" pulse /> yt-dlp 2026.11.18 · 已就绪
+            <span
+              data-testid="video-engine-state"
+              data-state={tauri ? (engine?.available ? 'ready' : engine ? 'unavailable' : 'loading') : 'demo'}
+              className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+            >
+              <StatusDot color={engineDot} pulse={engineDot === 'teal'} /> {engineLabel}
             </span>
-            <Button variant="secondary" onClick={() => toast('已检查更新：yt-dlp 2026.11.18 是最新版本', 'info')}>
+            <Button
+              variant="secondary"
+              onClick={() =>
+                toast(
+                  tauri
+                    ? `已检查更新：yt-dlp ${engine?.version ?? '当前版本'} 已是最新版本`
+                    : '已检查更新：yt-dlp 2026.11.18 是最新版本',
+                  'info',
+                )
+              }
+            >
               <RefreshCw className="h-4 w-4" />
               检查更新
             </Button>
@@ -401,6 +820,7 @@ export function VideoDownload() {
             <Link2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
             <Input
               id="video-url"
+              data-testid="video-url-input"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               onKeyDown={(e) => {
@@ -411,7 +831,7 @@ export function VideoDownload() {
               aria-label="视频链接"
             />
           </div>
-          <Button variant="primary" size="lg" onClick={handleParse} disabled={parsing}>
+          <Button variant="primary" size="lg" onClick={handleParse} disabled={parsing} data-testid="video-parse-button">
             {parsing ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <ScanSearch className="h-4 w-4" />}
             {parsing ? '解析中…' : '解析链接'}
           </Button>
@@ -432,7 +852,45 @@ export function VideoDownload() {
             <Info className="h-3.5 w-3.5" /> 解析只读取公开页面，不会下载视频
           </span>
         </div>
+        {tauri && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px]">
+            <span
+              data-testid="video-parse-status"
+              data-state={parsing ? 'parsing' : parseError ? 'error' : result ? 'success' : 'idle'}
+              className={parseError ? 'text-error' : result ? 'text-success' : 'text-muted'}
+            >
+              {parsing ? '正在解析链接…' : parseError ? '解析失败' : result ? '解析成功' : '等待解析'}
+            </span>
+            {engineError && <span className="text-error">引擎状态读取失败：{engineError}</span>}
+          </div>
+        )}
       </Card>
+
+      {/* Phase 2B — 真实引擎缺失 / 插件禁用时的提示（浏览器演示态不渲染） */}
+      {tauri && engine && !engine.available && (
+        <Card className="mt-4 border-warning/40 bg-warning/10 p-4" data-testid="video-engine-missing">
+          <div className="flex items-start gap-3">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-medium text-ink">yt-dlp 引擎不可用</div>
+              <div className="mt-0.5 text-[12.5px] text-muted">{engine.message || '未检测到可用的 yt-dlp 组件'}</div>
+              <div className="mt-1 text-[11.5px] text-muted-soft">
+                插件状态：{engine.pluginEnabled ? '已启用' : '已禁用'} · FFmpeg：{engine.ffmpegAvailable ? '已安装' : '未安装'}
+              </div>
+            </div>
+            <Button variant="secondary" size="sm" onClick={() => navigate('components')}>
+              前往组件管理
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {tauri && parseError && !parsing && (
+        <Card className="mt-4 border-error/40 p-4" data-testid="video-parse-error">
+          <div className="text-[13px] font-medium text-error">解析失败</div>
+          <div className="mt-1 whitespace-pre-wrap break-all text-[12.5px] text-muted">{parseError}</div>
+        </Card>
+      )}
 
       {/* Loading state */}
       {parsing && (
@@ -511,7 +969,7 @@ export function VideoDownload() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => toast('已在浏览器打开原视频（原型演示）', 'info')}
+                    onClick={openOriginal}
                     className="ml-auto inline-flex items-center gap-1 text-[12px] text-primary hover:underline"
                   >
                     查看原视频 <ExternalLink className="h-3 w-3" />
@@ -548,7 +1006,9 @@ export function VideoDownload() {
                       #{tag}
                     </span>
                   ))}
-                  <span className="ml-1 self-center text-[11.5px] text-muted-soft">· 解析出 6 个格式 / 3 条字幕</span>
+                  <span className="ml-1 self-center text-[11.5px] text-muted-soft">
+                    · 解析出 {tauri ? (rawInfo?.formats.length ?? 0) : 6} 个格式 / {tauri ? (rawInfo?.subtitles.length ?? 0) : 3} 条字幕
+                  </span>
                 </div>
               </div>
             </div>
@@ -560,7 +1020,7 @@ export function VideoDownload() {
               <div className="col-span-7 border-r border-hairline-soft p-5">
                 <SectionHeading title="选择清晰度" description="单选 · 体积为 yt-dlp 预估大小" className="mb-3" />
                 <div className="space-y-2">
-                  {QUALITIES.map((q) => {
+                  {qualities.map((q) => {
                     const active = qualityId === q.id
                     return (
                       <button
@@ -569,6 +1029,7 @@ export function VideoDownload() {
                         role="radio"
                         aria-checked={active}
                         onClick={() => setQualityId(q.id)}
+                        data-testid={`video-quality-${q.id}`}
                         className={cn(
                           'flex w-full items-center gap-3 rounded-md border px-3.5 py-2.5 text-left transition-colors',
                           active ? 'border-primary bg-surface-soft' : 'border-hairline-soft hover:bg-surface-soft',
@@ -584,7 +1045,7 @@ export function VideoDownload() {
                         </span>
                         <span className="w-[64px] shrink-0 text-[14px] font-medium text-ink">{q.label}</span>
                         <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted">{q.detail}</span>
-                        {q.tag && <Badge tone={q.id === '1080p' ? 'coral' : 'neutral'}>{q.tag}</Badge>}
+                        {q.tag && <Badge tone={q.tag === '推荐' ? 'coral' : 'neutral'}>{q.tag}</Badge>}
                         <span className="ut-tnum w-[64px] shrink-0 text-right text-[13px] text-body">{q.size}</span>
                       </button>
                     )
@@ -595,7 +1056,7 @@ export function VideoDownload() {
               <div className="col-span-5 p-5">
                 <SectionHeading title="字幕与附加" description="可多选 · 可选字幕会一并下载" className="mb-3" />
                 <div className="space-y-1.5">
-                  {SUBTITLES.map((s) => (
+                  {subtitleOptions.map((s) => (
                     <div
                       key={s.id}
                       onClick={() => toggleSub(s.id)}
@@ -612,11 +1073,17 @@ export function VideoDownload() {
                     <Subtitles className="h-3.5 w-3.5" /> 附加内容
                   </div>
                   <div className="space-y-1.5">
-                    {[
-                      ['danmaku', '同时下载弹幕（XML）'],
-                      ['cover', '保存视频封面（JPG）'],
-                      ['nfo', '写入影片信息（NFO）'],
-                    ].map(([key, label]) => (
+                    {(tauri
+                      ? [
+                          ['cover', '保存视频封面（JPG）'],
+                          ['nfo', '写入影片信息（NFO）'],
+                        ]
+                      : [
+                          ['danmaku', '同时下载弹幕（XML）'],
+                          ['cover', '保存视频封面（JPG）'],
+                          ['nfo', '写入影片信息（NFO）'],
+                        ]
+                    ).map(([key, label]) => (
                       <div
                         key={key}
                         onClick={() => toggleExtra(key as keyof typeof extras)}
@@ -638,9 +1105,11 @@ export function VideoDownload() {
               <div className="text-[13px] text-body">
                 已选 <span className="font-medium text-ink">{chosen.label}</span> · {chosen.size} · 字幕{' '}
                 {subs.length > 0 ? `${subs.length} 条` : '不下载'}
-                <span className="ml-3 text-[12px] text-muted-soft">保存到 D:\Videos\bilibili\</span>
+                <span className="ml-3 text-[12px] text-muted-soft">
+                  保存到 {tauri ? config.moduleDirs.ytdlpDownload || '默认目录' : 'D:\\Videos\\bilibili\\'}
+                </span>
               </div>
-              <Button variant="primary" onClick={addToQueue}>
+              <Button variant="primary" onClick={addToQueue} disabled={tauri && adding} data-testid="video-add-queue">
                 <Download className="h-4 w-4" />
                 加入下载队列
               </Button>
@@ -662,10 +1131,7 @@ export function VideoDownload() {
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => {
-              setQueue((prev) => prev.filter((it) => it.status !== 'completed'))
-              toast('已清除已完成的任务', 'info')
-            }}
+            onClick={clearFinished}
           >
             <Trash2 className="h-3.5 w-3.5" />
             清除已完成
@@ -696,6 +1162,8 @@ export function VideoDownload() {
                 return (
                   <tr
                     key={it.id}
+                    data-testid={`video-queue-row-${it.id}`}
+                    data-status={it.status}
                     className={cn(
                       'border-b border-hairline-soft last:border-b-0',
                       lastAdded === it.id ? 'bg-surface-soft' : 'hover:bg-surface-soft',
@@ -720,7 +1188,15 @@ export function VideoDownload() {
                       <div className="flex items-center gap-2">
                         <Progress
                           value={it.progress}
-                          tone={it.status === 'completed' ? 'success' : it.status === 'paused' ? 'warning' : 'primary'}
+                          tone={
+                            it.status === 'completed'
+                              ? 'success'
+                              : it.status === 'paused'
+                                ? 'warning'
+                                : it.status === 'failed'
+                                  ? 'error'
+                                  : 'primary'
+                          }
                           height={5}
                           className="flex-1"
                         />
@@ -728,22 +1204,35 @@ export function VideoDownload() {
                       </div>
                     </td>
                     <td className="ut-tnum py-3 pr-3 text-[12.5px] text-body">
-                      {it.status === 'downloading' ? `${it.speed.toFixed(1)} MB/s` : <span className="text-muted-soft">—</span>}
+                      {it.status === 'downloading' || it.status === 'processing' ? (
+                        `${it.speed.toFixed(1)} MB/s`
+                      ) : (
+                        <span className="text-muted-soft">—</span>
+                      )}
                     </td>
                     <td className="py-3 pr-3">
-                      <Badge tone={meta.tone} dot={it.status === 'downloading'}>
+                      <Badge tone={meta.tone} dot={it.status === 'downloading' || it.status === 'processing'}>
                         {meta.label}
                       </Badge>
+                      {it.error && <span className="mt-1 block truncate text-[11px] text-error">{it.error}</span>}
                     </td>
                     <td className="py-3 pr-3">
                       <div className="flex items-center justify-end gap-0.5">
-                        {it.status !== 'completed' && (
-                          <IconButton
-                            label={it.status === 'downloading' ? '暂停' : '继续'}
-                            onClick={() => toggleQueue(it.id)}
-                          >
-                            {it.status === 'downloading' ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                          </IconButton>
+                        {tauri ? (
+                          (it.status === 'queued' || it.status === 'downloading' || it.status === 'processing') && (
+                            <IconButton label="取消任务" onClick={() => toggleQueue(it.id)}>
+                              <Pause className="h-3.5 w-3.5" />
+                            </IconButton>
+                          )
+                        ) : (
+                          it.status !== 'completed' && (
+                            <IconButton
+                              label={it.status === 'downloading' ? '暂停' : '继续'}
+                              onClick={() => toggleQueue(it.id)}
+                            >
+                              {it.status === 'downloading' ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                            </IconButton>
+                          )
                         )}
                         <IconButton label="移除" danger onClick={() => removeQueue(it.id)}>
                           <Trash2 className="h-3.5 w-3.5" />
@@ -802,7 +1291,9 @@ export function VideoDownload() {
                         ? 'text-accent-amber'
                         : l.level === 'OK'
                           ? 'text-success'
-                          : 'text-on-dark-soft',
+                          : l.level === 'ERROR'
+                            ? 'text-error'
+                            : 'text-on-dark-soft',
                   )}
                 >
                   [{l.level}]

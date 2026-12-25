@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -43,13 +43,14 @@ import {
   cn,
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
+import { bridge, isTauri, type Aria2State, type Aria2Task } from '../../lib/bridge'
 import { parseCurlCommand, type CurlParseSuccess } from '../../lib/curl'
 
 /* --------------------------------------------------------------------------
    Data
    -------------------------------------------------------------------------- */
 
-type TaskStatus = 'downloading' | 'paused' | 'completed'
+type TaskStatus = 'downloading' | 'paused' | 'completed' | 'error'
 
 interface DownloadTask {
   id: string
@@ -69,6 +70,10 @@ interface DownloadTask {
   url: string
   added: string
   sha256: string
+  /** Phase 2B 真实引擎附带的详情字段（演示数据不填）。 */
+  errorMessage?: string
+  uploadSpeed?: number
+  numSeeders?: number
 }
 
 const INITIAL_TASKS: DownloadTask[] = [
@@ -247,10 +252,11 @@ const INITIAL_TASKS: DownloadTask[] = [
 
 const SPEED_SERIES = [6.8, 7.4, 8.1, 7.6, 8.8, 9.4, 8.9, 10.2, 9.8, 10.6, 11.4, 10.8, 11.9, 12.4, 11.6, 12.4]
 
-const STATUS_META: Record<TaskStatus, { label: string; tone: 'teal' | 'success' | 'warning' }> = {
+const STATUS_META: Record<TaskStatus, { label: string; tone: 'teal' | 'success' | 'warning' | 'error' }> = {
   downloading: { label: '下载中', tone: 'teal' },
   paused: { label: '已暂停', tone: 'warning' },
   completed: { label: '已完成', tone: 'success' },
+  error: { label: '出错', tone: 'error' },
 }
 
 function iconFor(name: string): LucideIcon {
@@ -287,6 +293,79 @@ function nameFromUrl(raw: string): string {
     return seg || '未命名任务'
   } catch {
     return '未命名任务'
+  }
+}
+
+function fmtBytesLabel(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
+  if (bytes >= 1048576) return `${Number((bytes / 1048576).toFixed(1))} MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${bytes} B`
+}
+
+/**
+ * Phase 2B：把 Rust `Aria2Task`（camelCase）归一成页面现有的 DownloadTask UI 模型。
+ * 真实 Aria2Task 没有 pieces / pieceLength / addedAtMs（Rust struct 里不存在），
+ * 这里只做可选读取，缺省给安全值，绝不伪造。
+ */
+export function aria2TaskToUi(task: Aria2Task): DownloadTask {
+  const totalLength = Number(task.totalLength) || 0
+  const completedLength = Number(task.completedLength) || 0
+  const speed = (Number(task.downloadSpeed) || 0) / 1048576
+  const files = task.files ?? []
+  const firstPath = files[0]?.path ?? ''
+  const baseName = firstPath.replace(/\\/g, '/').split('/').pop()?.trim() ?? ''
+  const name = (task.name ?? '').trim() || baseName || '未命名任务'
+  const url = task.url || firstPath || ''
+  const rawStatus = (task.status ?? '').toLowerCase()
+  const status: TaskStatus =
+    rawStatus === 'active' || rawStatus === 'waiting'
+      ? 'downloading'
+      : rawStatus === 'paused'
+        ? 'paused'
+        : rawStatus === 'complete'
+          ? 'completed'
+          : rawStatus === 'error'
+            ? 'error'
+            : 'paused'
+  const extended = task as Aria2Task & { pieces?: number; pieceLength?: number; addedAtMs?: number }
+  const pieceLength = Number(extended.pieceLength) || 0
+  const pieces = extended.pieces ?? (pieceLength > 0 ? Math.ceil(totalLength / pieceLength) : 0)
+  const stamp = extended.addedAtMs ?? task.createdAt ?? 0
+  const added = stamp
+    ? new Date(stamp < 1e12 ? stamp * 1000 : stamp).toLocaleTimeString('zh-CN', { hour12: false })
+    : '刚刚'
+  const sizeMB = totalLength / 1048576
+  const protocol = task.isBt
+    ? 'BitTorrent'
+    : url.startsWith('magnet:')
+      ? 'BitTorrent'
+      : /^https?:/i.test(url)
+        ? 'HTTPS'
+        : /^ftp:/i.test(url)
+          ? 'FTP'
+          : 'HTTP'
+  return {
+    id: task.gid,
+    name,
+    size: fmtSize(sizeMB),
+    sizeMB,
+    progress: totalLength > 0 ? Math.min(100, (completedLength / totalLength) * 100) : 0,
+    speed,
+    baseSpeed: speed,
+    status,
+    dir: task.dir || '',
+    connections: task.connections || 0,
+    maxConnections: Math.max(16, task.connections || 0),
+    pieces,
+    pieceSize: fmtBytesLabel(pieceLength),
+    protocol,
+    url,
+    added,
+    sha256: '—',
+    errorMessage: task.errorMessage || undefined,
+    uploadSpeed: (Number(task.uploadSpeed) || 0) / 1048576,
+    numSeeders: task.numSeeders || 0,
   }
 }
 
@@ -375,7 +454,7 @@ function StatCell({ label, value, sub }: { label: string; value: ReactNode; sub?
 
 export function Downloader() {
   const { toast, config } = useApp()
-  const [tasks, setTasks] = useState<DownloadTask[]>(INITIAL_TASKS)
+  const [tasks, setTasks] = useState<DownloadTask[]>(() => (isTauri() ? [] : INITIAL_TASKS))
   const [tab, setTab] = useState('all')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string[]>([])
@@ -383,6 +462,10 @@ export function Downloader() {
   const [createOpen, setCreateOpen] = useState(false)
   const [quick, setQuick] = useState('')
   const [limit, setLimit] = useState(16)
+  const [downloadEngineState, setDownloadEngineState] = useState<Aria2State | null>(null)
+  const [engineError, setEngineError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const lastPortShiftRef = useRef<number | null>(null)
 
   const [formUrl, setFormUrl] = useState('')
   const [formDir, setFormDir] = useState('D:\\Downloads')
@@ -393,8 +476,21 @@ export function Downloader() {
   const [curlPreview, setCurlPreview] = useState<CurlParseSuccess | null>(null)
   const aria2Config = config.engineSettings.aria2c
 
-  // Simulated aria2 progress: downloading rows move forward, then flip to 已完成.
+  const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+  const syncTasksFromBackend = async (): Promise<DownloadTask[]> => {
+    const rows = await bridge.downloader.listTasks()
+    const mapped = rows.map(aria2TaskToUi)
+    setTasks(mapped)
+    const ids = new Set(mapped.map((t) => t.id))
+    setSelected((prev) => prev.filter((id) => ids.has(id)))
+    setActiveId((prev) => (prev && ids.has(prev) ? prev : null))
+    return mapped
+  }
+
+  // Simulated aria2 progress: browser demo only — Tauri uses the real engine below.
   useEffect(() => {
+    if (isTauri()) return
     const timer = window.setInterval(() => {
       setTasks((prev) =>
         prev.map((t) => {
@@ -407,6 +503,86 @@ export function Downloader() {
     }, 1500)
     return () => window.clearInterval(timer)
   }, [])
+
+  // Phase 2B: Tauri desktop — real aria2 state, event stream and 1.5s task polling.
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    let unsubscribe: (() => void) | undefined
+
+    const bootstrap = async () => {
+      setLoading(true)
+      try {
+        let state = await bridge.downloader.getState()
+        if (cancelled) return
+        setDownloadEngineState(state)
+        if (!state.processRunning && !state.available) {
+          try {
+            state = await bridge.downloader.start()
+            if (cancelled) return
+            setDownloadEngineState(state)
+            setEngineError('')
+          } catch (error) {
+            if (cancelled) return
+            setEngineError(messageOf(error))
+            try {
+              const latest = await bridge.downloader.getState()
+              if (!cancelled) setDownloadEngineState(latest)
+            } catch {
+              /* 保留 start 的原始错误 */
+            }
+          }
+        } else if (state.lastError) {
+          setEngineError(state.lastError)
+        }
+        if (!cancelled) await syncTasksFromBackend()
+      } catch (error) {
+        if (!cancelled) setEngineError(messageOf(error))
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void bootstrap()
+
+    void bridge.downloader
+      .onStatus((payload) => {
+        if (cancelled) return
+        const next = payload as Aria2State
+        setDownloadEngineState(next)
+        if (next.lastError) setEngineError(next.lastError)
+        else if (next.available) setEngineError('')
+        void syncTasksFromBackend().catch(() => undefined)
+      })
+      .then((off) => {
+        if (cancelled) off()
+        else unsubscribe = off
+      })
+      .catch(() => undefined)
+
+    const timer = window.setInterval(() => {
+      void syncTasksFromBackend().catch(() => undefined)
+    }, 1500)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      unsubscribe?.()
+    }
+  }, [])
+
+  // 端口冲突顺延：state 首次出现 portShifted 时提醒一次，横幅常驻直到引擎状态变化。
+  useEffect(() => {
+    const state = downloadEngineState
+    if (!isTauri() || !state?.portShifted) return
+    if (lastPortShiftRef.current === state.rpcPort) return
+    lastPortShiftRef.current = state.rpcPort
+    toast(`端口冲突已顺延 → ${state.rpcPort}`, 'warning')
+  }, [downloadEngineState, toast])
+
+  useEffect(() => {
+    if (!isTauri()) return
+    setLimit(aria2Config.globalDownloadLimitKbps > 0 ? aria2Config.globalDownloadLimitKbps / 1024 : 0)
+  }, [aria2Config.globalDownloadLimitKbps])
 
   const counts = useMemo(
     () => ({
@@ -425,6 +601,26 @@ export function Downloader() {
 
   const active = activeId ? (tasks.find((t) => t.id === activeId) ?? null) : null
   const totalSpeed = tasks.filter((t) => t.status === 'downloading').reduce((sum, t) => sum + t.speed, 0)
+
+  const effectiveEngineError = isTauri() ? engineError || downloadEngineState?.lastError || '' : ''
+  const engineMissing =
+    isTauri() && (effectiveEngineError.includes('E_COMPONENT_MISSING') || effectiveEngineError.includes('组件管理'))
+  const engineReady =
+    !isTauri() || Boolean(downloadEngineState && (downloadEngineState.available || downloadEngineState.processRunning))
+  const engineDotColor = !isTauri() || engineReady ? 'teal' : effectiveEngineError ? 'error' : 'warning'
+  const engineStatusText = !isTauri()
+    ? `aria2c 1.37.0 · ${aria2Config.mode === 'external' ? `外部 RPC ${aria2Config.rpcPort} 已配置` : `RPC ${aria2Config.rpcPort} 已连接`}`
+    : !downloadEngineState
+      ? loading
+        ? 'aria2 引擎连接中…'
+        : 'aria2 引擎未连接'
+      : downloadEngineState.available || downloadEngineState.processRunning
+        ? `aria2c ${downloadEngineState.version ?? '—'} · ${
+            downloadEngineState.mode === 'external'
+              ? `外部 RPC ${downloadEngineState.rpcUrl || downloadEngineState.rpcPort}`
+              : `本地托管 · RPC ${downloadEngineState.rpcPort}`
+          }`
+        : `aria2c ${downloadEngineState.version ?? '—'} · 未运行`
 
   const allVisibleSelected = filtered.length > 0 && filtered.every((t) => selected.includes(t.id))
   const someVisibleSelected = filtered.some((t) => selected.includes(t.id))
@@ -450,6 +646,14 @@ export function Downloader() {
       return
     }
     const pausing = target.status === 'downloading'
+    if (isTauri()) {
+      void bridge.downloader
+        .taskAction(id, pausing ? 'pause' : 'unpause')
+        .then(() => syncTasksFromBackend())
+        .then(() => toast(pausing ? `已暂停：${target.name}` : `已继续：${target.name}`, 'info'))
+        .catch((error: unknown) => toast(`操作失败：${messageOf(error)}`, 'error'))
+      return
+    }
     setTasks((prev) =>
       prev.map((t) =>
         t.id === id
@@ -462,6 +666,26 @@ export function Downloader() {
 
   const removeTask = (id: string) => {
     const target = tasks.find((t) => t.id === id)
+    if (isTauri()) {
+      const run = async () => {
+        try {
+          try {
+            await bridge.downloader.taskAction(id, 'remove')
+          } catch (error) {
+            if (target?.status !== 'downloading') throw error
+            await bridge.downloader.taskAction(id, 'forceRemove')
+          }
+          await syncTasksFromBackend()
+          setSelected((prev) => prev.filter((x) => x !== id))
+          if (activeId === id) setActiveId(null)
+          if (target) toast(`已删除任务：${target.name}`, 'info')
+        } catch (error) {
+          toast(`删除失败：${messageOf(error)}`, 'error')
+        }
+      }
+      void run()
+      return
+    }
     setTasks((prev) => prev.filter((t) => t.id !== id))
     setSelected((prev) => prev.filter((x) => x !== id))
     if (activeId === id) setActiveId(null)
@@ -469,6 +693,31 @@ export function Downloader() {
   }
 
   const bulkSet = (status: 'paused' | 'downloading') => {
+    if (isTauri()) {
+      const applicable = tasks.filter(
+        (t) => selected.includes(t.id) && (status === 'paused' ? t.status === 'downloading' : t.status === 'paused'),
+      )
+      if (applicable.length === 0) {
+        toast('没有符合条件的任务', 'info')
+        return
+      }
+      void (async () => {
+        const results = await Promise.allSettled(
+          applicable.map((t) => bridge.downloader.taskAction(t.id, status === 'paused' ? 'pause' : 'unpause')),
+        )
+        await syncTasksFromBackend().catch(() => undefined)
+        const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+        if (failed) toast(`部分任务操作失败：${messageOf(failed.reason)}`, 'error')
+        else
+          toast(
+            status === 'paused'
+              ? `已暂停所选 ${applicable.length} 个任务`
+              : `已继续所选 ${applicable.length} 个任务`,
+            'info',
+          )
+      })()
+      return
+    }
     setTasks((prev) =>
       prev.map((t) =>
         selected.includes(t.id) && t.status !== 'completed' && (t.status === 'downloading') !== (status === 'downloading')
@@ -480,10 +729,64 @@ export function Downloader() {
   }
 
   const bulkRemove = () => {
+    if (isTauri()) {
+      const items = tasks.filter((t) => selected.includes(t.id))
+      if (items.length === 0) return
+      void (async () => {
+        const results = await Promise.allSettled(
+          items.map(async (t) => {
+            try {
+              await bridge.downloader.taskAction(t.id, 'remove')
+            } catch (error) {
+              if (t.status !== 'downloading') throw error
+              await bridge.downloader.taskAction(t.id, 'forceRemove')
+            }
+          }),
+        )
+        await syncTasksFromBackend().catch(() => undefined)
+        const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+        if (failed) toast(`部分任务删除失败：${messageOf(failed.reason)}`, 'error')
+        else toast(`已删除所选 ${items.length} 个任务`, 'info')
+        setSelected([])
+      })()
+      return
+    }
     setTasks((prev) => prev.filter((t) => !selected.includes(t.id)))
     if (activeId && selected.includes(activeId)) setActiveId(null)
     toast(`已删除所选 ${selected.length} 个任务`, 'info')
     setSelected([])
+  }
+
+  const bulkToggleAll = (status: 'paused' | 'downloading') => {
+    const applicable = tasks.filter((t) => (status === 'paused' ? t.status === 'downloading' : t.status === 'paused'))
+    if (isTauri()) {
+      if (applicable.length === 0) {
+        toast(status === 'paused' ? '没有可暂停的下载任务' : '没有可继续的暂停任务', 'info')
+        return
+      }
+      void (async () => {
+        const results = await Promise.allSettled(
+          applicable.map((t) => bridge.downloader.taskAction(t.id, status === 'paused' ? 'pause' : 'unpause')),
+        )
+        await syncTasksFromBackend().catch(() => undefined)
+        const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+        if (failed) toast(`部分任务操作失败：${messageOf(failed.reason)}`, 'error')
+        else toast(status === 'paused' ? '已暂停全部下载任务' : '已继续全部暂停的任务', 'info')
+      })()
+      return
+    }
+    setTasks((prev) =>
+      prev.map((t) =>
+        status === 'paused'
+          ? t.status === 'downloading'
+            ? { ...t, status: 'paused', speed: 0 }
+            : t
+          : t.status === 'paused'
+            ? { ...t, status: 'downloading', speed: t.baseSpeed }
+            : t,
+      ),
+    )
+    toast(status === 'paused' ? '已暂停全部下载任务' : '已继续全部暂停的任务', 'info')
   }
 
   const openCreate = (prefill: string) => {
@@ -519,6 +822,37 @@ export function Downloader() {
       return
     }
     const name = formName.trim() || nameFromUrl(raw)
+    if (isTauri()) {
+      const preview = curlPreview && curlPreview.url === raw ? curlPreview : null
+      const headerLines = preview ? Object.entries(preview.headers).map(([key, value]) => `${key}: ${value}`) : []
+      if (
+        preview?.authorization &&
+        !Object.keys(preview.headers).some((key) => key.toLowerCase() === 'authorization')
+      ) {
+        headerLines.push(`Authorization: ${preview.authorization}`)
+      }
+      const targetDir = formDir.trim() || config.moduleDirs.aria2Download || 'D:\\Downloads'
+      void bridge.downloader
+        .addUri({
+          url: raw,
+          headers: headerLines.length > 0 ? headerLines : undefined,
+          referer: preview?.referer || undefined,
+          userAgent: preview?.userAgent || undefined,
+          cookie: preview?.cookie || undefined,
+          dir: targetDir,
+          out: formName.trim() || undefined,
+        })
+        .then(() => syncTasksFromBackend())
+        .then(() => {
+          setCreateOpen(false)
+          setQuick('')
+          setTab('all')
+          setQuery('')
+          toast(`已加入下载队列：${name}`, 'success')
+        })
+        .catch((error: unknown) => toast(`加入下载队列失败：${messageOf(error)}`, 'error'))
+      return
+    }
     const sizeMB = 680 + ((raw.length * 37) % 1200)
     const conns = Number(formConns)
     const newTask: DownloadTask = {
@@ -562,6 +896,71 @@ export function Downloader() {
     toast(message, 'success')
   }
 
+  const refreshTaskListFromUi = (message: (count: number) => string) => {
+    setLoading(true)
+    void syncTasksFromBackend()
+      .then((mapped) => toast(message(mapped.length), 'info'))
+      .catch((error: unknown) => toast(`刷新任务列表失败：${messageOf(error)}`, 'error'))
+      .finally(() => setLoading(false))
+  }
+
+  const handleRefresh = () => {
+    if (!isTauri()) {
+      toast('已刷新任务列表：9 个任务状态同步', 'info')
+      return
+    }
+    refreshTaskListFromUi((count) => `已刷新任务列表：${count} 个任务状态同步`)
+  }
+
+  const handleQuickRefresh = () => {
+    setQuery('')
+    if (!isTauri()) {
+      toast('已刷新任务列表', 'info')
+      return
+    }
+    refreshTaskListFromUi(() => '已刷新任务列表')
+  }
+
+  const handleRestartEngine = async () => {
+    if (!isTauri()) return
+    setLoading(true)
+    try {
+      await bridge.downloader.stop()
+      const state = await bridge.downloader.start()
+      setDownloadEngineState(state)
+      setEngineError(state.lastError ?? '')
+      const mapped = await syncTasksFromBackend()
+      toast(`aria2 引擎已重启：${mapped.length} 个任务`, 'success')
+    } catch (error) {
+      setEngineError(messageOf(error))
+      toast(`重启 aria2 引擎失败：${messageOf(error)}`, 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const openTaskFolder = (task: DownloadTask) => {
+    if (isTauri()) {
+      void bridge.downloader
+        .openTaskFolder(task.id)
+        .then((opened) => {
+          if (!opened) toast('没有可定位的任务文件', 'warning')
+        })
+        .catch((error: unknown) => toast(`打开文件夹失败：${messageOf(error)}`, 'error'))
+      return
+    }
+    toast(`已在资源管理器中定位 ${task.name}（原型演示）`, 'info')
+  }
+
+  const applyLimit = (value: number) => {
+    setLimit(value)
+    if (!isTauri()) return
+    void bridge.downloader
+      .setGlobalLimit(Math.max(0, Math.round(value * 1024)), aria2Config.globalUploadLimitKbps)
+      .then(() => toast(value === 0 ? '全局限速已取消' : `全局限速已设为 ${value.toFixed(1)} MB/s`, 'success'))
+      .catch((error: unknown) => toast(`设置全局限速失败：${messageOf(error)}`, 'error'))
+  }
+
   const tabItems = [
     { id: 'all', label: '全部', count: counts.all },
     { id: 'downloading', label: '下载中', count: counts.downloading },
@@ -577,12 +976,21 @@ export function Downloader() {
         description="aria2 内核驱动的下载中心。16 路并发分段、断点续传、限速与 BT / 磁力任务，粘贴链接或 cURL 命令、选好目录就能开始。"
         actions={
           <>
-            <span className="inline-flex items-center gap-2 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted">
-              <StatusDot color="teal" pulse /> aria2c 1.37.0 ·{' '}
-              {aria2Config.mode === 'external' ? `外部 RPC ${aria2Config.rpcPort} 已配置` : `RPC ${aria2Config.rpcPort} 已连接`}
+            <span
+              data-testid="downloader-engine-state"
+              data-engine-source={isTauri() ? 'tauri' : 'demo'}
+              className="inline-flex items-center gap-2 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+            >
+              <StatusDot color={engineDotColor} pulse={engineReady} /> {engineStatusText}
             </span>
+            {isTauri() && (
+              <Button variant="secondary" onClick={() => void handleRestartEngine()} disabled={loading}>
+                <RefreshCw className="h-4 w-4" />
+                重启引擎
+              </Button>
+            )}
             <EngineSettingsButton engine="aria2c" />
-            <Button variant="secondary" onClick={() => toast('已刷新任务列表：9 个任务状态同步', 'info')}>
+            <Button variant="secondary" onClick={handleRefresh} disabled={loading}>
               <RefreshCw className="h-4 w-4" />
               刷新
             </Button>
@@ -593,6 +1001,28 @@ export function Downloader() {
           </>
         }
       />
+
+      {isTauri() && effectiveEngineError && (
+        <div
+          data-testid="downloader-error"
+          role="alert"
+          title={effectiveEngineError}
+          className="mt-3 rounded-md border border-error/40 bg-error/10 px-3 py-2 text-[12.5px] text-error"
+        >
+          {engineMissing
+            ? '未找到 aria2c 可执行文件，请到组件管理下载安装 aria2c 后，点击右上角「重启引擎」。'
+            : `aria2 引擎错误：${effectiveEngineError}`}
+        </div>
+      )}
+      {isTauri() && downloadEngineState?.portShifted && (
+        <div
+          data-testid="downloader-port-shift"
+          role="status"
+          className="mt-3 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12.5px] text-ink"
+        >
+          端口冲突已顺延 → {downloadEngineState.rpcPort}
+        </div>
+      )}
 
       {/* Top speed statistics */}
       <section className="grid grid-cols-4 gap-4" aria-label="下载概览">
@@ -699,10 +1129,7 @@ export function Downloader() {
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => {
-              setQuery('')
-              toast('已刷新任务列表', 'info')
-            }}
+            onClick={handleQuickRefresh}
           >
             <RefreshCw className="h-3.5 w-3.5" />
             刷新
@@ -730,7 +1157,7 @@ export function Downloader() {
       )}
 
       {/* Task table */}
-      <Card className="mt-3 overflow-hidden">
+      <Card className="mt-3 overflow-hidden" data-testid="downloader-task-list">
         <table className="w-full table-fixed border-collapse text-left">
           <thead>
             <tr className="border-b border-hairline-soft">
@@ -789,7 +1216,15 @@ export function Downloader() {
                       <div className="flex items-center gap-2">
                         <Progress
                           value={t.progress}
-                          tone={t.status === 'completed' ? 'success' : t.status === 'paused' ? 'warning' : 'primary'}
+                          tone={
+                            t.status === 'completed'
+                              ? 'success'
+                              : t.status === 'paused'
+                                ? 'warning'
+                                : t.status === 'error'
+                                  ? 'error'
+                                  : 'primary'
+                          }
                           height={5}
                           className="flex-1"
                         />
@@ -812,7 +1247,7 @@ export function Downloader() {
                             label="打开所在文件夹"
                             onClick={(e) => {
                               e.stopPropagation()
-                              toast(`已在资源管理器中定位 ${t.name}（原型演示）`, 'info')
+                              openTaskFolder(t)
                             }}
                           >
                             <FolderOpen className="h-3.5 w-3.5" />
@@ -866,7 +1301,7 @@ export function Downloader() {
             </div>
             <span className="ut-tnum rounded-md bg-surface-card px-2.5 py-1 text-[13px] font-medium text-ink">{limit.toFixed(1)} MB/s</span>
           </div>
-          <Slider value={limit} onChange={setLimit} min={0} max={30} step={0.5} label="全局限速" className="mt-4" />
+          <Slider value={limit} onChange={applyLimit} min={0} max={30} step={0.5} label="全局限速" className="mt-4" />
           <div className="mt-2 flex items-center justify-between">
             <span className="text-[11px] text-muted-soft">0 = 不限速</span>
             <div className="flex items-center gap-1.5">
@@ -874,7 +1309,7 @@ export function Downloader() {
                 <button
                   key={v}
                   type="button"
-                  onClick={() => setLimit(v)}
+                  onClick={() => applyLimit(v)}
                   className={cn(
                     'rounded-md px-2 py-1 text-[12px] transition-colors',
                     limit === v ? 'bg-primary text-on-primary' : 'bg-surface-soft text-muted hover:text-ink',
@@ -895,11 +1330,13 @@ export function Downloader() {
             <div>
               <h2 className="type-title-md text-ink">aria2 引擎</h2>
               <p className="mt-0.5 text-[12.5px] text-muted">
-                aria2c 1.37.0 · RPC {aria2Config.rpcUrl.replace(/^https?:\/\//, '')} · {aria2Config.mode === 'external' ? '外部 RPC' : '本地回环'}
+                {isTauri()
+                  ? `aria2c ${downloadEngineState?.version ?? '—'} · RPC ${(downloadEngineState?.rpcUrl || aria2Config.rpcUrl).replace(/^https?:\/\//, '')} · ${downloadEngineState?.mode === 'external' ? '外部 RPC' : '本地回环'}`
+                  : `aria2c 1.37.0 · RPC ${aria2Config.rpcUrl.replace(/^https?:\/\//, '')} · ${aria2Config.mode === 'external' ? '外部 RPC' : '本地回环'}`}
               </p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-[12px] text-accent-teal">
-              <StatusDot color="teal" pulse /> 运行中
+              <StatusDot color={engineDotColor} pulse={engineReady} /> {isTauri() ? (engineReady ? '运行中' : '未运行') : '运行中'}
             </span>
           </div>
           <div className="mt-4 grid grid-cols-4 gap-4">
@@ -912,20 +1349,14 @@ export function Downloader() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => {
-                setTasks((prev) => prev.map((t) => (t.status === 'downloading' ? { ...t, status: 'paused', speed: 0 } : t)))
-                toast('已暂停全部下载任务', 'info')
-              }}
+              onClick={() => bulkToggleAll('paused')}
             >
               <Pause className="h-3.5 w-3.5" /> 全部暂停
             </Button>
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => {
-                setTasks((prev) => prev.map((t) => (t.status === 'paused' ? { ...t, status: 'downloading', speed: t.baseSpeed } : t)))
-                toast('已继续全部暂停的任务', 'info')
-              }}
+              onClick={() => bulkToggleAll('downloading')}
             >
               <Play className="h-3.5 w-3.5" /> 全部继续
             </Button>
@@ -1112,7 +1543,7 @@ export function Downloader() {
                 variant="primary"
                 size="sm"
                 onClick={() => {
-                  if (active.status === 'completed') toast(`已在资源管理器中定位 ${active.name}（原型演示）`, 'info')
+                  if (active.status === 'completed' || active.status === 'error') openTaskFolder(active)
                   else toggleTask(active.id)
                 }}
               >
@@ -1144,7 +1575,15 @@ export function Downloader() {
           </div>
           <Progress
             value={active.progress}
-            tone={active.status === 'completed' ? 'success' : active.status === 'paused' ? 'warning' : 'primary'}
+            tone={
+              active.status === 'completed'
+                ? 'success'
+                : active.status === 'paused'
+                  ? 'warning'
+                  : active.status === 'error'
+                    ? 'error'
+                    : 'primary'
+            }
             height={8}
             className="mt-3"
           />
@@ -1154,6 +1593,11 @@ export function Downloader() {
             </span>
             <span className="ut-tnum">剩余 {fmtSize(Math.max(0, active.sizeMB * (1 - active.progress / 100)))}</span>
           </div>
+          {active.status === 'error' && active.errorMessage && (
+            <div className="mt-3 rounded-md border border-error/40 bg-error/10 px-3 py-2 text-[12px] text-error">
+              错误：{active.errorMessage}
+            </div>
+          )}
 
           <div className="mt-5 grid grid-cols-2 gap-x-4 gap-y-4 rounded-lg border border-hairline-soft bg-surface-soft p-4">
             <div>
@@ -1271,3 +1715,4 @@ export function Downloader() {
     </>
   )
 }
+

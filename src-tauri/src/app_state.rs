@@ -775,6 +775,8 @@ pub fn app_set_config(
     }
     let snapshot = state.snapshot();
     crate::campus_auth::sync_guard_with_config(&snapshot.config);
+    crate::video::on_config_changed(&snapshot.config);
+    crate::ncm::on_config_changed(&snapshot.config);
     Ok(snapshot)
 }
 
@@ -790,6 +792,8 @@ pub fn app_reset_config(state: State<'_, AppState>) -> Result<AppSnapshot, Strin
     }
     let snapshot = state.snapshot();
     crate::campus_auth::sync_guard_with_config(&snapshot.config);
+    crate::video::on_config_changed(&snapshot.config);
+    crate::ncm::on_config_changed(&snapshot.config);
     Ok(snapshot)
 }
 

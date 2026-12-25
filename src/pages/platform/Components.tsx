@@ -25,6 +25,7 @@ import { useApp } from '../../lib/app-context'
 import type { EngineId } from '../../lib/app-config'
 import { PLUGIN_INDEX_BY_ID } from '../../lib/routes'
 import { isPluginBlocked } from '../../lib/plugin-policy'
+import { bridge, isTauri, type ComponentStatus } from '../../lib/bridge'
 
 type CompId = 'mihomo' | 'aria2c' | 'openlist' | 'ytdlp' | 'ncmdump' | 'ffmpeg' | 'pandoc'
 
@@ -76,6 +77,11 @@ interface ComponentState {
   running: boolean
   updatable: boolean
   heavy?: boolean
+  /** Phase 2B：Tauri 后端实际扫描值（浏览器演示模式下不填）。 */
+  resolvedPath?: string | null
+  source?: string
+  installState?: string
+  downloadError?: string | null
 }
 
 const INITIAL_COMPONENTS: ComponentState[] = [
@@ -178,10 +184,35 @@ interface DownloadTask {
   totalMB: number
   pct: number
   speed: number
-  status: 'downloading' | 'done'
+  status: 'downloading' | 'done' | 'error'
+  phase?: string
+  error?: string
 }
 
 const TICK_MS = 350
+
+/** Phase 2B：把 Tauri `ComponentStatus` 映射回页面原有的 `ComponentState` 形状。 */
+function mergeComponentStatus(current: ComponentState, status: ComponentStatus): ComponentState {
+  const detected = status.detectedVersion ?? null
+  const updatable = Boolean(
+    status.installed && status.versionSource === 'detected' && detected && detected !== status.version,
+  )
+  return {
+    ...current,
+    name: status.name || current.name,
+    description: status.description || current.description,
+    version: `v${detected ?? status.version}`,
+    latest: updatable ? `v${status.version}` : undefined,
+    sizeMB: status.sizeMb,
+    installed: status.installed,
+    heavy: status.kind === 'heavy',
+    updatable,
+    resolvedPath: status.path ?? null,
+    source: status.source,
+    installState: status.installState,
+    downloadError: status.downloadError ?? null,
+  }
+}
 
 /* Phase 1.5：组件表列宽 —— 1440 与 125% 缩放下都能完整落在内容区内。 */
 const ROW_GRID =
@@ -206,15 +237,20 @@ function managedExePath(rootLabel: string, fallbackPath: string): string {
 
 export function Components() {
   const { toast, config, updateConfig } = useApp()
+  const tauri = isTauri()
   const [components, setComponents] = useState<ComponentState[]>(() => INITIAL_COMPONENTS.map((c) => ({ ...c })))
   const [tasks, setTasks] = useState<DownloadTask[]>([])
   const [checking, setChecking] = useState(false)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
+  const [componentsLoading, setComponentsLoading] = useState(tauri)
+  const [componentsError, setComponentsError] = useState<string | null>(null)
   const [optionalRequests, setOptionalRequests] = useState<string[]>([])
   const announcedRef = useRef<Set<string>>(new Set())
 
   const rootLabel = formatComponentRoot(config.componentRoot)
   const componentPathOf = (c: ComponentState) =>
-    (config.componentPaths[c.id] ?? '').trim() || managedExePath(rootLabel, c.path)
+    (config.componentPaths[c.id] ?? '').trim() ||
+    (tauri && c.resolvedPath ? c.resolvedPath : managedExePath(rootLabel, c.path))
 
   const installedCount = components.filter((c) => c.installed).length
   const runningCount = components.filter((c) => c.running).length
@@ -223,10 +259,36 @@ export function Components() {
   const activeCount = tasks.filter((t) => t.status === 'downloading').length
   const runningNames = components.filter((c) => c.running).map((c) => c.name).join(' · ')
   const updatableNames = components.filter((c) => c.updatable).map((c) => c.name).join(' · ')
+  const componentConfigKey = JSON.stringify([config.componentRoot, config.componentPaths])
 
-  /* ---- download ticker: advances every active task every 350 ms ---- */
+  const applyBackendStatuses = (statuses: ComponentStatus[], sidecars?: { name: string; running: boolean }[]) => {
+    setComponents((prev) =>
+      prev.map((c) => {
+        const status = statuses.find((s) => s.id === c.id)
+        if (!status) return c
+        const next = mergeComponentStatus(c, status)
+        if (sidecars) next.running = sidecars.some((s) => s.running && (s.name === c.id || s.name === c.name))
+        return next
+      }),
+    )
+  }
+
+  const refreshComponents = async () => {
+    if (!tauri) return
+    try {
+      const [statuses, sidecars] = await Promise.all([bridge.components.list(), bridge.sidecars.list().catch(() => [])])
+      applyBackendStatuses(statuses, sidecars)
+      setComponentsError(null)
+    } catch (err) {
+      setComponentsError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setComponentsLoading(false)
+    }
+  }
+
+  /* ---- download ticker: browser demo only; Tauri uses component-progress events ---- */
   useEffect(() => {
-    if (activeCount === 0) return
+    if (tauri || activeCount === 0) return
     const timer = window.setInterval(() => {
       setTasks((prev) =>
         prev.map((t) => {
@@ -237,7 +299,7 @@ export function Components() {
       )
     }, TICK_MS)
     return () => window.clearInterval(timer)
-  }, [activeCount])
+  }, [activeCount, tauri])
 
   /* ---- when a task finishes, mark the component installed once ---- */
   useEffect(() => {
@@ -252,7 +314,93 @@ export function Components() {
     )
   }, [tasks, toast])
 
+  /* ---- Phase 2B: Tauri 真实组件扫描（配置变更后重新扫描） ---- */
+  useEffect(() => {
+    if (!tauri) return
+    const timer = window.setTimeout(() => void refreshComponents(), 260)
+    return () => window.clearTimeout(timer)
+  }, [tauri, componentConfigKey])
+
+  /* ---- Phase 2B: Tauri component-progress 事件 → 下载任务进度 ---- */
+  useEffect(() => {
+    if (!tauri) return
+    let disposed = false
+    let unsubscribe: (() => void) | undefined
+    void bridge.components
+      .onProgress((p) => {
+        if (disposed) return
+        const id = p.id as CompId
+        setTasks((prev) =>
+          prev.map((t) => {
+            if (t.id !== id) return t
+            if (p.phase === 'error') {
+              return { ...t, status: 'error' as const, error: p.message || '下载失败' }
+            }
+            if (p.phase === 'done') {
+              return { ...t, pct: 100, speed: 0, status: 'done' as const, phase: p.phase }
+            }
+            const pct = Number.isFinite(p.percent) ? Math.max(0, Math.min(100, p.percent)) : t.pct
+            const speed = Number.isFinite(p.speedBps) ? Math.max(0, p.speedBps / (1024 * 1024)) : t.speed
+            return { ...t, pct, speed, phase: p.phase }
+          }),
+        )
+      })
+      .then((off) => {
+        if (disposed) off()
+        else unsubscribe = off
+      })
+      .catch(() => undefined)
+    return () => {
+      disposed = true
+      unsubscribe?.()
+    }
+  }, [tauri])
+
   const startDownload = (c: ComponentState) => {
+    if (tauri) {
+      if (tasks.some((t) => t.id === c.id && t.status === 'downloading')) return
+      announcedRef.current.delete(c.id)
+      const nextTask: DownloadTask = {
+        id: c.id,
+        name: c.name,
+        path: componentPathOf(c),
+        totalMB: c.sizeMB,
+        pct: 0,
+        speed: 0,
+        status: 'downloading',
+        phase: 'downloading',
+      }
+      setTasks((prev) =>
+        prev.some((t) => t.id === c.id) ? prev.map((t) => (t.id === c.id ? nextTask : t)) : [...prev, nextTask],
+      )
+      toast(`开始下载 ${c.name} · ${c.sizeMB} MB`, 'info')
+      void bridge.components
+        .download(c.id)
+        .then((status) => {
+          if (status) {
+            setComponents((prev) => prev.map((x) => (x.id === c.id ? mergeComponentStatus(x, status) : x)))
+          }
+          setTasks((prev) =>
+            prev.map((t) =>
+              t.id === c.id
+                ? { ...t, pct: 100, speed: 0, status: 'done' as const, phase: 'done', path: status?.path || t.path }
+                : t,
+            ),
+          )
+          void refreshComponents()
+        })
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err)
+          if (message.includes('E_CANCELLED')) {
+            void refreshComponents()
+            return
+          }
+          setTasks((prev) => prev.map((t) => (t.id === c.id ? { ...t, status: 'error' as const, error: message } : t)))
+          toast(`${c.name} 下载失败：${message}`, 'error')
+          void refreshComponents()
+        })
+      return
+    }
     setTasks((prev) =>
       prev.some((t) => t.id === c.id)
         ? prev
@@ -316,6 +464,7 @@ export function Components() {
 
   const cancelDownload = (id: CompId) => {
     const t = tasks.find((x) => x.id === id)
+    if (tauri) void bridge.components.cancel(id).catch(() => undefined)
     setTasks((prev) => prev.filter((x) => x.id !== id))
     if (t) toast(`已取消下载 ${t.name}`, 'info')
   }
@@ -325,17 +474,73 @@ export function Components() {
   }
 
   const toggleService = (c: ComponentState) => {
+    if (tauri) {
+      if (c.id === 'mihomo') {
+        void (c.running ? bridge.proxy.stop() : bridge.proxy.start())
+          .then(() => {
+            toast(c.running ? `已停止 ${c.name}` : `已启动 ${c.name}`, c.running ? 'info' : 'success')
+            void refreshComponents()
+          })
+          .catch((err: unknown) => toast(`${c.name} 操作失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
+        return
+      }
+      if (c.id === 'aria2c') {
+        void (c.running ? bridge.downloader.stop() : bridge.downloader.start())
+          .then(() => {
+            toast(c.running ? `已停止 ${c.name}` : `已启动 ${c.name}`, c.running ? 'info' : 'success')
+            void refreshComponents()
+          })
+          .catch((err: unknown) => toast(`${c.name} 操作失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
+        return
+      }
+      toast(`${c.name} 的启停请在对应业务页操作`, 'info')
+      return
+    }
     setComponents((prev) => prev.map((x) => (x.id === c.id ? { ...x, running: !x.running } : x)))
     toast(c.running ? `已停止 ${c.name}` : `已启动 ${c.name}`, c.running ? 'info' : 'success')
   }
 
   const applyUpdate = (c: ComponentState) => {
     if (!c.latest) return
+    if (tauri) {
+      toast(`开始更新 ${c.name}…`, 'info')
+      void bridge.components
+        .download(c.id, true)
+        .then((status) => {
+          if (status) {
+            setComponents((prev) => prev.map((x) => (x.id === c.id ? mergeComponentStatus(x, status) : x)))
+          }
+          toast(`${c.name} 已更新至 ${c.latest}`, 'success')
+          void refreshComponents()
+        })
+        .catch((err: unknown) => toast(`${c.name} 更新失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
+      return
+    }
     setComponents((prev) => prev.map((x) => (x.id === c.id ? { ...x, version: c.latest as string, updatable: false } : x)))
     toast(`${c.name} 已更新至 ${c.latest}`, 'success')
   }
 
   const checkUpdates = () => {
+    if (tauri) {
+      if (checkingUpdates) return
+      setCheckingUpdates(true)
+      void bridge.components
+        .checkVersions()
+        .then((statuses) => {
+          applyBackendStatuses(statuses)
+          const updates = statuses.filter(
+            (s) => s.installed && s.detectedVersion && s.versionSource === 'detected' && s.detectedVersion !== s.version,
+          )
+          if (updates.length > 0) {
+            toast(`检测完成：${updates.length} 个组件有可用更新（${updates.map((s) => s.name).join(' · ')}）`, 'warning')
+          } else {
+            toast('检测完成：7 个组件均为最新版本', 'success')
+          }
+        })
+        .catch((err: unknown) => toast(`检测更新失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
+        .finally(() => setCheckingUpdates(false))
+      return
+    }
     if (updatableCount > 0) {
       toast(`检测完成：${updatableCount} 个组件有可用更新（${updatableNames}）`, 'warning')
     } else {
@@ -345,6 +550,19 @@ export function Components() {
 
   const runHealth = () => {
     if (checking) return
+    if (tauri) {
+      setChecking(true)
+      void Promise.all([bridge.components.list(), bridge.sidecars.list().catch(() => [])])
+        .then(([statuses, sidecars]) => {
+          applyBackendStatuses(statuses, sidecars)
+          setComponentsError(null)
+          const installed = statuses.filter((s) => s.installed && s.optional !== true).length
+          toast(`健康检测完成：${installed} 个已安装组件正常 · ${7 - installed} 个待下载`, 'success')
+        })
+        .catch((err: unknown) => toast(`健康检测失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
+        .finally(() => setChecking(false))
+      return
+    }
     setChecking(true)
     window.setTimeout(() => {
       setChecking(false)
@@ -360,7 +578,7 @@ export function Components() {
         description="7 个核心组件，按需下载、随用随启。默认从可配置的全局组件仓库加载（默认 bin/），也支持为单个组件指定本机 .exe 路径。"
         actions={
           <>
-            <Button variant="secondary" onClick={checkUpdates} data-testid="check-updates">
+            <Button variant="secondary" onClick={checkUpdates} data-testid="check-updates" disabled={checkingUpdates}>
               <RefreshCw className="h-4 w-4" />
               检测更新
             </Button>
@@ -371,6 +589,17 @@ export function Components() {
           </>
         }
       />
+
+      {componentsLoading && (
+        <div data-testid="components-loading" className="mb-4 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2 text-[12px] text-muted">
+          正在读取组件状态…
+        </div>
+      )}
+      {componentsError && (
+        <div data-testid="components-error" className="mb-4 rounded-md border border-error/40 bg-error/10 px-3 py-2 text-[12px] text-error">
+          组件状态读取失败：{componentsError}
+        </div>
+      )}
 
       {/* ---- global component repository ---- */}
       <Card className="mb-4 p-5" data-testid="component-root-card">
@@ -470,10 +699,11 @@ export function Components() {
         {components.map((c) => {
           const task = tasks.find((t) => t.id === c.id)
           const isDownloading = task?.status === 'downloading'
+          const taskFailed = task?.status === 'error'
           const Icon = c.icon
           const overridePath = (config.componentPaths[c.id] ?? '').trim()
           const hasOverride = overridePath.length > 0
-          const displayPath = hasOverride ? overridePath : managedExePath(rootLabel, c.path)
+          const displayPath = componentPathOf(c)
           const owner = COMPONENT_OWNERS[c.id]
           const ownerId = owner.kind === 'plugin' ? owner.pluginId : null
           const ownerMeta = ownerId ? PLUGIN_INDEX_BY_ID[ownerId] : null
@@ -511,7 +741,7 @@ export function Components() {
                     </div>
                     <div className="mt-0.5 truncate text-[12px] text-muted">
                       {c.description}
-                      {typeof c.port === 'number' && ` · 端口 ${c.port}`}
+                      {typeof c.port === 'number' && !c.description.includes(`端口 ${c.port}`) && ` · 端口 ${c.port}`}
                     </div>
                     <div
                       data-testid={`component-owner-${c.id}`}
@@ -533,7 +763,7 @@ export function Components() {
                       )}
                     </div>
                     {isDownloading && task && (
-                      <div className="mt-1.5 flex max-w-[230px] items-center gap-2">
+                      <div data-testid={`component-progress-${c.id}`} className="mt-1.5 flex max-w-[230px] items-center gap-2">
                         <Progress value={task.pct} className="flex-1" height={4} />
                         <span className="ut-tnum w-9 shrink-0 text-right font-mono text-[11px] text-muted">
                           {Math.round(task.pct)}%
@@ -548,8 +778,10 @@ export function Components() {
                   {c.updatable && c.latest && <div className="mt-0.5 text-[11px] text-muted">最新 {c.latest}</div>}
                 </div>
 
-                <div>
-                  {isDownloading ? (
+                <div data-testid={`component-state-${c.id}`}>
+                  {taskFailed ? (
+                    <Badge tone="error">下载失败</Badge>
+                  ) : isDownloading ? (
                     <Badge tone="warning">下载中</Badge>
                   ) : c.running ? (
                     <Badge tone="success" dot>
@@ -557,6 +789,11 @@ export function Components() {
                     </Badge>
                   ) : !c.installed ? (
                     <Badge tone="outline">未安装</Badge>
+                  ) : c.source === 'custom' ? (
+                    <span className="flex flex-wrap items-center gap-1">
+                      <Badge tone="teal">已安装（本机路径）</Badge>
+                      {c.updatable && <Badge tone="warning">可更新</Badge>}
+                    </span>
                   ) : c.updatable ? (
                     <span className="flex flex-wrap items-center gap-1">
                       <Badge>已安装</Badge>
@@ -777,13 +1014,16 @@ export function Components() {
                 {tasks.map((t) => {
                   const etaSec = Math.max(0, Math.ceil((t.totalMB * (1 - t.pct / 100)) / Math.max(t.speed, 0.1)))
                   const done = t.status === 'done'
+                  const failed = t.status === 'error'
                   return (
                     <div key={t.id} className="px-5 py-4" data-testid={`download-task-${t.id}`}>
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex min-w-0 items-center gap-2">
                           <span className="text-[13.5px] font-medium text-ink">{t.name}</span>
                           <span className="truncate font-mono text-[12px] text-muted">{t.path}</span>
-                          {done ? (
+                          {failed ? (
+                            <Badge tone="error">下载失败</Badge>
+                          ) : done ? (
                             <Badge tone="success" dot>
                               已完成
                             </Badge>
@@ -794,20 +1034,24 @@ export function Components() {
                         <span className="ut-tnum shrink-0 font-mono text-[13px] text-ink">{Math.round(t.pct)}%</span>
                       </div>
                       <div className="mt-2 flex items-center gap-3">
-                        <Progress value={t.pct} tone={done ? 'success' : 'primary'} className="flex-1" height={6} />
+                        <Progress value={t.pct} tone={failed ? 'error' : done ? 'success' : 'primary'} className="flex-1" height={6} />
                       </div>
                       <div className="mt-1.5 flex items-center gap-4 text-[12px] text-muted">
-                        <span className="ut-tnum">
-                          {done ? `已写入 ${t.totalMB} MB` : `${(t.totalMB * (t.pct / 100)).toFixed(1)} / ${t.totalMB} MB`}
+                        <span className={cn('ut-tnum', failed && 'text-error')}>
+                          {failed
+                            ? `下载失败：${t.error || '未知错误'}`
+                            : done
+                              ? `已写入 ${t.totalMB} MB`
+                              : `${(t.totalMB * (t.pct / 100)).toFixed(1)} / ${t.totalMB} MB`}
                         </span>
-                        {!done && (
+                        {!done && !failed && (
                           <>
                             <span className="ut-tnum">速度 {t.speed.toFixed(1)} MB/s</span>
                             <span className="ut-tnum">ETA {etaSec} 秒</span>
                           </>
                         )}
                         <span className="ml-auto">
-                          {done ? (
+                          {done || failed ? (
                             <button type="button" onClick={() => dismissTask(t.id)} className="text-[12px] text-muted underline-offset-2 hover:text-ink hover:underline">
                               移除记录
                             </button>

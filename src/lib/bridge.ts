@@ -45,6 +45,18 @@ export interface ComponentStatus {
   license?: string | null
   requiresPlugin?: string | null
   isolatedProcess?: boolean
+  /** Phase 2B: where the executable was found (`custom` | `managed` | `missing`). */
+  source?: string
+  /** Phase 2B: true when `componentPaths[id]` supplied the path. */
+  localOverride?: boolean
+  /** Phase 2B: version actually reported by the binary itself. */
+  detectedVersion?: string | null
+  /** Phase 2B: `detected` | `manifest` | `none`. */
+  versionSource?: string
+  /** Phase 2B: `installed-local` | `installed` | `missing`. */
+  installState?: string
+  /** Phase 2B: last download/extraction error for this component. */
+  downloadError?: string | null
 }
 
 export interface PluginView {
@@ -156,6 +168,8 @@ export interface CampusAuthStatus {
   retryCount: number
   nextRetryMs: number
   message: string
+  /** 最近一次登录被网关明确「业务拒登」（success:false）时置 true。 */
+  businessRejected?: boolean
 }
 
 export interface CampusTemplatePair {
@@ -179,6 +193,12 @@ export interface CampusAuthTemplate {
   query: CampusTemplatePair[]
   form: CampusTemplatePair[]
   successRules: CampusSuccessRule[]
+  /** 网关协议预设：`drcom` | `sangfor` | `custom`。 */
+  presetId?: string
+  /** 注销请求 URL；留空 = 复用登录 url。 */
+  logoutUrl?: string
+  /** 注销请求表单参数；留空 = 默认 opr=logout。 */
+  logoutForm?: CampusTemplatePair[]
 }
 
 export interface StartupItem {
@@ -244,6 +264,412 @@ export interface HostsApplyResult {
   output?: unknown
 }
 
+/* -------------------------------------------------------------------------- */
+/* Phase 2B — 系统代理 / Aria2 / 视频下载 / 音乐解锁 / 组件升级 / 校园网诊断     */
+/* -------------------------------------------------------------------------- */
+
+export interface TrafficSample {
+  up: number
+  down: number
+}
+
+export interface ProxyNodeInfo {
+  name: string
+  protocol: string
+  latencyMs?: number | null
+  alive: boolean
+  group?: string | null
+}
+
+export interface ProxyGroupInfo {
+  name: string
+  kind: string
+  now: string
+  all: string[]
+}
+
+export interface ClashProxySnapshot {
+  nodes: ProxyNodeInfo[]
+  groups: ProxyGroupInfo[]
+}
+
+export interface SubscriptionProfile {
+  id: string
+  name: string
+  url: string
+  /** `url`（远程订阅）或 `local`（本地 YAML 导入）。 */
+  kind: string
+  updatedAtMs: number
+  nodeCount?: number | null
+  sourcePath?: string | null
+}
+
+export type SubscriptionProfileInput = Partial<SubscriptionProfile> & {
+  name?: string
+  url?: string
+  yaml?: string
+}
+
+export interface ProxyState {
+  running: boolean
+  systemProxyEnabled: boolean
+  tunEnabled: boolean
+  mode: string
+  selectedNode: string
+  selectedGroup: string
+  profileId: string
+  profileName: string
+  mixedPort: number
+  httpPort: number
+  socksPort: number
+  externalControllerPort: number
+  externalController: string
+  nodes: ProxyNodeInfo[]
+  groups: ProxyGroupInfo[]
+  traffic: TrafficSample
+  lastError?: string | null
+  staleBackup: boolean
+  helperAvailable: boolean
+  pid?: number | null
+  startedAtMs?: number | null
+  updatedAtMs: number
+}
+
+export interface WinInetProxySnapshot {
+  proxyEnable?: number | null
+  proxyServer?: string | null
+  proxyOverride?: string | null
+  autoConfigUrl?: string | null
+  autoDetect?: number | null
+  capturedAtMs: number
+  target?: string | null
+}
+
+export interface Aria2File {
+  index: number
+  path: string
+  length: number
+  completedLength: number
+  selected: boolean
+}
+
+export interface Aria2Task {
+  gid: string
+  status: string
+  name: string
+  totalLength: number
+  completedLength: number
+  downloadSpeed: number
+  uploadSpeed: number
+  connections: number
+  numSeeders: number
+  dir: string
+  errorMessage: string
+  files: Aria2File[]
+  url?: string | null
+  isBt?: boolean | null
+  createdAt?: number | null
+}
+
+export interface Aria2GlobalStat {
+  downloadSpeed: number
+  uploadSpeed: number
+  numActive: number
+  numWaiting: number
+  numStopped: number
+  numStoppedTotal: number
+}
+
+export interface Aria2State {
+  mode: string
+  rpcUrl: string
+  rpcPort: number
+  preferredPort: number
+  portShifted: boolean
+  processRunning: boolean
+  available: boolean
+  lastError?: string | null
+  version?: string | null
+  loadedTrackerCount: number
+  pid?: number | null
+  downloadSpeed: number
+  uploadSpeed: number
+  numActive: number
+  numWaiting: number
+  numStopped: number
+  taskCount: number
+}
+
+export interface AddUriRequest {
+  url: string
+  headers?: string[] | null
+  referer?: string | null
+  userAgent?: string | null
+  cookie?: string | null
+  dir?: string | null
+  out?: string | null
+  filename?: string | null
+}
+
+export interface TrackerSyncResult {
+  count: number
+  trackers: string[]
+  urls: string[]
+  persistedPath: string
+  applied: boolean
+  errors: string[]
+  joined: string
+}
+
+export type Aria2TaskAction = 'pause' | 'unpause' | 'remove' | 'forceRemove'
+
+export interface VideoFormat {
+  formatId: string
+  ext: string
+  resolution: string
+  width?: number | null
+  height?: number | null
+  fps?: number | null
+  vcodec?: string | null
+  acodec?: string | null
+  filesize?: number | null
+  filesizeApprox?: number | null
+  tbr?: number | null
+  protocol?: string | null
+  note?: string | null
+  qualityLabel?: string | null
+  hasVideo: boolean
+  hasAudio: boolean
+}
+
+export interface SubtitleTrack {
+  lang: string
+  name: string
+  ext: string
+  isAuto: boolean
+}
+
+export interface VideoInfo {
+  id: string
+  title: string
+  description: string
+  uploader: string
+  uploaderUrl?: string | null
+  durationSec: number
+  thumbnail?: string | null
+  viewCount?: number | null
+  likeCount?: number | null
+  isLive: boolean
+  formats: VideoFormat[]
+  subtitles: SubtitleTrack[]
+  webpageUrl?: string | null
+  uploadDate?: string | null
+  durationString?: string | null
+  commentCount?: number | null
+  channelFollowerCount?: number | null
+  tags: string[]
+}
+
+export interface VideoProgress {
+  percent: number
+  downloadSpeedBps: number
+  etaSec?: number | null
+  downloadedBytes: number
+  totalBytes: number
+}
+
+export interface VideoTask {
+  id: string
+  url: string
+  title: string
+  thumbnail?: string | null
+  status: string
+  progress: VideoProgress
+  filePath?: string | null
+  fileSize?: number | null
+  formatSummary: string
+  subtitleLangs: string[]
+  error?: string | null
+  createdAtMs: number
+  startedAtMs?: number | null
+  finishedAtMs?: number | null
+  /** Rust `#[serde(skip)]`：不随队列事件序列化，仅供本地快照用。 */
+  log?: string[]
+}
+
+export interface VideoEngineStatus {
+  available: boolean
+  version?: string | null
+  path?: string | null
+  ffmpegAvailable: boolean
+  ffmpegPath?: string | null
+  message: string
+  pluginEnabled: boolean
+}
+
+export interface VideoDownloadRequest {
+  url: string
+  title?: string | null
+  thumbnail?: string | null
+  formatId?: string | null
+  quality?: string | null
+  audioOnly: boolean
+  container: string
+  embedSubs?: boolean | null
+  embedThumbnail?: boolean | null
+  embedMetadata?: boolean | null
+  subtitleLangs: string[]
+  outputDir?: string | null
+}
+
+export interface VideoLogEvent {
+  taskId: string
+  line: string
+  level: string
+  stream: string
+  timestampMs: number
+}
+
+export interface NcmTask {
+  id: string
+  sourcePath: string
+  outputPath?: string | null
+  status: string
+  fileName: string
+  /** UI 别名：与 fileName 相同。 */
+  name: string
+  /** UI 别名：`32.4 MB` 这样的显示文本。 */
+  size: string
+  /** UI 别名：MB 数值（保留 1 位小数）。 */
+  sizeMB: number
+  /** UI 别名：同 outputPath（没有则空串）。 */
+  output: string
+  durationMs?: number | null
+  message?: string | null
+  error?: string | null
+  /** 0..=100 的粗粒度进度。 */
+  progress: number
+  addedAtMs: number
+  startedAtMs?: number | null
+  finishedAtMs?: number | null
+  keepMetadata: boolean
+  keepCover: boolean
+}
+
+export interface NcmEngineStatus {
+  pluginEnabled: boolean
+  installed: boolean
+  componentPath?: string | null
+  componentSource: string
+  version?: string | null
+  running: boolean
+  threads: number
+  queueTotal: number
+  queueWaiting: number
+  queueDecrypting: number
+  queueDone: number
+  queueFailed: number
+  conflictPolicy: string
+  keepMetadata: boolean
+  keepCover: boolean
+  notes: string[]
+}
+
+export interface ComponentProgress {
+  id: string
+  phase: string
+  downloaded: number
+  total: number
+  percent: number
+  speedBps: number
+  etaSec: number
+  message?: string
+}
+
+export interface ResolvedComponent {
+  id: string
+  path: string | null
+  installed: boolean
+  source: string
+  version: string | null
+  versionSource: string
+}
+
+export interface PresetInfo {
+  id: string
+  name: string
+  description: string
+  template?: CampusAuthTemplate | null
+  defaultGateway?: string | null
+}
+
+export interface ProbeUrlPreset {
+  id: string
+  name: string
+  url: string
+}
+
+export interface CampusAuthNetworkSettings {
+  probeUrl: string
+  boundInterface?: string | null
+}
+
+export interface NetworkAdapterInfo {
+  friendlyName: string
+  description: string
+  ipv4: string
+  isUp: boolean
+  isVirtual: boolean
+  isRndis: boolean
+  recommended: boolean
+  ifIndex: number
+}
+
+export interface ProbeUrlResult {
+  url: string
+  /** "online" | "captive_portal" | "offline" */
+  outcome: string
+  statusCode?: number | null
+  location?: string | null
+  error?: string | null
+  elapsedMs: number
+}
+
+export interface DiagnoseFormField {
+  name: string
+  valueMasked: string
+}
+
+export interface DiagnoseProbeReport {
+  boundInterface?: string | null
+  boundInterfaceIpv4?: string | null
+  localIpv4: string
+  noProxy: boolean
+  probeUrl: string
+  results: ProbeUrlResult[]
+  failReason?: string | null
+  adapters: NetworkAdapterInfo[]
+}
+
+export interface DiagnoseLoginReport {
+  attempted: boolean
+  failReason?: string | null
+  boundInterface?: string | null
+  localIpv4: string
+  noProxy: boolean
+  accountMasked: string
+  url: string
+  method: string
+  headerKeys: string[]
+  formFieldNames: string[]
+  formFields: DiagnoseFormField[]
+  httpStatus?: number | null
+  decodedBody: string
+  parsedSuccess?: boolean | null
+  message: string
+  elapsedMs: number
+}
+
 /** Tauri v2 injects __TAURI_INTERNALS__ into the WebView; a plain browser has none. */
 export function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -284,6 +710,12 @@ const memoryComponents = [
   path: null,
   sizeBytes: null,
   sha256: null,
+  source: ['ffmpeg', 'pandoc'].includes(String(id)) ? 'missing' : 'managed',
+  localOverride: false,
+  detectedVersion: ['ffmpeg', 'pandoc'].includes(String(id)) ? null : String(version),
+  versionSource: ['ffmpeg', 'pandoc'].includes(String(id)) ? 'none' : 'manifest',
+  installState: ['ffmpeg', 'pandoc'].includes(String(id)) ? 'missing' : 'installed',
+  downloadError: null,
 }))
 
 const memoryPlugins: PluginView[] = PLUGIN_ROUTE_KEYS.map((key) => {
@@ -599,6 +1031,335 @@ function normalizeHostsApplyResult(raw: unknown): HostsApplyResult {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* Phase 2B browser-demo fixtures (proxy / aria2 / video / ncm / diagnostics)  */
+/* -------------------------------------------------------------------------- */
+
+const PROXY_DEMO_NODE_TABLE: Array<{ name: string; protocol: string; latencyMs: number }> = [
+  { name: '香港 01', protocol: 'hysteria2', latencyMs: 42 },
+  { name: '日本 东京', protocol: 'vless', latencyMs: 68 },
+  { name: '新加坡 01', protocol: 'trojan', latencyMs: 89 },
+  { name: '美国 洛杉矶', protocol: 'hysteria2', latencyMs: 156 },
+  { name: '台湾 台北', protocol: 'shadowsocks', latencyMs: 52 },
+  { name: '韩国 首尔', protocol: 'vless', latencyMs: 74 },
+  { name: '德国 法兰克福', protocol: 'trojan', latencyMs: 212 },
+  { name: '香港 02', protocol: 'shadowsocks', latencyMs: 55 },
+  { name: '英国 伦敦', protocol: 'vless', latencyMs: 198 },
+  { name: '日本 大阪', protocol: 'hysteria2', latencyMs: 61 },
+]
+
+function createMockProxyState(): ProxyState {
+  const nodes: ProxyNodeInfo[] = PROXY_DEMO_NODE_TABLE.map((node) => ({ ...node, alive: true, group: 'Proxy' }))
+  const names = nodes.map((node) => node.name)
+  return {
+    running: true,
+    systemProxyEnabled: true,
+    tunEnabled: false,
+    mode: 'rule',
+    selectedNode: '香港 01',
+    selectedGroup: 'Proxy',
+    profileId: 'demo',
+    profileName: '演示订阅',
+    mixedPort: 7890,
+    httpPort: 7891,
+    socksPort: 7892,
+    externalControllerPort: 9090,
+    externalController: '127.0.0.1:9090',
+    nodes,
+    groups: [
+      { name: 'Proxy', kind: 'Selector', now: '香港 01', all: [...names, 'DIRECT'] },
+      { name: 'Auto', kind: 'URLTest', now: '香港 01', all: [...names] },
+      { name: 'GLOBAL', kind: 'Selector', now: 'Proxy', all: ['Proxy', 'Auto', 'DIRECT'] },
+    ],
+    traffic: { up: 1200000, down: 8400000 },
+    lastError: null,
+    staleBackup: false,
+    helperAvailable: false,
+    pid: 4820,
+    startedAtMs: Date.now() - 3600000,
+    updatedAtMs: Date.now(),
+  }
+}
+
+let mockProxyState: ProxyState = createMockProxyState()
+let mockProxySubscriptions: SubscriptionProfile[] = []
+
+function cloneMockProxyState(): ProxyState {
+  return {
+    ...mockProxyState,
+    nodes: mockProxyState.nodes.map((node) => ({ ...node })),
+    groups: mockProxyState.groups.map((group) => ({ ...group, all: [...group.all] })),
+    traffic: { ...mockProxyState.traffic },
+  }
+}
+
+function updateMockProxyState(patch: Partial<ProxyState>): ProxyState {
+  mockProxyState = { ...mockProxyState, ...patch, updatedAtMs: Date.now() }
+  return cloneMockProxyState()
+}
+
+function countMockYamlNodes(text: string): number {
+  return text.match(/^\s*-?\s*name\s*:/gm)?.length ?? 0
+}
+
+let mockAria2State: Aria2State = {
+  mode: 'managed',
+  rpcUrl: 'http://127.0.0.1:6800/jsonrpc',
+  rpcPort: 6800,
+  preferredPort: 6800,
+  portShifted: false,
+  processRunning: true,
+  available: true,
+  lastError: null,
+  version: '1.37.0',
+  loadedTrackerCount: 3,
+  pid: 6632,
+  downloadSpeed: 12400000,
+  uploadSpeed: 320000,
+  numActive: 1,
+  numWaiting: 1,
+  numStopped: 1,
+  taskCount: 3,
+}
+
+let mockAria2Tasks: Aria2Task[] = [
+  {
+    gid: 'a1b2c3d4e5f6',
+    status: 'active',
+    name: 'ubuntu-24.04.3-desktop-amd64.iso',
+    totalLength: 6_000_000_000,
+    completedLength: 3_600_000_000,
+    downloadSpeed: 12400000,
+    uploadSpeed: 320000,
+    connections: 16,
+    numSeeders: 0,
+    dir: 'D:\\Downloads',
+    errorMessage: '',
+    files: [{ index: 1, path: 'D:\\Downloads\\ubuntu-24.04.3-desktop-amd64.iso', length: 6_000_000_000, completedLength: 3_600_000_000, selected: true }],
+    url: 'https://releases.ubuntu.com/24.04/ubuntu-24.04.3-desktop-amd64.iso',
+    isBt: false,
+    createdAt: Date.now() - 180000,
+  },
+  {
+    gid: 'b2c3d4e5f6a1',
+    status: 'waiting',
+    name: 'debian-13.1.0-amd64-netinst.iso',
+    totalLength: 700_000_000,
+    completedLength: 0,
+    downloadSpeed: 0,
+    uploadSpeed: 0,
+    connections: 0,
+    numSeeders: 0,
+    dir: 'D:\\Downloads',
+    errorMessage: '',
+    files: [{ index: 1, path: 'D:\\Downloads\\debian-13.1.0-amd64-netinst.iso', length: 700_000_000, completedLength: 0, selected: true }],
+    url: 'https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-13.1.0-amd64-netinst.iso',
+    isBt: false,
+    createdAt: Date.now() - 90000,
+  },
+  {
+    gid: 'c3d4e5f6a1b2',
+    status: 'complete',
+    name: 'useful-tool-demo.zip',
+    totalLength: 48_000_000,
+    completedLength: 48_000_000,
+    downloadSpeed: 0,
+    uploadSpeed: 0,
+    connections: 0,
+    numSeeders: 0,
+    dir: 'D:\\Downloads',
+    errorMessage: '',
+    files: [{ index: 1, path: 'D:\\Downloads\\useful-tool-demo.zip', length: 48_000_000, completedLength: 48_000_000, selected: true }],
+    url: 'https://example.com/useful-tool-demo.zip',
+    isBt: false,
+    createdAt: Date.now() - 3600000,
+  },
+]
+
+let mockAria2Seq = 0
+
+const MOCK_TRACKER_URLS: string[] = [
+  'https://tracker.opentrackr.org:1337/announce',
+  'udp://tracker.opentrackr.org:1337/announce',
+  'https://tracker.torrent.eu.org/announce',
+]
+
+function cloneMockAria2Task(task: Aria2Task): Aria2Task {
+  return { ...task, files: task.files.map((file) => ({ ...file })) }
+}
+
+function syncMockAria2Counts(): void {
+  mockAria2State = {
+    ...mockAria2State,
+    taskCount: mockAria2Tasks.length,
+    numActive: mockAria2Tasks.filter((task) => task.status === 'active').length,
+    numWaiting: mockAria2Tasks.filter((task) => task.status === 'waiting' || task.status === 'paused').length,
+    numStopped: mockAria2Tasks.filter((task) => task.status === 'complete' || task.status === 'error' || task.status === 'removed').length,
+  }
+}
+
+function applyMockAria2Action(gid: string, action: string): void {
+  const normalized = action.trim().toLowerCase().replace(/_/g, '-')
+  if (normalized === 'remove' || normalized === 'force-remove' || normalized === 'forceremove') {
+    mockAria2Tasks = mockAria2Tasks.filter((task) => task.gid !== gid)
+  } else if (normalized === 'pause') {
+    mockAria2Tasks = mockAria2Tasks.map((task) => (task.gid === gid ? { ...task, status: 'paused', downloadSpeed: 0 } : task))
+  } else if (normalized === 'unpause' || normalized === 'resume' || normalized === 'start' || normalized === 'continue') {
+    mockAria2Tasks = mockAria2Tasks.map((task) => (task.gid === gid ? { ...task, status: 'active' } : task))
+  }
+  syncMockAria2Counts()
+}
+
+let mockVideoEngineStatus: VideoEngineStatus = {
+  available: true,
+  version: '2026.12.12',
+  path: 'D:\\UsefulTool\\bin\\ytdlp\\yt-dlp.exe',
+  ffmpegAvailable: true,
+  ffmpegPath: 'D:\\UsefulTool\\bin\\ffmpeg\\ffmpeg.exe',
+  message: 'yt-dlp 2026.12.12 已就绪；FFmpeg 已就绪',
+  pluginEnabled: true,
+}
+
+let mockVideoQueue: VideoTask[] = []
+let mockVideoSeq = 0
+
+function cloneMockVideoTask(task: VideoTask): VideoTask {
+  return { ...task, progress: { ...task.progress }, subtitleLangs: [...task.subtitleLangs] }
+}
+
+function buildMockVideoInfo(url: string): VideoInfo {
+  return {
+    id: 'demo-video-001',
+    title: 'Useful Tool 演示视频：一次把下载流程讲清楚',
+    description: '浏览器演示模式的 VideoInfo 样例数据',
+    uploader: 'Useful Tool 演示频道',
+    uploaderUrl: null,
+    durationSec: 254,
+    thumbnail: null,
+    viewCount: 128000,
+    likeCount: 9600,
+    isLive: false,
+    formats: [
+      { formatId: '313', ext: 'webm', resolution: '2160p', width: 3840, height: 2160, fps: 60, vcodec: 'vp9', acodec: null, filesize: 248000000, filesizeApprox: null, tbr: 4400, protocol: 'https', note: null, qualityLabel: '2160p', hasVideo: true, hasAudio: false },
+      { formatId: '137', ext: 'mp4', resolution: '1080p', width: 1920, height: 1080, fps: 30, vcodec: 'avc1.640028', acodec: null, filesize: 84800000, filesizeApprox: null, tbr: 2500, protocol: 'https', note: null, qualityLabel: '1080p', hasVideo: true, hasAudio: false },
+      { formatId: '22', ext: 'mp4', resolution: '720p', width: 1280, height: 720, fps: 30, vcodec: 'avc1', acodec: 'mp4a', filesize: 42100000, filesizeApprox: null, tbr: 1300, protocol: 'https', note: null, qualityLabel: '720p', hasVideo: true, hasAudio: true },
+      { formatId: '140', ext: 'm4a', resolution: 'audio', width: null, height: null, fps: null, vcodec: null, acodec: 'mp4a.40.2', filesize: 6200000, filesizeApprox: null, tbr: 129, protocol: 'https', note: null, qualityLabel: '仅音频', hasVideo: false, hasAudio: true },
+    ],
+    subtitles: [
+      { lang: 'zh-CN', name: '中文（自动生成）', ext: 'vtt', isAuto: true },
+      { lang: 'en', name: 'English (auto-generated)', ext: 'vtt', isAuto: true },
+    ],
+    webpageUrl: url,
+    uploadDate: '20261225',
+    durationString: '04:14',
+    commentCount: 320,
+    channelFollowerCount: 52000,
+    tags: ['演示', '视频下载'],
+  }
+}
+
+let mockNcmQueue: NcmTask[] = []
+let mockNcmSeq = 0
+
+function cloneMockNcmTask(task: NcmTask): NcmTask {
+  return { ...task }
+}
+
+function buildMockNcmTask(sourcePath: string): NcmTask {
+  mockNcmSeq += 1
+  const fileName = sourcePath.split(/[\\/]/).pop() || `未命名-${mockNcmSeq}.ncm`
+  const sizeMB = Math.round((18.2 + mockNcmSeq * 7.1) * 10) / 10
+  return {
+    id: `ncm-demo-${mockNcmSeq}`,
+    sourcePath,
+    outputPath: null,
+    status: 'waiting',
+    fileName,
+    name: fileName,
+    size: `${sizeMB.toFixed(1)} MB`,
+    sizeMB,
+    output: '',
+    durationMs: null,
+    message: null,
+    error: null,
+    progress: 0,
+    addedAtMs: Date.now(),
+    startedAtMs: null,
+    finishedAtMs: null,
+    keepMetadata: true,
+    keepCover: true,
+  }
+}
+
+function buildMockNcmEngineStatus(): NcmEngineStatus {
+  const count = (status: string): number => mockNcmQueue.filter((task) => task.status === status).length
+  return {
+    pluginEnabled: true,
+    installed: true,
+    componentPath: 'D:\\UsefulTool\\bin\\ncmdump\\ncmdump.exe',
+    componentSource: 'managed',
+    version: '2.0.1',
+    running: mockNcmQueue.some((task) => task.status === 'decrypting'),
+    threads: 4,
+    queueTotal: mockNcmQueue.length,
+    queueWaiting: count('waiting'),
+    queueDecrypting: count('decrypting'),
+    queueDone: count('done'),
+    queueFailed: count('failed'),
+    conflictPolicy: 'rename',
+    keepMetadata: true,
+    keepCover: true,
+    notes: [
+      'ncmdump v2.0.1 固定写入 metadata/cover',
+      '线程并发由本程序 worker 池实现（threads 1–32）',
+      '冲突策略 skip / overwrite / rename 由本程序落盘前处理',
+    ],
+  }
+}
+
+let mockCampusAuthNetworkSettings: CampusAuthNetworkSettings = {
+  probeUrl: 'http://www.gstatic.com/generate_204',
+  boundInterface: null,
+}
+
+const MOCK_NETWORK_ADAPTERS: NetworkAdapterInfo[] = [
+  { friendlyName: '以太网', description: 'Intel(R) Ethernet Connection', ipv4: '192.168.1.23', isUp: true, isVirtual: false, isRndis: false, recommended: true, ifIndex: 12 },
+  { friendlyName: 'WLAN', description: 'Intel(R) Wi-Fi 6 AX201', ipv4: '192.168.1.88', isUp: true, isVirtual: false, isRndis: false, recommended: true, ifIndex: 16 },
+]
+
+function buildMockCampusPresets(): PresetInfo[] {
+  const drcom = cloneCampusAuthTemplate(makeDefaultCampusAuthTemplate())
+  drcom.presetId = 'drcom'
+  const sangfor = cloneCampusAuthTemplate(makeDefaultCampusAuthTemplate())
+  sangfor.id = 'sangfor-default'
+  sangfor.name = '深信服 AC 默认模板'
+  sangfor.url = 'http://1.1.1.4/ac_portal/login.php'
+  sangfor.presetId = 'sangfor'
+  return [
+    {
+      id: 'drcom',
+      name: 'Dr.COM Web Portal',
+      description: '中国电信 Dr.COM Web Portal 默认模板（字段可按学校 cURL 抓包覆盖）',
+      template: drcom,
+      defaultGateway: null,
+    },
+    {
+      id: 'sangfor',
+      name: '深信服 AC',
+      description: '深信服上网行为管理 AC 门户（ac_portal/login.php，密码 RC4 加密）',
+      template: sangfor,
+      defaultGateway: 'http://1.1.1.4',
+    },
+    {
+      id: 'custom',
+      name: '自定义模板',
+      description: '保留当前模板，自行编辑或 cURL 抓包导入',
+      template: null,
+      defaultGateway: null,
+    },
+  ]
+}
+
 const mockListeners = new Map<string, Set<(payload: unknown) => void>>()
 
 export function emitMockEvent(event: string, payload: unknown): void {
@@ -637,6 +1398,8 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
       return memoryComponents
     case 'components_download':
       return memoryComponents.find((c) => c.id === args?.id) ?? null
+    case 'components_cancel_download':
+      return true
     case 'plugins_list':
       return memoryPlugins
     case 'plugin_validate_json':
@@ -830,6 +1593,485 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
     case 'hosts_read_current':
     case 'network_read_system_hosts':
       return networkSystemHosts
+    /* ------------------------------ Phase 2B proxy ------------------------------ */
+    case 'proxy_get_state':
+      return cloneMockProxyState()
+    case 'proxy_start':
+      return updateMockProxyState({
+        running: true,
+        pid: mockProxyState.pid ?? 4820,
+        startedAtMs: mockProxyState.startedAtMs ?? Date.now() - 3600000,
+        lastError: null,
+      })
+    case 'proxy_stop':
+      return updateMockProxyState({ running: false, pid: null, startedAtMs: null, systemProxyEnabled: false })
+    case 'proxy_restart':
+      return updateMockProxyState({ running: true, pid: 4820, startedAtMs: Date.now(), lastError: null })
+    case 'proxy_set_mode': {
+      const mode = String(args?.mode ?? 'rule').trim().toLowerCase() || 'rule'
+      return updateMockProxyState({ mode })
+    }
+    case 'proxy_select_node': {
+      const group = String(args?.group ?? '')
+      const name = String(args?.name ?? '')
+      mockProxyState = {
+        ...mockProxyState,
+        selectedGroup: group || mockProxyState.selectedGroup,
+        selectedNode: name || mockProxyState.selectedNode,
+        groups: mockProxyState.groups.map((item) => (item.name === group ? { ...item, now: name } : item)),
+        updatedAtMs: Date.now(),
+      }
+      return cloneMockProxyState()
+    }
+    case 'proxy_delay_test': {
+      const group = typeof args?.group === 'string' && args.group ? args.group : null
+      const groupNames = group ? (mockProxyState.groups.find((item) => item.name === group)?.all ?? []) : null
+      mockProxyState = {
+        ...mockProxyState,
+        nodes: mockProxyState.nodes.map((node) =>
+          groupNames && !groupNames.includes(node.name)
+            ? node
+            : { ...node, latencyMs: Math.round(20 + Math.random() * 180), alive: true },
+        ),
+        updatedAtMs: Date.now(),
+      }
+      return mockProxyState.nodes
+        .filter((node) => !groupNames || groupNames.includes(node.name))
+        .map((node) => ({ ...node }))
+    }
+    case 'proxy_refresh_state':
+      return updateMockProxyState({})
+    case 'proxy_set_system_proxy':
+      return updateMockProxyState({ systemProxyEnabled: Boolean(args?.enabled), staleBackup: false, lastError: null })
+    case 'proxy_set_tun':
+      return updateMockProxyState({ tunEnabled: Boolean(args?.enabled), lastError: null })
+    case 'proxy_cleanup_stale':
+      return updateMockProxyState({ staleBackup: false, systemProxyEnabled: false, lastError: null })
+    case 'proxy_subscriptions_list':
+      return mockProxySubscriptions.map((profile) => ({ ...profile }))
+    case 'proxy_subscription_save': {
+      const profileInput = (args?.profile ?? {}) as Partial<SubscriptionProfile> & { yaml?: string }
+      const id = (typeof args?.id === 'string' ? args.id : undefined) || profileInput.id || `sub-demo-${mockProxySubscriptions.length + 1}`
+      const yaml = typeof args?.yaml === 'string' ? args.yaml : profileInput.yaml
+      const name = (typeof args?.name === 'string' ? args.name : undefined) ?? profileInput.name ?? '未命名订阅'
+      const url = (typeof args?.url === 'string' ? args.url : undefined) ?? profileInput.url ?? ''
+      const next: SubscriptionProfile = {
+        id,
+        name,
+        url,
+        kind: yaml ? 'local' : profileInput.kind || (url ? 'url' : 'local'),
+        updatedAtMs: Date.now(),
+        nodeCount: yaml ? countMockYamlNodes(yaml) : profileInput.nodeCount ?? null,
+        sourcePath: profileInput.sourcePath ?? null,
+      }
+      const index = mockProxySubscriptions.findIndex((item) => item.id === id)
+      if (index >= 0) mockProxySubscriptions[index] = next
+      else mockProxySubscriptions.push(next)
+      return { ...next }
+    }
+    case 'proxy_subscription_delete': {
+      const id = String(args?.id ?? '')
+      mockProxySubscriptions = mockProxySubscriptions.filter((item) => item.id !== id)
+      if (mockProxyState.profileId === id) {
+        mockProxyState = { ...mockProxyState, profileId: '', profileName: '' }
+      }
+      return mockProxySubscriptions.map((profile) => ({ ...profile }))
+    }
+    case 'proxy_subscription_select': {
+      const id = String(args?.id ?? '')
+      const found = mockProxySubscriptions.find((item) => item.id === id)
+      if (!found) throw new Error(`E_SUBSCRIPTION_NOT_FOUND: 找不到订阅 ${id}`)
+      mockProxyState = { ...mockProxyState, profileId: found.id, profileName: found.name, updatedAtMs: Date.now() }
+      return { ...found }
+    }
+    case 'proxy_subscription_update': {
+      const id = String(args?.id ?? '')
+      const index = mockProxySubscriptions.findIndex((item) => item.id === id)
+      if (index < 0) throw new Error(`E_SUBSCRIPTION_NOT_FOUND: 找不到订阅 ${id}`)
+      const next = { ...mockProxySubscriptions[index], updatedAtMs: Date.now() }
+      mockProxySubscriptions[index] = next
+      return { ...next }
+    }
+    case 'proxy_import_yaml': {
+      const name = String(args?.name ?? '本地 YAML')
+      const content = String(args?.content ?? '')
+      const next: SubscriptionProfile = {
+        id: `sub-demo-${mockProxySubscriptions.length + 1}`,
+        name,
+        url: '',
+        kind: 'local',
+        updatedAtMs: Date.now(),
+        nodeCount: countMockYamlNodes(content),
+        sourcePath: null,
+      }
+      mockProxySubscriptions.push(next)
+      return { ...next }
+    }
+    /* ---------------------------- Phase 2B downloader --------------------------- */
+    case 'aria2_get_state':
+      return { ...mockAria2State }
+    case 'aria2_start':
+      mockAria2State = { ...mockAria2State, mode: 'managed', processRunning: true, available: true, pid: 6632, lastError: null }
+      syncMockAria2Counts()
+      return { ...mockAria2State }
+    case 'aria2_stop':
+      mockAria2State = {
+        ...mockAria2State,
+        mode: 'stopped',
+        processRunning: false,
+        available: false,
+        pid: null,
+        downloadSpeed: 0,
+        uploadSpeed: 0,
+        numActive: 0,
+        numWaiting: 0,
+        numStopped: 0,
+        taskCount: 0,
+      }
+      return { ...mockAria2State }
+    case 'aria2_restart':
+      mockAria2State = { ...mockAria2State, mode: 'managed', processRunning: true, available: true, pid: 6632, lastError: null }
+      syncMockAria2Counts()
+      return { ...mockAria2State }
+    case 'aria2_list_tasks':
+      return mockAria2Tasks.map((task) => cloneMockAria2Task(task))
+    case 'aria2_get_task': {
+      const gid = String(args?.gid ?? '')
+      const found = mockAria2Tasks.find((task) => task.gid === gid)
+      if (!found) throw new Error(`E_TASK_NOT_FOUND: 找不到任务 ${gid}`)
+      return cloneMockAria2Task(found)
+    }
+    case 'aria2_add_uri': {
+      const request = (args?.request ?? {}) as AddUriRequest
+      const url = String(request.url ?? '').trim()
+      if (!url) throw new Error('E_INVALID_REQUEST: url 不能为空')
+      mockAria2Seq += 1
+      const gid = `mock-aria2-${mockAria2Seq.toString(36)}`
+      const outName = String(request.out ?? request.filename ?? '').trim()
+      const name = outName || url.split(/[?#]/)[0].split('/').filter(Boolean).pop() || `下载任务 ${mockAria2Seq}`
+      const dir = String(request.dir ?? '').trim() || 'D:\\Downloads'
+      const task: Aria2Task = {
+        gid,
+        status: 'active',
+        name,
+        totalLength: 100_000_000,
+        completedLength: 0,
+        downloadSpeed: 0,
+        uploadSpeed: 0,
+        connections: 8,
+        numSeeders: 0,
+        dir,
+        errorMessage: '',
+        files: [{ index: 1, path: `${dir}\\${name}`, length: 100_000_000, completedLength: 0, selected: true }],
+        url,
+        isBt: false,
+        createdAt: Date.now(),
+      }
+      mockAria2Tasks = [task, ...mockAria2Tasks]
+      syncMockAria2Counts()
+      return gid
+    }
+    case 'aria2_add_torrent': {
+      const torrentBase64 = String(args?.torrentBase64 ?? '')
+      if (!torrentBase64) throw new Error('E_INVALID_TORRENT: torrent_base64 为空')
+      mockAria2Seq += 1
+      const gid = `mock-aria2-${mockAria2Seq.toString(36)}`
+      const dir = String(args?.dir ?? '').trim() || 'D:\\Downloads'
+      const name = `种子任务-${mockAria2Seq}.torrent`
+      const task: Aria2Task = {
+        gid,
+        status: 'active',
+        name,
+        totalLength: 1_000_000,
+        completedLength: 0,
+        downloadSpeed: 0,
+        uploadSpeed: 0,
+        connections: 0,
+        numSeeders: 0,
+        dir,
+        errorMessage: '',
+        files: [{ index: 1, path: `${dir}\\${name}`, length: 1_000_000, completedLength: 0, selected: true }],
+        isBt: true,
+        createdAt: Date.now(),
+      }
+      mockAria2Tasks = [task, ...mockAria2Tasks]
+      syncMockAria2Counts()
+      return gid
+    }
+    case 'aria2_task_action':
+      applyMockAria2Action(String(args?.gid ?? ''), String(args?.action ?? ''))
+      return undefined
+    case 'aria2_pause':
+      applyMockAria2Action(String(args?.gid ?? ''), 'pause')
+      return undefined
+    case 'aria2_unpause':
+      applyMockAria2Action(String(args?.gid ?? ''), 'unpause')
+      return undefined
+    case 'aria2_remove':
+      applyMockAria2Action(String(args?.gid ?? ''), 'remove')
+      return undefined
+    case 'aria2_force_remove':
+      applyMockAria2Action(String(args?.gid ?? ''), 'forceRemove')
+      return undefined
+    case 'aria2_get_global_stat':
+      return {
+        downloadSpeed: mockAria2State.downloadSpeed,
+        uploadSpeed: mockAria2State.uploadSpeed,
+        numActive: mockAria2State.numActive,
+        numWaiting: mockAria2State.numWaiting,
+        numStopped: mockAria2State.numStopped,
+        numStoppedTotal: mockAria2State.numStopped,
+      } satisfies Aria2GlobalStat
+    case 'aria2_set_global_limit': {
+      const downloadKbps = Number(args?.downloadKbps ?? 0)
+      const uploadKbps = Number(args?.uploadKbps ?? 0)
+      if (downloadKbps > 0) {
+        mockAria2State = { ...mockAria2State, downloadSpeed: Math.min(mockAria2State.downloadSpeed, downloadKbps * 1024) }
+      }
+      if (uploadKbps > 0) {
+        mockAria2State = { ...mockAria2State, uploadSpeed: Math.min(mockAria2State.uploadSpeed, uploadKbps * 1024) }
+      }
+      return undefined
+    }
+    case 'aria2_change_global_option': {
+      if (typeof args?.downloadKbps === 'number') {
+        mockAria2State = { ...mockAria2State, downloadSpeed: Math.min(mockAria2State.downloadSpeed, Number(args.downloadKbps) * 1024) }
+      }
+      if (typeof args?.uploadKbps === 'number') {
+        mockAria2State = { ...mockAria2State, uploadSpeed: Math.min(mockAria2State.uploadSpeed, Number(args.uploadKbps) * 1024) }
+      }
+      return undefined
+    }
+    case 'aria2_sync_trackers':
+      return {
+        count: MOCK_TRACKER_URLS.length,
+        trackers: [...MOCK_TRACKER_URLS],
+        urls: ['https://trackerlist.example/all.txt'],
+        persistedPath: 'D:\\UsefulTool\\data\\aria2\\trackers.txt',
+        applied: true,
+        errors: [],
+        joined: MOCK_TRACKER_URLS.join(','),
+      } satisfies TrackerSyncResult
+    case 'aria2_get_trackers':
+      return [...MOCK_TRACKER_URLS]
+    case 'aria2_open_task_folder':
+      return true
+    /* ------------------------------ Phase 2B video ------------------------------ */
+    case 'video_get_engine_status':
+      return { ...mockVideoEngineStatus }
+    case 'video_parse_url':
+      return buildMockVideoInfo(String(args?.url ?? 'https://www.bilibili.com/video/BV1demo'))
+    case 'video_enqueue_download': {
+      const request = (args?.request ?? {}) as VideoDownloadRequest
+      const url = String(request.url ?? '').trim()
+      if (!url) throw new Error('E_INVALID_URL: 视频链接不能为空')
+      mockVideoSeq += 1
+      const qualityLabel = request.quality?.trim() || (request.audioOnly ? '仅音频' : '最佳画质')
+      const container = request.container?.trim() || (request.audioOnly ? 'm4a' : 'mp4')
+      const task: VideoTask = {
+        id: `video-demo-${mockVideoSeq}`,
+        url,
+        title: request.title?.trim() || '视频下载任务',
+        thumbnail: request.thumbnail ?? null,
+        status: 'queued',
+        progress: { percent: 0, downloadSpeedBps: 0, etaSec: null, downloadedBytes: 0, totalBytes: 0 },
+        filePath: null,
+        fileSize: null,
+        formatSummary: `${qualityLabel} · ${container}`,
+        subtitleLangs: Array.isArray(request.subtitleLangs) ? request.subtitleLangs : [],
+        error: null,
+        createdAtMs: Date.now(),
+        startedAtMs: null,
+        finishedAtMs: null,
+      }
+      mockVideoQueue = [task, ...mockVideoQueue]
+      return cloneMockVideoTask(task)
+    }
+    case 'video_cancel': {
+      const taskId = String(args?.taskId ?? '')
+      const target = mockVideoQueue.find((task) => task.id === taskId)
+      if (!target || ['completed', 'failed', 'cancelled'].includes(target.status)) return false
+      mockVideoQueue = mockVideoQueue.map((task) =>
+        task.id === taskId ? { ...task, status: 'cancelled', finishedAtMs: Date.now() } : task,
+      )
+      return true
+    }
+    case 'video_get_queue':
+      return mockVideoQueue.map((task) => cloneMockVideoTask(task))
+    case 'video_clear_finished': {
+      const before = mockVideoQueue.length
+      mockVideoQueue = mockVideoQueue.filter((task) => !['completed', 'failed', 'cancelled'].includes(task.status))
+      return before - mockVideoQueue.length
+    }
+    case 'video_remove_task': {
+      const taskId = String(args?.taskId ?? '')
+      const before = mockVideoQueue.length
+      mockVideoQueue = mockVideoQueue.filter((task) => task.id !== taskId)
+      return mockVideoQueue.length !== before
+    }
+    case 'video_open_output':
+      return true
+    /* ------------------------------ Phase 2B ncm ------------------------------ */
+    case 'ncm_expand_paths': {
+      const input = Array.isArray(args?.paths) ? (args.paths as unknown[]).map(String) : []
+      const out: string[] = []
+      for (const path of input) {
+        if (/\.ncm$/i.test(path)) out.push(path)
+        else if (path.trim()) {
+          const dir = path.replace(/[\\/]+$/, '')
+          out.push(`${dir}\\晴天.ncm`, `${dir}\\稻香.ncm`)
+        }
+      }
+      return out
+    }
+    case 'ncm_enqueue': {
+      const paths = Array.isArray(args?.paths) ? (args.paths as unknown[]).map(String) : []
+      for (const path of paths) mockNcmQueue.push(buildMockNcmTask(path))
+      return mockNcmQueue.map((task) => cloneMockNcmTask(task))
+    }
+    case 'ncm_start':
+      mockNcmQueue = mockNcmQueue.map((task) =>
+        task.status === 'waiting'
+          ? { ...task, status: 'decrypting', progress: 50, startedAtMs: Date.now() }
+          : task,
+      )
+      return mockNcmQueue.map((task) => cloneMockNcmTask(task))
+    case 'ncm_get_queue':
+      return mockNcmQueue.map((task) => cloneMockNcmTask(task))
+    case 'ncm_cancel_all':
+      mockNcmQueue = mockNcmQueue.map((task) =>
+        task.status === 'waiting' || task.status === 'decrypting'
+          ? { ...task, status: 'cancelled', finishedAtMs: Date.now() }
+          : task,
+      )
+      return mockNcmQueue.map((task) => cloneMockNcmTask(task))
+    case 'ncm_clear_finished':
+      mockNcmQueue = mockNcmQueue.filter((task) => task.status === 'waiting' || task.status === 'decrypting')
+      return mockNcmQueue.map((task) => cloneMockNcmTask(task))
+    case 'ncm_remove_task': {
+      const taskId = String(args?.taskId ?? '')
+      mockNcmQueue = mockNcmQueue.filter((task) => task.id !== taskId)
+      return mockNcmQueue.map((task) => cloneMockNcmTask(task))
+    }
+    case 'ncm_open_output':
+      return true
+    case 'ncm_get_engine_status':
+      return buildMockNcmEngineStatus()
+    /* ---------------------------- Phase 2B components ---------------------------- */
+    case 'components_resolve': {
+      const id = String(args?.id ?? '')
+      const found = memoryComponents.find((component) => component.id === id)
+      return {
+        id,
+        path: found?.installed ? `D:\\UsefulTool\\bin\\${id}\\${found.fileName}` : null,
+        installed: Boolean(found?.installed),
+        source: found?.installed ? 'managed' : 'missing',
+        version: found?.installed ? found.version : null,
+        versionSource: found?.installed ? 'manifest' : 'none',
+      } satisfies ResolvedComponent
+    }
+    case 'components_check_versions':
+      return memoryComponents.map((component) => ({ ...component }))
+    /* --------------------------- Phase 2A-fix campus auth --------------------------- */
+    case 'campus_auth_list_presets':
+      return buildMockCampusPresets()
+    case 'campus_auth_apply_preset': {
+      const presetId = String(args?.presetId ?? '')
+      const gatewayUrl = typeof args?.gatewayUrl === 'string' ? args.gatewayUrl.trim() : ''
+      if (presetId === 'custom') return cloneCampusAuthTemplate(campusAuthTemplate)
+      const preset = buildMockCampusPresets().find((item) => item.id === presetId)
+      if (!preset?.template) throw new Error(`E_PRESET_UNKNOWN: 未知的网关协议预设 ${presetId}`)
+      const next = cloneCampusAuthTemplate(preset.template)
+      if (gatewayUrl) {
+        const root = gatewayUrl.replace(/\/+$/, '')
+        if (presetId === 'sangfor') {
+          next.url = `${root}/ac_portal/login.php`
+          next.headers = [
+            { name: 'Content-Type', value: 'application/x-www-form-urlencoded; charset=UTF-8' },
+            { name: 'X-Requested-With', value: 'XMLHttpRequest' },
+            { name: 'Origin', value: root },
+            { name: 'Referer', value: `${root}/ac_portal/` },
+          ]
+          next.form = [
+            { name: 'opr', value: 'pwdLogin' },
+            { name: 'userName', value: '{{account}}' },
+            { name: 'pwd', value: '{{password|rc4_hex:timestamp_ms}}' },
+            { name: 'auth_tag', value: '{{timestamp_ms}}' },
+            { name: 'rememberPwd', value: '1' },
+          ]
+          next.presetId = 'sangfor'
+        } else if (presetId === 'drcom') {
+          next.url = `${root}/login.cgi`
+          next.headers = next.headers.map((h) =>
+            h.name.toLowerCase() === 'referer' ? { ...h, value: `${root}/a79.htm` } : h,
+          )
+          next.presetId = 'drcom'
+        } else {
+          next.url = gatewayUrl
+        }
+      }
+      campusAuthTemplate = next
+      campusAuthStatus = { ...campusAuthStatus, businessRejected: false }
+      return cloneCampusAuthTemplate(next)
+    }
+    case 'campus_auth_list_probe_urls':
+      return [
+        { id: 'gstatic', name: 'Google generate_204', url: 'http://www.gstatic.com/generate_204' },
+        { id: 'msftconnecttest', name: 'Microsoft NCSI redirect', url: 'http://www.msftconnecttest.com/redirect' },
+      ] satisfies ProbeUrlPreset[]
+    case 'campus_auth_get_network_settings':
+      return { ...mockCampusAuthNetworkSettings }
+    case 'campus_auth_set_network_settings': {
+      const settings = (args?.settings ?? args) as Partial<CampusAuthNetworkSettings>
+      mockCampusAuthNetworkSettings = {
+        probeUrl:
+          String(settings.probeUrl ?? mockCampusAuthNetworkSettings.probeUrl).trim() ||
+          mockCampusAuthNetworkSettings.probeUrl,
+        boundInterface: settings.boundInterface ? String(settings.boundInterface) : null,
+      }
+      return { ...mockCampusAuthNetworkSettings }
+    }
+    case 'campus_auth_list_network_adapters':
+      return MOCK_NETWORK_ADAPTERS.map((adapter) => ({ ...adapter }))
+    case 'campus_auth_diagnose_probe':
+      return {
+        boundInterface: mockCampusAuthNetworkSettings.boundInterface ?? null,
+        boundInterfaceIpv4: null,
+        localIpv4: '192.168.1.23',
+        noProxy: true,
+        probeUrl: mockCampusAuthNetworkSettings.probeUrl,
+        results: [
+          { url: mockCampusAuthNetworkSettings.probeUrl, outcome: 'online', statusCode: 204, location: null, error: null, elapsedMs: 28 },
+          { url: 'http://www.msftconnecttest.com/redirect', outcome: 'online', statusCode: 200, location: null, error: null, elapsedMs: 35 },
+        ],
+        failReason: null,
+        adapters: MOCK_NETWORK_ADAPTERS.map((adapter) => ({ ...adapter })),
+      } satisfies DiagnoseProbeReport
+    case 'campus_auth_diagnose_login':
+      return {
+        attempted: true,
+        failReason: null,
+        boundInterface: mockCampusAuthNetworkSettings.boundInterface ?? null,
+        localIpv4: '192.168.1.23',
+        noProxy: true,
+        accountMasked: campusCredentialInfo.accountMasked || CAMPUS_DEFAULT_ACCOUNT_MASKED,
+        url: campusAuthTemplate.url,
+        method: campusAuthTemplate.method,
+        headerKeys: campusAuthTemplate.headers.map((pair) => pair.name),
+        formFieldNames: campusAuthTemplate.form.map((pair) => pair.name),
+        formFields: campusAuthTemplate.form.map((pair) => ({ name: pair.name, valueMasked: '***' })),
+        httpStatus: 200,
+        decodedBody: '{"success":true,"msg":"认证成功"}',
+        parsedSuccess: true,
+        message: '认证成功',
+        elapsedMs: 42,
+      } satisfies DiagnoseLoginReport
+    case 'plugin:dialog|open': {
+      const options = (args?.options ?? {}) as Record<string, unknown>
+      if (options.directory) return ['D:\\Music']
+      if (options.multiple) return ['D:\\Music\\晴天.ncm', 'D:\\Music\\稻香.ncm']
+      return ['D:\\Music\\晴天.ncm']
+    }
     default:
       throw new Error(`[bridge] unknown command in browser fallback: ${cmd}`)
   }
@@ -875,6 +2117,30 @@ export const bridge = {
       })
       return Array.isArray(picked) ? (picked[0] ?? null) : picked
     },
+    pickFiles: async (opts?: {
+      filters?: { name: string; extensions: string[] }[]
+      multiple?: boolean
+      directory?: boolean
+      title?: string
+      defaultPath?: string
+    }): Promise<string[]> => {
+      if (!isTauri()) {
+        if (opts?.directory) return ['D:\\Music']
+        if (opts?.multiple) return ['D:\\Music\\晴天.ncm', 'D:\\Music\\稻香.ncm']
+        return ['D:\\Music\\晴天.ncm']
+      }
+      const picked = await invoke<string | string[] | null>('plugin:dialog|open', {
+        options: {
+          directory: Boolean(opts?.directory),
+          multiple: Boolean(opts?.multiple),
+          title: opts?.title ?? (opts?.directory ? '选择目录' : '选择文件'),
+          ...(opts?.filters ? { filters: opts.filters } : {}),
+          ...(opts?.defaultPath ? { defaultPath: opts.defaultPath } : {}),
+        },
+      })
+      if (Array.isArray(picked)) return picked
+      return picked ? [picked] : []
+    },
     openPath: (path: string) => invoke<boolean>('app_open_path', { path }),
     refreshTray: () => invoke<void>('tray_refresh'),
   },
@@ -890,8 +2156,12 @@ export const bridge = {
   },
   components: {
     list: () => invoke<ComponentStatus[]>('components_list'),
-    download: (id: string) => invoke<ComponentStatus | null>('components_download', { id }),
-    onProgress: (handler: (payload: unknown) => void) => listen('useful-tool://component-progress', handler),
+    download: (id: string, force = false) => invoke<ComponentStatus | null>('components_download', { id, force }),
+    cancel: (id: string) => invoke<boolean>('components_cancel_download', { id }),
+    resolve: (id: string) => invoke<ResolvedComponent>('components_resolve', { id }),
+    checkVersions: () => invoke<ComponentStatus[]>('components_check_versions'),
+    onProgress: (handler: (payload: ComponentProgress) => void) =>
+      listen<ComponentProgress>('useful-tool://component-progress', handler),
   },
   plugins: {
     list: (root?: string) => invoke<PluginView[]>('plugins_list', { root }),
@@ -927,6 +2197,16 @@ export const bridge = {
     saveTemplate: (template: CampusAuthTemplate) => invoke<CampusAuthTemplate>('campus_auth_save_template', { template }),
     importTemplate: (json: string) => invoke<CampusAuthTemplate>('campus_auth_template_import', { json }),
     exportTemplate: () => invoke<string>('campus_auth_template_export'),
+    listPresets: () => invoke<PresetInfo[]>('campus_auth_list_presets'),
+    applyPreset: (presetId: string, gatewayUrl?: string) =>
+      invoke<CampusAuthTemplate>('campus_auth_apply_preset', { presetId, gatewayUrl }),
+    listProbeUrls: () => invoke<ProbeUrlPreset[]>('campus_auth_list_probe_urls'),
+    getNetworkSettings: () => invoke<CampusAuthNetworkSettings>('campus_auth_get_network_settings'),
+    setNetworkSettings: (settings: CampusAuthNetworkSettings) =>
+      invoke<CampusAuthNetworkSettings>('campus_auth_set_network_settings', { settings }),
+    listNetworkAdapters: () => invoke<NetworkAdapterInfo[]>('campus_auth_list_network_adapters'),
+    diagnoseProbe: () => invoke<DiagnoseProbeReport>('campus_auth_diagnose_probe'),
+    diagnoseLogin: () => invoke<DiagnoseLoginReport>('campus_auth_diagnose_login'),
     onStatus: (handler: (status: CampusAuthStatus) => void) => listen<CampusAuthStatus>('useful-tool://campus-auth-status', handler),
     onNotification: (handler: (payload: unknown) => void) => listen('useful-tool://campus-auth-notification', handler),
   },
@@ -961,6 +2241,84 @@ export const bridge = {
     hostsProfilesRestore: async (): Promise<HostsApplyResult> =>
       normalizeHostsApplyResult(await invoke<unknown>('hosts_profiles_restore')),
     readSystemHosts: () => invoke<string>('hosts_read_current'),
+  },
+  proxy: {
+    getState: () => invoke<ProxyState>('proxy_get_state'),
+    start: () => invoke<ProxyState>('proxy_start'),
+    stop: () => invoke<ProxyState>('proxy_stop'),
+    restart: () => invoke<ProxyState>('proxy_restart'),
+    setMode: (mode: 'rule' | 'global' | 'direct' | string) => invoke<ProxyState>('proxy_set_mode', { mode }),
+    selectNode: (group: string, name: string) => invoke<ProxyState>('proxy_select_node', { group, name }),
+    delayTest: (group?: string) => invoke<ProxyNodeInfo[]>('proxy_delay_test', { group }),
+    refreshState: () => invoke<ProxyState>('proxy_refresh_state'),
+    setSystemProxy: (enabled: boolean) => invoke<ProxyState>('proxy_set_system_proxy', { enabled }),
+    setTun: (enabled: boolean) => invoke<ProxyState>('proxy_set_tun', { enabled }),
+    cleanupStale: () => invoke<ProxyState>('proxy_cleanup_stale'),
+    subscriptionsList: () => invoke<SubscriptionProfile[]>('proxy_subscriptions_list'),
+    subscriptionSave: (input: SubscriptionProfileInput) =>
+      invoke<SubscriptionProfile>('proxy_subscription_save', {
+        profile: input,
+        id: input.id,
+        name: input.name,
+        url: input.url,
+        yaml: input.yaml,
+      }),
+    subscriptionDelete: (id: string) => invoke<SubscriptionProfile[]>('proxy_subscription_delete', { id }),
+    subscriptionSelect: (id: string) => invoke<SubscriptionProfile>('proxy_subscription_select', { id }),
+    subscriptionUpdate: (id: string) => invoke<SubscriptionProfile>('proxy_subscription_update', { id }),
+    importYaml: (name: string, content: string) => invoke<SubscriptionProfile>('proxy_import_yaml', { name, content }),
+    onStatus: (handler: (state: ProxyState) => void) => listen<ProxyState>('useful-tool://proxy-status', handler),
+    onTraffic: (handler: (sample: TrafficSample) => void) => listen<TrafficSample>('useful-tool://proxy-traffic', handler),
+  },
+  downloader: {
+    getState: () => invoke<Aria2State>('aria2_get_state'),
+    start: () => invoke<Aria2State>('aria2_start'),
+    stop: () => invoke<Aria2State>('aria2_stop'),
+    restart: () => invoke<Aria2State>('aria2_restart'),
+    listTasks: () => invoke<Aria2Task[]>('aria2_list_tasks'),
+    getTask: (gid: string) => invoke<Aria2Task>('aria2_get_task', { gid }),
+    addUri: (request: AddUriRequest) => invoke<string>('aria2_add_uri', { request }),
+    addTorrent: (torrentBase64: string, dir?: string) => invoke<string>('aria2_add_torrent', { torrentBase64, dir }),
+    taskAction: (gid: string, action: Aria2TaskAction) => invoke<void>('aria2_task_action', { gid, action }),
+    pause: (gid: string) => invoke<void>('aria2_pause', { gid }),
+    unpause: (gid: string) => invoke<void>('aria2_unpause', { gid }),
+    remove: (gid: string) => invoke<void>('aria2_remove', { gid }),
+    forceRemove: (gid: string) => invoke<void>('aria2_force_remove', { gid }),
+    getGlobalStat: () => invoke<Aria2GlobalStat>('aria2_get_global_stat'),
+    setGlobalLimit: (downloadKbps: number, uploadKbps: number) =>
+      invoke<void>('aria2_set_global_limit', { downloadKbps, uploadKbps }),
+    changeGlobalOption: (downloadKbps?: number, uploadKbps?: number, options?: Record<string, unknown>) =>
+      invoke<void>('aria2_change_global_option', { downloadKbps, uploadKbps, options }),
+    syncTrackers: () => invoke<TrackerSyncResult>('aria2_sync_trackers'),
+    getTrackers: () => invoke<string[]>('aria2_get_trackers'),
+    openTaskFolder: (gid: string) => invoke<boolean>('aria2_open_task_folder', { gid }),
+    onStatus: (handler: (state: unknown) => void) => listen('useful-tool://aria2-status', handler),
+  },
+  video: {
+    engineStatus: () => invoke<VideoEngineStatus>('video_get_engine_status'),
+    parseUrl: (url: string) => invoke<VideoInfo>('video_parse_url', { url }),
+    enqueueDownload: (request: VideoDownloadRequest) => invoke<VideoTask>('video_enqueue_download', { request }),
+    cancel: (taskId: string) => invoke<boolean>('video_cancel', { taskId }),
+    getQueue: () => invoke<VideoTask[]>('video_get_queue'),
+    clearFinished: () => invoke<number>('video_clear_finished'),
+    removeTask: (taskId: string) => invoke<boolean>('video_remove_task', { taskId }),
+    openOutput: (taskId?: string) => invoke<boolean>('video_open_output', { taskId }),
+    onTask: (handler: (task: VideoTask) => void) => listen<VideoTask>('useful-tool://video-task', handler),
+    onLog: (handler: (event: VideoLogEvent) => void) => listen<VideoLogEvent>('useful-tool://video-log', handler),
+    onQueue: (handler: (queue: VideoTask[]) => void) => listen<VideoTask[]>('useful-tool://video-queue', handler),
+  },
+  ncm: {
+    expandPaths: (paths: string[]) => invoke<string[]>('ncm_expand_paths', { paths }),
+    enqueue: (paths: string[]) => invoke<NcmTask[]>('ncm_enqueue', { paths }),
+    start: () => invoke<NcmTask[]>('ncm_start'),
+    getQueue: () => invoke<NcmTask[]>('ncm_get_queue'),
+    cancelAll: () => invoke<NcmTask[]>('ncm_cancel_all'),
+    clearFinished: () => invoke<NcmTask[]>('ncm_clear_finished'),
+    removeTask: (taskId: string) => invoke<NcmTask[]>('ncm_remove_task', { taskId }),
+    openOutput: (taskId?: string) => invoke<boolean>('ncm_open_output', { taskId }),
+    engineStatus: () => invoke<NcmEngineStatus>('ncm_get_engine_status'),
+    onTask: (handler: (task: NcmTask) => void) => listen<NcmTask>('useful-tool://ncm-task', handler),
+    onQueue: (handler: (queue: NcmTask[]) => void) => listen<NcmTask[]>('useful-tool://ncm-queue', handler),
   },
   window: {
     setZoom: async (zoomPercent: number) => {

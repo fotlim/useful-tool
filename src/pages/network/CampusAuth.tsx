@@ -17,7 +17,17 @@ import {
   Zap,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context'
-import { bridge, isTauri, type CampusAuthStatus, type CampusAuthTemplate, type CampusCredentialInfo } from '../../lib/bridge'
+import {
+  bridge,
+  isTauri,
+  type CampusAuthNetworkSettings,
+  type CampusAuthStatus,
+  type CampusAuthTemplate,
+  type CampusCredentialInfo,
+  type NetworkAdapterInfo,
+  type PresetInfo,
+  type ProbeUrlPreset,
+} from '../../lib/bridge'
 import { parseCurlCommand } from '../../lib/curl'
 import {
   Badge,
@@ -127,8 +137,27 @@ const CONNECTION_ROWS: Array<[string, string]> = [
 
 const CREDENTIAL_PATH = '%APPDATA%\\UsefulTool\\credentials.dat'
 
+const FALLBACK_PRESETS: PresetInfo[] = [
+  { id: 'drcom', name: 'Dr.COM Web Portal', description: '中国电信 Dr.COM Web Portal', defaultGateway: null, template: null },
+  { id: 'sangfor', name: '深信服 AC', description: '深信服上网行为管理 AC 门户', defaultGateway: 'http://1.1.1.4', template: null },
+  { id: 'custom', name: '自定义模板', description: '保留当前模板', defaultGateway: null, template: null },
+]
+
+const FALLBACK_PROBE_URLS: ProbeUrlPreset[] = [
+  { id: 'gstatic', name: 'Google generate_204', url: 'http://www.gstatic.com/generate_204' },
+  { id: 'msftconnecttest', name: 'Microsoft NCSI redirect', url: 'http://www.msftconnecttest.com/redirect' },
+]
+
 function nowTime(): string {
   return new Date().toTimeString().slice(0, 8)
+}
+
+function originOf(url: string, fallback: string): string {
+  try {
+    return new URL(url).origin
+  } catch {
+    return fallback
+  }
 }
 
 function maskAccount(value: string): string {
@@ -236,6 +265,21 @@ export function CampusAuth() {
   const [templatePick, setTemplatePick] = useState('drcom')
   const [captureRaw, setCaptureRaw] = useState('')
 
+  /* ---- Phase 2A-fix：多网关预设 / 探活地址 / 网卡绑定 / 诊断沙箱 ---- */
+  const [presets, setPresets] = useState<PresetInfo[]>([])
+  const [presetId, setPresetId] = useState('drcom')
+  const [gatewayUrl, setGatewayUrl] = useState('http://1.1.1.4')
+  const [probeUrls, setProbeUrls] = useState<ProbeUrlPreset[]>([])
+  const [netSettings, setNetSettings] = useState<CampusAuthNetworkSettings>({
+    probeUrl: 'http://www.gstatic.com/generate_204',
+    boundInterface: null,
+  })
+  const [adapters, setAdapters] = useState<NetworkAdapterInfo[]>([])
+  const [presetBusy, setPresetBusy] = useState(false)
+  const [netBusy, setNetBusy] = useState(false)
+  const [diagBusy, setDiagBusy] = useState<'probe' | 'login' | null>(null)
+  const [diagLines, setDiagLines] = useState<string[]>([])
+
   const pushLog = (level: LogLevel, module: string, message: string) => {
     setLogs((prev) => [...prev.slice(-79), { time: nowTime(), level, module, message }])
   }
@@ -295,6 +339,10 @@ export function CampusAuth() {
         if (!cancelled) {
           if (template.url) setAuthUrl(template.url)
           if (template.name) setTemplateName(template.name)
+          if (template.url) setGatewayUrl(originOf(template.url, 'http://1.1.1.4'))
+          if (template.presetId) setPresetId(template.presetId)
+          else if (template.id.toLowerCase().includes('sangfor')) setPresetId('sangfor')
+          else if (template.id.toLowerCase().includes('drcom')) setPresetId('drcom')
         }
       } catch {
         /* 模板读取失败时保留现有占位 */
@@ -304,6 +352,38 @@ export function CampusAuth() {
     return () => {
       cancelled = true
       unsubscribe?.()
+    }
+  }, [])
+
+  /* 预设清单、探活地址、网卡列表与网络设置：浏览器回退与 Tauri 共用同一桥接契约。 */
+  useEffect(() => {
+    let cancelled = false
+    void bridge.campusAuth
+      .listPresets()
+      .then((list) => {
+        if (!cancelled) setPresets(list)
+      })
+      .catch(() => undefined)
+    void bridge.campusAuth
+      .listProbeUrls()
+      .then((list) => {
+        if (!cancelled) setProbeUrls(list)
+      })
+      .catch(() => undefined)
+    void bridge.campusAuth
+      .getNetworkSettings()
+      .then((settings) => {
+        if (!cancelled) setNetSettings(settings)
+      })
+      .catch(() => undefined)
+    void bridge.campusAuth
+      .listNetworkAdapters()
+      .then((list) => {
+        if (!cancelled) setAdapters(list)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
     }
   }, [])
 
@@ -508,13 +588,141 @@ export function CampusAuth() {
     })()
   }
 
+  const presetList = presets.length > 0 ? presets : FALLBACK_PRESETS
+  const probeList = probeUrls.length > 0 ? probeUrls : FALLBACK_PROBE_URLS
+  const DEFAULT_GATEWAYS: Record<string, string> = { drcom: 'http://10.0.0.1', sangfor: 'http://1.1.1.4' }
+  const boundAdapter = adapters.find((a) => a.friendlyName === (netSettings.boundInterface ?? ''))
+
+  const applyGatewayPreset = (nextPreset: string, gateway: string) => {
+    setPresetBusy(true)
+    const info = presetList.find((p) => p.id === nextPreset)
+    const effectiveGateway = gateway.trim() || info?.defaultGateway || DEFAULT_GATEWAYS[nextPreset] || ''
+    void bridge.campusAuth
+      .applyPreset(nextPreset, nextPreset === 'custom' ? undefined : effectiveGateway || undefined)
+      .then((tpl) => {
+        if (tpl.url) setAuthUrl(tpl.url)
+        if (tpl.name) setTemplateName(tpl.name)
+        if (tpl.url) setGatewayUrl(originOf(tpl.url, effectiveGateway || 'http://1.1.1.4'))
+        setPresetId(tpl.presetId || nextPreset)
+        pushLog('INFO', 'template', `已应用网关协议预设 · ${tpl.name}`)
+        toast(`已切换网关协议预设：${tpl.name}`, 'success')
+      })
+      .catch((error: unknown) => {
+        pushLog('ERROR', 'template', `应用预设失败 · ${errorText(error)}`)
+        toast(`应用预设失败：${errorText(error)}`, 'error')
+      })
+      .finally(() => setPresetBusy(false))
+  }
+
+  const handlePresetChange = (nextPreset: string) => {
+    setPresetId(nextPreset)
+    if (nextPreset === 'custom') {
+      toast('已切换为自定义模板 · 可继续编辑认证地址或导入抓包', 'info')
+      return
+    }
+    const info = presetList.find((p) => p.id === nextPreset)
+    const gateway = info?.defaultGateway || DEFAULT_GATEWAYS[nextPreset] || gatewayUrl
+    if (gateway) setGatewayUrl(gateway)
+    applyGatewayPreset(nextPreset, gateway)
+  }
+
+  const handleGatewayApply = () => {
+    if (presetId === 'custom') {
+      toast('自定义模板请直接修改认证地址或使用抓包模板导入', 'info')
+      return
+    }
+    applyGatewayPreset(presetId, gatewayUrl)
+  }
+
+  const saveNetSettings = (patch: Partial<CampusAuthNetworkSettings>) => {
+    const next: CampusAuthNetworkSettings = {
+      probeUrl: patch.probeUrl ?? netSettings.probeUrl,
+      boundInterface: patch.boundInterface === undefined ? (netSettings.boundInterface ?? null) : patch.boundInterface,
+    }
+    setNetSettings(next)
+    setNetBusy(true)
+    void bridge.campusAuth
+      .setNetworkSettings(next)
+      .then((saved) => {
+        setNetSettings(saved)
+        toast('网络绑定设置已保存 · 立即生效', 'success')
+      })
+      .catch((error: unknown) => toast(`保存网络设置失败：${errorText(error)}`, 'error'))
+      .finally(() => setNetBusy(false))
+  }
+
+  const runDiagnoseProbe = () => {
+    if (diagBusy) return
+    setDiagBusy('probe')
+    setDiagLines(['[diagnose] 开始诊断探活…'])
+    void bridge.campusAuth
+      .diagnoseProbe()
+      .then((report) => {
+        const lines: string[] = []
+        lines.push(`[nic] bound=${report.boundInterface ?? '自动/不绑定'} · ipv4=${report.boundInterfaceIpv4 ?? (report.localIpv4 || '—')}`)
+        lines.push(`[net] no_proxy=${report.noProxy ? 'true' : 'false'} · probeUrl=${report.probeUrl}`)
+        if (report.failReason) lines.push(`[fail] ${report.failReason}`)
+        for (const r of report.results) {
+          lines.push(
+            `[probe] ${r.url} → ${r.outcome} · status=${r.statusCode ?? '—'}${r.location ? ` · location=${r.location}` : ''}${r.error ? ` · error=${r.error}` : ''} · ${r.elapsedMs} ms`,
+          )
+        }
+        setDiagLines(lines)
+        pushLog('INFO', 'diagnose', `诊断探活完成 · ${report.results.length} 个探活地址`)
+      })
+      .catch((error: unknown) => setDiagLines([`[error] 诊断探活失败：${errorText(error)}`]))
+      .finally(() => setDiagBusy(null))
+  }
+
+  const runDiagnoseLogin = () => {
+    if (diagBusy) return
+    setDiagBusy('login')
+    setDiagLines(['[diagnose] 开始试登诊断…'])
+    void bridge.campusAuth
+      .diagnoseLogin()
+      .then((report) => {
+        const lines: string[] = []
+        lines.push(`[nic] bound=${report.boundInterface ?? '自动/不绑定'} · ipv4=${report.localIpv4 || '—'} · no_proxy=${report.noProxy ? 'true' : 'false'}`)
+        lines.push(`[account] ${report.accountMasked || '未设置'}`)
+        lines.push(`[request] ${report.method} ${report.url}`)
+        lines.push(`[headers] ${report.headerKeys.join(', ') || '—'}`)
+        lines.push(`[form] ${report.formFieldNames.join(', ') || '—'}`)
+        for (const field of report.formFields) lines.push(`  ${field.name} = ${field.valueMasked}`)
+        if (report.failReason) lines.push(`[fail] ${report.failReason}`)
+        if (report.attempted) {
+          lines.push(
+            `[response] HTTP ${report.httpStatus ?? '—'} · parsedSuccess=${report.parsedSuccess === null || report.parsedSuccess === undefined ? '—' : String(report.parsedSuccess)} · ${report.elapsedMs} ms`,
+          )
+          lines.push(`[message] ${report.message}`)
+          if (report.decodedBody) lines.push(`[body] ${report.decodedBody.slice(0, 4000)}`)
+        }
+        setDiagLines(lines)
+        pushLog('INFO', 'diagnose', `试登诊断完成 · ${report.message}`)
+      })
+      .catch((error: unknown) => setDiagLines([`[error] 试登诊断失败：${errorText(error)}`]))
+      .finally(() => setDiagBusy(null))
+  }
+
   const meta = PHASE_META[phase]
   const realMode = isTauri()
   const backendState = realMode ? backendStatus?.state : undefined
   const badgeTone = phase === 'online' ? 'teal' : phase === 'authenticating' ? 'warning' : 'error'
   const stateLabel =
-    realMode && backendState === 'disabled' ? '已禁用' : realMode && backendState === 'error' ? '认证异常' : meta.label
-  const stateBadge = realMode && backendState === 'disabled' ? '已停用' : realMode && backendState === 'error' ? '异常' : meta.badge
+    realMode && backendStatus?.businessRejected
+      ? '业务拒登'
+      : realMode && backendState === 'disabled'
+        ? '已禁用'
+        : realMode && backendState === 'error'
+          ? '认证异常'
+          : meta.label
+  const stateBadge =
+    realMode && backendStatus?.businessRejected
+      ? '拒登'
+      : realMode && backendState === 'disabled'
+        ? '已停用'
+        : realMode && backendState === 'error'
+          ? '异常'
+          : meta.badge
   const statusDescription = realMode && backendStatus?.message ? backendStatus.message : meta.description
   const latencyLabel = realMode
     ? backendStatus && backendStatus.latencyMs > 0
@@ -541,7 +749,7 @@ export function CampusAuth() {
       <PageHeader
         eyebrow="网络中心 · CAMPUS AUTH"
         title="校园网认证"
-        description="Dr.COM 校园网自动认证与心跳守护。凭据只在本机以 DPAPI 加密保存，断线后自动重连。"
+        description="Dr.COM / 深信服 AC 多网关自动认证与心跳守护。凭据只在本机以 DPAPI 加密保存，断线后自动重连。"
         actions={
           phase === 'offline' ? (
             <Button variant="primary" onClick={() => beginAuth('recover')}>
@@ -759,6 +967,138 @@ export function CampusAuth() {
                 className="font-mono text-[12.5px]"
               />
             </Field>
+          </div>
+
+          <div className="mt-4 rounded-md border border-hairline-soft bg-surface-soft p-4" data-testid="campus-gateway-section">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="type-caption text-ink">网关协议与网络绑定</span>
+                <p className="mt-0.5 text-[12px] text-muted">
+                  深信服 AC / Dr.COM / 自定义模板；探活、登录、注销全链路强制 no_proxy，可绑定校园网物理网卡避免串走手机共享网关。
+                </p>
+              </div>
+              <Badge tone="outline">{presetList.find((p) => p.id === presetId)?.name ?? presetId}</Badge>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-4">
+              <Field label="网关协议预设" htmlFor="campus-gateway-preset">
+                <Select
+                  id="campus-gateway-preset"
+                  data-testid="campus-gateway-preset"
+                  value={presetId}
+                  onChange={(e) => handlePresetChange(e.target.value)}
+                  disabled={presetBusy}
+                >
+                  {presetList.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="网关根地址" htmlFor="campus-gateway-url" hint="深信服默认 http://1.1.1.4，可按学校修改">
+                <div className="flex gap-2">
+                  <Input
+                    id="campus-gateway-url"
+                    data-testid="campus-gateway-url"
+                    value={gatewayUrl}
+                    onChange={(e) => setGatewayUrl(e.target.value)}
+                    spellCheck={false}
+                    className="font-mono text-[12.5px]"
+                  />
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    className="shrink-0 px-3"
+                    onClick={handleGatewayApply}
+                    disabled={presetBusy || presetId === 'custom'}
+                  >
+                    {presetBusy ? '应用中…' : '应用'}
+                  </Button>
+                </div>
+              </Field>
+              <Field label="探活地址" htmlFor="campus-probe-url" hint="204 在线 / 302 门户劫持 / 超时离线">
+                <Select
+                  id="campus-probe-url"
+                  data-testid="campus-probe-url"
+                  value={netSettings.probeUrl}
+                  onChange={(e) => saveNetSettings({ probeUrl: e.target.value })}
+                  disabled={netBusy}
+                >
+                  {probeList.map((p) => (
+                    <option key={p.id} value={p.url}>
+                      {p.name} · {p.url}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="绑定校园网网卡" htmlFor="campus-nic-select" hint="推荐选择学校有线/Wi-Fi 物理网卡；网卡断开时直接判离线">
+                <Select
+                  id="campus-nic-select"
+                  data-testid="campus-nic-select"
+                  value={netSettings.boundInterface ?? ''}
+                  onChange={(e) => saveNetSettings({ boundInterface: e.target.value || null })}
+                  disabled={netBusy}
+                >
+                  <option value="">自动 / 不绑定</option>
+                  {adapters.map((a) => (
+                    <option key={a.friendlyName} value={a.friendlyName}>
+                      {a.friendlyName} · {a.ipv4 || '无 IPv4'} · {a.isUp ? '已连接' : '已断开'}
+                      {a.isRndis ? ' · RNDIS 共享' : a.isVirtual ? ' · 虚拟网卡' : a.recommended ? ' · 推荐' : ''}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </div>
+            {netSettings.boundInterface && (!boundAdapter || !boundAdapter.isUp) && (
+              <p className="mt-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-warning">
+                {boundAdapter
+                  ? `绑定的网卡「${netSettings.boundInterface}」当前未连接，探活与认证将直接判离线（不会串走手机共享网关）。`
+                  : `未找到绑定的网卡「${netSettings.boundInterface}」，将安全离线降级。`}
+              </p>
+            )}
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={runDiagnoseProbe}
+                disabled={diagBusy !== null}
+                data-testid="campus-diagnose-probe"
+              >
+                {diagBusy === 'probe' ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Activity className="h-3.5 w-3.5" />}
+                诊断探活
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={runDiagnoseLogin}
+                disabled={diagBusy !== null}
+                data-testid="campus-diagnose-login"
+              >
+                {diagBusy === 'login' ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+                试登诊断
+              </Button>
+              <span className="text-[11.5px] text-muted-soft">脱敏摘要 + 原始响应解码，不输出明文密码/账号</span>
+            </div>
+            <div className="mt-3" data-testid="campus-diagnostic-terminal">
+              <TerminalWindow
+                title="campus-diagnose.log"
+                status={<span>{diagBusy ? '诊断中…' : `共 ${diagLines.length} 行`}</span>}
+              >
+                {diagLines.length === 0 ? (
+                  <div className="text-[12.5px] text-on-dark-soft">
+                    点击「诊断探活」或「试登诊断」查看绑定网卡、no_proxy、HTTP 状态与脱敏试登结果。
+                  </div>
+                ) : (
+                  <div className="space-y-1 text-[12px]">
+                    {diagLines.map((line, i) => (
+                      <div key={i} className="whitespace-pre-wrap break-all text-on-dark">
+                        {line}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </TerminalWindow>
+            </div>
           </div>
 
           <div className="mt-4 grid grid-cols-2 gap-4">

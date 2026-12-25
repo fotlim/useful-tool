@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const HELPER_PROTOCOL_VERSION: &str = "useful-tool-helper/v1";
@@ -105,6 +105,68 @@ pub fn helper_path() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("ut-helper.exe")))
         .unwrap_or_else(|| PathBuf::from("ut-helper.exe"))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2B: TUN stop marker helpers (no elevation required)
+// ---------------------------------------------------------------------------
+
+/// Path of the TUN stop marker: `<data_dir>/mihomo/tun.stop`.
+pub fn tun_stop_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("mihomo").join("tun.stop")
+}
+
+/// Build the exact `proxy.tun_enable` params object expected by ut-helper:
+/// `{ binary, config, dataDir, mainPid }`.
+pub fn build_tun_enable_params(
+    binary: &Path,
+    config: &Path,
+    data_dir: &Path,
+    main_pid: u32,
+) -> Value {
+    serde_json::json!({
+        "binary": binary.to_string_lossy(),
+        "config": config.to_string_lossy(),
+        "dataDir": data_dir.to_string_lossy(),
+        "mainPid": main_pid,
+    })
+}
+
+/// Stop a resident TUN helper WITHOUT elevation: write the stop marker
+/// `<data_dir>/mihomo/tun.stop` directly. The resident helper polls this file
+/// every 100 ms and then tears down its mihomo Job Object.
+pub fn request_tun_disable(data_dir: &Path) -> Result<Value, String> {
+    if !data_dir.is_absolute() {
+        return Err("proxy.tun_disable: dataDir must be absolute".to_string());
+    }
+    if !data_dir.is_dir() {
+        return Err(format!(
+            "proxy.tun_disable: dataDir is not an existing directory: {}",
+            data_dir.display()
+        ));
+    }
+    let mihomo_dir = data_dir.join("mihomo");
+    std::fs::create_dir_all(&mihomo_dir)
+        .map_err(|e| format!("proxy.tun_disable: create mihomo dir failed: {e}"))?;
+    let stop_file = tun_stop_file(data_dir);
+    std::fs::write(&stop_file, b"stop")
+        .map_err(|e| format!("proxy.tun_disable: write stop file failed: {e}"))?;
+    Ok(serde_json::json!({
+        "action": "proxy.tun_disable",
+        "status": "stopping",
+        "stopFile": stop_file.to_string_lossy(),
+    }))
+}
+
+/// Remove a stale `<data_dir>/mihomo/tun.stop` before a new tun_enable.
+/// A missing stop file is success; real IO errors are returned.
+pub fn clear_tun_stop(data_dir: &Path) -> Result<(), String> {
+    let stop_file = tun_stop_file(data_dir);
+    match std::fs::remove_file(&stop_file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("clear_tun_stop: {e}")),
+    }
 }
 
 pub fn build_request(action: &str, params: Value) -> Result<HelperRequest, String> {
@@ -401,6 +463,17 @@ mod elevated {
         }
         let data = validate_response(trimmed, &req.id)?;
 
+        // Phase 2B: `proxy.tun_enable` is the only resident action. On success
+        // the helper stays alive (waiting for mainPid exit / tun.stop) instead
+        // of exiting one-shot. Do NOT WaitForSingleObject for it: drop (close)
+        // our process handle and return the response data immediately. If the
+        // helper failed immediately, validate_response (or the empty read
+        // above) has already returned Err before reaching this point.
+        if req.action == "proxy.tun_enable" {
+            drop(process);
+            return Ok(data);
+        }
+
         let timeout = if req.timeout_ms == 0 {
             super::DEFAULT_TIMEOUT_MS
         } else {
@@ -639,5 +712,87 @@ mod tests {
         assert!(is_action_allowed("net.clear_arp"));
         assert!(ALLOWED_ACTIONS.contains(&"net.clear_arp"));
         assert!(build_request("net.clear_arp", serde_json::json!({})).is_ok());
+    }
+
+    fn tun_temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ut-helper-client-tun-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn tun_actions_are_allowlisted() {
+        assert!(is_action_allowed("proxy.tun_enable"));
+        assert!(is_action_allowed("proxy.tun_disable"));
+        assert!(ALLOWED_ACTIONS.contains(&"proxy.tun_enable"));
+        assert!(ALLOWED_ACTIONS.contains(&"proxy.tun_disable"));
+        assert!(build_request("proxy.tun_enable", serde_json::json!({})).is_ok());
+        assert!(build_request("proxy.tun_disable", serde_json::json!({})).is_ok());
+    }
+
+    #[test]
+    fn tun_stop_file_is_under_mihomo() {
+        let dir = tun_temp_dir("stopfile");
+        assert_eq!(tun_stop_file(&dir), dir.join("mihomo").join("tun.stop"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_tun_enable_params_has_exact_four_fields() {
+        let params = build_tun_enable_params(
+            Path::new(r"C:\data\mihomo\mihomo.exe"),
+            Path::new(r"C:\data\mihomo\config.yaml"),
+            Path::new(r"C:\data"),
+            4321,
+        );
+        let obj = params.as_object().unwrap();
+        assert_eq!(obj.len(), 4);
+        assert_eq!(obj["binary"], r"C:\data\mihomo\mihomo.exe");
+        assert_eq!(obj["config"], r"C:\data\mihomo\config.yaml");
+        assert_eq!(obj["dataDir"], r"C:\data");
+        assert_eq!(obj["mainPid"], 4321);
+    }
+
+    #[test]
+    fn request_tun_disable_writes_stop_marker_in_temp_dir_only() {
+        let dir = tun_temp_dir("disable");
+        std::fs::create_dir_all(dir.join("mihomo")).unwrap();
+        let result = request_tun_disable(&dir).unwrap();
+        let stop_file = dir.join("mihomo").join("tun.stop");
+        assert!(stop_file.is_file());
+        assert_eq!(std::fs::read(&stop_file).unwrap(), b"stop");
+        assert_eq!(result["action"], "proxy.tun_disable");
+        assert_eq!(result["status"], "stopping");
+        assert_eq!(result["stopFile"], stop_file.to_string_lossy().as_ref());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn request_tun_disable_rejects_missing_or_relative_dirs() {
+        let dir = tun_temp_dir("disable-missing");
+        let missing = dir.join("does-not-exist");
+        assert!(request_tun_disable(&missing).is_err());
+        assert!(request_tun_disable(Path::new("relative-dir")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_tun_stop_removes_marker_and_ignores_absent() {
+        let dir = tun_temp_dir("clear");
+        let stop_file = tun_stop_file(&dir);
+        std::fs::create_dir_all(stop_file.parent().unwrap()).unwrap();
+        std::fs::write(&stop_file, b"stop").unwrap();
+        assert!(stop_file.exists());
+        assert!(clear_tun_stop(&dir).is_ok());
+        assert!(!stop_file.exists());
+        assert!(clear_tun_stop(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

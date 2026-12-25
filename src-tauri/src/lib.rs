@@ -4,14 +4,18 @@
 pub mod app_state;
 pub mod campus_auth;
 pub mod components;
+pub mod downloader;
 pub mod helper_client;
 pub mod logger;
 pub mod memory;
+pub mod ncm;
 pub mod network_tools;
 pub mod plugins;
+pub mod proxy;
 pub mod sidecar;
 pub mod startup;
 pub mod tray;
+pub mod video;
 pub mod window_commands;
 
 use tauri::Manager;
@@ -53,6 +57,59 @@ pub fn run() {
             memory::memory_get_telemetry,
             memory::memory_clean_now,
             memory::memory_history_command,
+            proxy::proxy_get_state,
+            proxy::proxy_start,
+            proxy::proxy_stop,
+            proxy::proxy_restart,
+            proxy::proxy_set_mode,
+            proxy::proxy_select_node,
+            proxy::proxy_delay_test,
+            proxy::proxy_refresh_state,
+            proxy::proxy_set_system_proxy,
+            proxy::proxy_set_tun,
+            proxy::proxy_cleanup_stale,
+            proxy::proxy_subscriptions_list,
+            proxy::proxy_subscription_save,
+            proxy::proxy_subscription_delete,
+            proxy::proxy_subscription_select,
+            proxy::proxy_subscription_update,
+            proxy::proxy_import_yaml,
+            downloader::aria2_get_state,
+            downloader::aria2_start,
+            downloader::aria2_stop,
+            downloader::aria2_restart,
+            downloader::aria2_list_tasks,
+            downloader::aria2_get_task,
+            downloader::aria2_add_uri,
+            downloader::aria2_add_torrent,
+            downloader::aria2_task_action,
+            downloader::aria2_pause,
+            downloader::aria2_unpause,
+            downloader::aria2_remove,
+            downloader::aria2_force_remove,
+            downloader::aria2_get_global_stat,
+            downloader::aria2_change_global_option,
+            downloader::aria2_set_global_limit,
+            downloader::aria2_sync_trackers,
+            downloader::aria2_get_trackers,
+            downloader::aria2_open_task_folder,
+            video::video_get_engine_status,
+            video::video_parse_url,
+            video::video_enqueue_download,
+            video::video_cancel,
+            video::video_get_queue,
+            video::video_clear_finished,
+            video::video_remove_task,
+            video::video_open_output,
+            ncm::ncm_expand_paths,
+            ncm::ncm_enqueue,
+            ncm::ncm_start,
+            ncm::ncm_get_queue,
+            ncm::ncm_cancel_all,
+            ncm::ncm_clear_finished,
+            ncm::ncm_remove_task,
+            ncm::ncm_open_output,
+            ncm::ncm_get_engine_status,
             campus_auth::campus_auth_save_credentials,
             campus_auth::campus_auth_credential_info,
             campus_auth::campus_auth_clear_credentials,
@@ -63,6 +120,14 @@ pub fn run() {
             campus_auth::campus_auth_get_status,
             campus_auth::campus_auth_disconnect,
             campus_auth::campus_auth_login,
+            campus_auth::campus_auth_list_presets,
+            campus_auth::campus_auth_apply_preset,
+            campus_auth::campus_auth_list_probe_urls,
+            campus_auth::campus_auth_get_network_settings,
+            campus_auth::campus_auth_set_network_settings,
+            campus_auth::campus_auth_list_network_adapters,
+            campus_auth::campus_auth_diagnose_probe,
+            campus_auth::campus_auth_diagnose_login,
             startup::startup_scan,
             startup::startup_scan_items,
             startup::startup_summary,
@@ -84,7 +149,10 @@ pub fn run() {
             sidecar::sidecar_list,
             sidecar::sidecar_stop,
             components::components_list,
+            components::components_resolve,
+            components::components_check_versions,
             components::components_download,
+            components::components_cancel_download,
             plugins::plugins_list,
             plugins::plugin_validate_json,
             helper_client::helper_actions,
@@ -113,6 +181,9 @@ pub fn run() {
             }
             memory::start_memory_monitor(app.handle().clone());
             campus_auth::start_campus_guard_supervisor(app.handle().clone());
+            proxy::init_on_startup(app.handle());
+            proxy::start_proxy_monitor(app.handle().clone());
+            downloader::start_aria2_monitor(app.handle().clone());
             use tauri_plugin_global_shortcut::GlobalShortcutExt;
             if let Err(err) = app.global_shortcut().register("Ctrl+Shift+M") {
                 logger::log_with_app(
@@ -139,6 +210,14 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Useful Tool");
+        .build(tauri::generate_context!())
+        .expect("error while building Useful Tool")
+        .run(|app_handle, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                proxy::shutdown_for_exit(Some(app_handle));
+            }
+        });
 }

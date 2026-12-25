@@ -3,7 +3,7 @@ import { FolderOpen, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { Badge, Button, Drawer, Field, Input, Select, Switch, Tabs, TerminalWindow, Textarea, cn } from './ui'
 import { useApp } from '../lib/app-context'
 import { DEFAULT_APP_CONFIG, ENGINE_IDS, ENGINE_LABELS, type EngineId } from '../lib/app-config'
-import { bridge } from '../lib/bridge'
+import { bridge, isTauri } from '../lib/bridge'
 
 /* --------------------------------------------------------------------------
    Shared controls
@@ -93,6 +93,7 @@ export function EngineSettingsButton({
 export function EngineSettingsDrawer() {
   const { engineDrawer, closeEngineSettings, setEngineDrawerTab, openEngineSettings, config, updateConfig, toast } = useApp()
   const [adminPassword, setAdminPassword] = useState('')
+  const [trackerSyncing, setTrackerSyncing] = useState(false)
 
   if (!engineDrawer) return null
   const { engine, tab } = engineDrawer
@@ -133,6 +134,26 @@ export function EngineSettingsDrawer() {
       .catch(() => toast(`无法打开配置目录：${dir}`, 'error'))
   }
   const syncTrackers = () => {
+    if (isTauri()) {
+      if (trackerSyncing) return
+      setTrackerSyncing(true)
+      void bridge.downloader
+        .syncTrackers()
+        .then((result) => {
+          patchEngine({ loadedTrackerCount: result.count })
+          if (result.count > 0) {
+            const failed = result.errors.length > 0 ? `（${result.errors.length} 个订阅源失败）` : ''
+            toast(`Tracker 同步完成：已加载 ${result.count} 个 Tracker${failed}`, 'success')
+          } else if (result.errors.length > 0) {
+            toast(`Tracker 同步失败：${result.errors[0]}`, 'error')
+          } else {
+            toast('请先填写至少一个 Tracker 订阅 URL', 'warning')
+          }
+        })
+        .catch((err: unknown) => toast(`Tracker 同步失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
+        .finally(() => setTrackerSyncing(false))
+      return
+    }
     const subscriptions = config.engineSettings.aria2c.trackerSubscriptions.filter((s) => s.trim().length > 0)
     const count = subscriptions.length === 0 ? 0 : Math.max(12, subscriptions.length * 93)
     patchEngine({ loadedTrackerCount: count })
@@ -336,8 +357,8 @@ export function EngineSettingsDrawer() {
                   <span className="text-[12px] text-muted" data-testid="aria2-tracker-count">
                     当前已加载 <span className="ut-tnum font-medium text-ink">{aria2.loadedTrackerCount}</span> 个 Tracker
                   </span>
-                  <Button variant="secondary" size="sm" data-testid="aria2-sync-trackers" onClick={syncTrackers}>
-                    一键同步 Tracker
+                  <Button variant="secondary" size="sm" data-testid="aria2-sync-trackers" onClick={syncTrackers} disabled={trackerSyncing}>
+                    {trackerSyncing ? '同步中…' : '一键同步 Tracker'}
                   </Button>
                 </div>
               </SettingCard>

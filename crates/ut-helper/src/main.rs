@@ -1,4 +1,4 @@
-//! `ut-helper` — Useful Tool 独立提权辅助可执行文件（Phase 2A）。
+//! `ut-helper` — Useful Tool 独立提权辅助可执行文件（Phase 2B）。
 //!
 //! 设计红线：主程序永远普通用户权限；只有本程序按需通过 UAC 启动。
 //! 协议见 docs/HELPER_PROTOCOL.md。
@@ -8,6 +8,9 @@
 //!   --stdio         legacy / 测试路径：stdin/stdout 多行 NDJSON
 //!   --describe      输出协议元数据（actions / memoryCleanAreas / phase）
 //!   --version       输出版本
+//!
+//! Phase 2B：`proxy.tun_enable` 在 kill-on-close Job Object 中启动受控 mihomo，并在
+//! `--pipe` 回包后保持驻留，直到 mainPid 退出或 `<dataDir>/mihomo/tun.stop` 出现。
 
 #![cfg_attr(test, allow(dead_code))]
 
@@ -19,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const PROTOCOL: &str = "useful-tool-helper/v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const PHASE: &str = "2A";
+const PHASE: &str = "2B";
 const MAX_HOSTS_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PIPE_NAME_LEN: usize = 128;
 
@@ -287,6 +290,192 @@ fn validate_autostart_params(params: &Value) -> Result<AutostartSpec, String> {
         enabled,
         command,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2B: proxy.tun_enable / proxy.tun_disable parameter whitelist
+// ---------------------------------------------------------------------------
+
+const TUN_ENABLE_FIELDS: &[&str] = &["binary", "config", "dataDir", "mainPid"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TunEnableSpec {
+    pub(crate) binary: PathBuf,
+    pub(crate) config: PathBuf,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) main_pid: u32,
+}
+
+fn tun_string_field<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    field: &str,
+) -> Result<&'a str, String> {
+    let value = obj
+        .get(field)
+        .ok_or_else(|| format!("proxy.tun_enable: {field} is required"))?;
+    let text = value
+        .as_str()
+        .ok_or_else(|| format!("proxy.tun_enable: {field} must be a string"))?;
+    if text.is_empty() {
+        return Err(format!("proxy.tun_enable: {field} must not be empty"));
+    }
+    if text.contains('\0') {
+        return Err(format!("proxy.tun_enable: {field} must not contain NUL"));
+    }
+    Ok(text)
+}
+
+fn read_pe_mz_header(path: &Path) -> Result<(), String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("proxy.tun_enable: open binary failed: {e}"))?;
+    let mut magic = [0u8; 2];
+    file.read_exact(&mut magic)
+        .map_err(|e| format!("proxy.tun_enable: binary is not a PE executable: {e}"))?;
+    if &magic != b"MZ" {
+        return Err("proxy.tun_enable: binary is not a PE executable (missing MZ)".to_string());
+    }
+    Ok(())
+}
+
+/// Strict, fail-closed validation for `proxy.tun_enable` params.
+///
+/// The object must contain exactly the fixed fields `binary`, `config`, `dataDir`,
+/// `mainPid` and nothing else. No value is ever interpolated into a command line:
+/// the only argv is the fixed `-d <dataDir> -f <config>` pair on `binary`.
+/// `mainPid` is only checked numerically here; the SYNCHRONIZE process handle is
+/// opened by `open_main_pid_handle` when the action actually runs.
+pub(crate) fn validate_tun_enable_params(params: &Value) -> Result<TunEnableSpec, String> {
+    let obj = params
+        .as_object()
+        .ok_or_else(|| "proxy.tun_enable: params must be an object".to_string())?;
+    if let Some(extra) = obj
+        .keys()
+        .find(|key| !TUN_ENABLE_FIELDS.contains(&key.as_str()))
+    {
+        return Err(format!("proxy.tun_enable: unexpected field: {extra}"));
+    }
+    for field in TUN_ENABLE_FIELDS {
+        if !obj.contains_key(*field) {
+            return Err(format!("proxy.tun_enable: {field} is required"));
+        }
+    }
+    let binary_text = tun_string_field(obj, "binary")?;
+    let config_text = tun_string_field(obj, "config")?;
+    let data_dir_text = tun_string_field(obj, "dataDir")?;
+
+    let main_pid_value = obj
+        .get("mainPid")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "proxy.tun_enable: mainPid must be a u32 number".to_string())?;
+    if main_pid_value == 0 || main_pid_value > u32::MAX as u64 {
+        return Err("proxy.tun_enable: mainPid must be a positive u32".to_string());
+    }
+    let main_pid = main_pid_value as u32;
+    if main_pid == std::process::id() {
+        return Err("proxy.tun_enable: mainPid must not be the helper process".to_string());
+    }
+
+    let data_dir = Path::new(data_dir_text);
+    if !data_dir.is_absolute() {
+        return Err("proxy.tun_enable: dataDir must be absolute".to_string());
+    }
+    if !data_dir.is_dir() {
+        return Err("proxy.tun_enable: dataDir must be an existing directory".to_string());
+    }
+    let canonical_data_dir = std::fs::canonicalize(data_dir)
+        .map_err(|e| format!("proxy.tun_enable: canonicalize dataDir failed: {e}"))?;
+    let mihomo_dir = canonical_data_dir.join("mihomo");
+    if !mihomo_dir.is_dir() {
+        return Err("proxy.tun_enable: dataDir/mihomo must be an existing directory".to_string());
+    }
+    let canonical_mihomo_dir = std::fs::canonicalize(&mihomo_dir)
+        .map_err(|e| format!("proxy.tun_enable: canonicalize dataDir/mihomo failed: {e}"))?;
+
+    let config = Path::new(config_text);
+    if !config.is_absolute() {
+        return Err("proxy.tun_enable: config must be absolute".to_string());
+    }
+    if !config.is_file() {
+        return Err("proxy.tun_enable: config must be an existing file".to_string());
+    }
+    let canonical_config = std::fs::canonicalize(config)
+        .map_err(|e| format!("proxy.tun_enable: canonicalize config failed: {e}"))?;
+    if !canonical_config.is_file() {
+        return Err("proxy.tun_enable: config must be a file".to_string());
+    }
+    if canonical_config.parent() != Some(canonical_mihomo_dir.as_path())
+        && canonical_config.parent() != Some(mihomo_dir.as_path())
+    {
+        return Err("proxy.tun_enable: config must live in dataDir/mihomo".to_string());
+    }
+
+    let binary = Path::new(binary_text);
+    if !binary.is_absolute() {
+        return Err("proxy.tun_enable: binary must be absolute".to_string());
+    }
+    if !binary.is_file() {
+        return Err("proxy.tun_enable: binary must be an existing file".to_string());
+    }
+    if !binary
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.eq_ignore_ascii_case("mihomo.exe"))
+        .unwrap_or(false)
+    {
+        return Err("proxy.tun_enable: binary file name must be mihomo.exe".to_string());
+    }
+    let canonical_binary = std::fs::canonicalize(binary)
+        .map_err(|e| format!("proxy.tun_enable: canonicalize binary failed: {e}"))?;
+    if !canonical_binary.is_file() {
+        return Err("proxy.tun_enable: binary must be a file".to_string());
+    }
+    if !canonical_binary
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.eq_ignore_ascii_case("mihomo.exe"))
+        .unwrap_or(false)
+    {
+        return Err("proxy.tun_enable: canonical binary file name must be mihomo.exe".to_string());
+    }
+    read_pe_mz_header(&canonical_binary)?;
+
+    Ok(TunEnableSpec {
+        binary: canonical_binary,
+        config: canonical_config,
+        data_dir: canonical_data_dir,
+        main_pid,
+    })
+}
+
+/// Strict, fail-closed validation for `proxy.tun_disable` params: exactly
+/// `{"dataDir": "<absolute existing directory>"}`. Returns the canonical dir.
+pub(crate) fn validate_tun_disable_params(params: &Value) -> Result<PathBuf, String> {
+    let obj = params
+        .as_object()
+        .ok_or_else(|| "proxy.tun_disable: params must be an object".to_string())?;
+    if let Some(extra) = obj.keys().find(|key| key.as_str() != "dataDir") {
+        return Err(format!("proxy.tun_disable: unexpected field: {extra}"));
+    }
+    let text = obj
+        .get("dataDir")
+        .ok_or_else(|| "proxy.tun_disable: dataDir is required".to_string())?
+        .as_str()
+        .ok_or_else(|| "proxy.tun_disable: dataDir must be a string".to_string())?;
+    if text.is_empty() {
+        return Err("proxy.tun_disable: dataDir must not be empty".to_string());
+    }
+    if text.contains('\0') {
+        return Err("proxy.tun_disable: dataDir must not contain NUL".to_string());
+    }
+    let data_dir = Path::new(text);
+    if !data_dir.is_absolute() {
+        return Err("proxy.tun_disable: dataDir must be absolute".to_string());
+    }
+    if !data_dir.is_dir() {
+        return Err("proxy.tun_disable: dataDir must be an existing directory".to_string());
+    }
+    std::fs::canonicalize(data_dir)
+        .map_err(|e| format!("proxy.tun_disable: canonicalize dataDir failed: {e}"))
 }
 
 fn memory_clean_areas(params: &Value) -> Vec<String> {
@@ -737,6 +926,253 @@ fn run_net_action(action: &str) -> Result<Value, String> {
     }))
 }
 
+// ---------------------------------------------------------------------------
+// Phase 2B: controlled mihomo TUN runtime (resident helper)
+// ---------------------------------------------------------------------------
+
+/// Live TUN runtime. Every field is owned by this struct: `Drop` is the single
+/// cleanup point (TerminateJobObject => child.wait => CloseHandle x2 => remove
+/// the stop marker).
+#[cfg(windows)]
+struct TunRuntime {
+    job: windows_sys::Win32::Foundation::HANDLE,
+    child: std::process::Child,
+    main_handle: windows_sys::Win32::Foundation::HANDLE,
+    stop_file: PathBuf,
+}
+
+// HANDLE is a raw pointer in windows-sys 0.101 and not Send by itself; the
+// runtime is only ever touched while holding the TUN_RUNTIME mutex.
+#[cfg(windows)]
+unsafe impl Send for TunRuntime {}
+
+#[cfg(windows)]
+impl Drop for TunRuntime {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job, 0);
+        }
+        let _ = self.child.wait();
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.job);
+            windows_sys::Win32::Foundation::CloseHandle(self.main_handle);
+        }
+        let _ = std::fs::remove_file(&self.stop_file);
+    }
+}
+
+#[cfg(windows)]
+static TUN_RUNTIME: std::sync::Mutex<Option<TunRuntime>> = std::sync::Mutex::new(None);
+
+/// Open the main process handle used to detect an unexpected main-process exit.
+/// Called only when `proxy.tun_enable` actually runs (never by pure validation).
+#[cfg(windows)]
+fn open_main_pid_handle(pid: u32) -> Result<windows_sys::Win32::Foundation::HANDLE, String> {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+    use windows_sys::Win32::System::Threading::OpenProcess;
+
+    let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return Err(format!(
+            "proxy.tun_enable: OpenProcess(SYNCHRONIZE, {pid}) failed ({})",
+            unsafe { GetLastError() }
+        ));
+    }
+    Ok(handle)
+}
+
+/// Create a dedicated Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and
+/// assign the freshly spawned mihomo child to it. Any failure closes the job
+/// handle here; the caller kills/reaps the child.
+#[cfg(windows)]
+fn create_tun_job(
+    child: &std::process::Child,
+) -> Result<windows_sys::Win32::Foundation::HANDLE, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    unsafe {
+        let job: HANDLE = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return Err(format!(
+                "proxy.tun_enable: CreateJobObjectW failed ({})",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) == 0
+        {
+            let error = std::io::Error::last_os_error();
+            CloseHandle(job);
+            return Err(format!(
+                "proxy.tun_enable: SetInformationJobObject failed: {error}"
+            ));
+        }
+        if AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) == 0 {
+            let error = std::io::Error::last_os_error();
+            CloseHandle(job);
+            return Err(format!(
+                "proxy.tun_enable: AssignProcessToJobObject failed: {error}"
+            ));
+        }
+        Ok(job)
+    }
+}
+
+#[cfg(all(windows, not(test)))]
+fn run_tun_enable(params: &Value) -> Result<Value, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let spec = validate_tun_enable_params(params)?;
+    let mut guard = TUN_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_some() {
+        return Err("proxy.tun_enable: a TUN runtime is already active".to_string());
+    }
+    let stop_file = spec.data_dir.join("mihomo").join("tun.stop");
+    // A stale stop marker from a previous session would make the new resident
+    // helper exit immediately: always remove it before starting.
+    match std::fs::remove_file(&stop_file) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "proxy.tun_enable: remove stale stop file failed: {error}"
+            ))
+        }
+    }
+
+    let main_handle = open_main_pid_handle(spec.main_pid)?;
+
+    // Fixed argv only: binary -d <dataDir> -f <config>. No shell, no user text.
+    let mut command = Command::new(&spec.binary);
+    command
+        .arg("-d")
+        .arg(&spec.data_dir)
+        .arg("-f")
+        .arg(&spec.config)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(main_handle);
+            }
+            return Err(format!("proxy.tun_enable: spawn mihomo failed: {error}"));
+        }
+    };
+    let job = match create_tun_job(&child) {
+        Ok(job) => job,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(main_handle);
+            }
+            return Err(error);
+        }
+    };
+    let response = json!({
+        "action": "proxy.tun_enable",
+        "status": "running",
+        "pid": child.id(),
+        "helperPid": std::process::id(),
+        "stopFile": stop_file.to_string_lossy(),
+    });
+    *guard = Some(TunRuntime {
+        job,
+        child,
+        main_handle,
+        stop_file,
+    });
+    Ok(response)
+}
+
+#[cfg(test)]
+fn run_tun_enable(_params: &Value) -> Result<Value, String> {
+    // Unit tests exercise the pure validator; never spawn a real mihomo here.
+    Err("proxy.tun_enable: not executed in unit tests".to_string())
+}
+
+#[cfg(all(not(windows), not(test)))]
+fn run_tun_enable(_params: &Value) -> Result<Value, String> {
+    Err("proxy.tun_enable: only supported on Windows".to_string())
+}
+
+/// `proxy.tun_disable` writes the stop marker `<dataDir>/mihomo/tun.stop`.
+/// The resident helper polls it and tears the Job Object down. This path is
+/// also usable without elevation (the main process can write the same file).
+fn run_tun_disable(params: &Value) -> Result<Value, String> {
+    let data_dir = validate_tun_disable_params(params)?;
+    let stop_file = data_dir.join("mihomo").join("tun.stop");
+    if let Some(parent) = stop_file.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("proxy.tun_disable: create stop dir failed: {e}"))?;
+    }
+    std::fs::write(&stop_file, b"stop")
+        .map_err(|e| format!("proxy.tun_disable: write stop file failed: {e}"))?;
+    Ok(json!({
+        "action": "proxy.tun_disable",
+        "status": "stopping",
+        "stopFile": stop_file.to_string_lossy(),
+    }))
+}
+
+#[cfg(windows)]
+fn wait_for_tun_shutdown() {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    loop {
+        let done = {
+            let mut guard = TUN_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_mut() {
+                Some(runtime) => {
+                    runtime.stop_file.exists()
+                        || unsafe { WaitForSingleObject(runtime.main_handle, 0) == WAIT_OBJECT_0 }
+                        || matches!(runtime.child.try_wait(), Ok(Some(_)))
+                }
+                None => return,
+            }
+        };
+        if done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let runtime = {
+        let mut guard = TUN_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+        guard.take()
+    };
+    // Drop: TerminateJobObject + child.wait + CloseHandle(job/main_handle) + remove stop file.
+    drop(runtime);
+}
+
+#[cfg(not(windows))]
+fn wait_for_tun_shutdown() {}
+
+fn is_tun_enable_running_response(response: &Value) -> bool {
+    response.get("ok").and_then(Value::as_bool) == Some(true)
+        && response.pointer("/data/action").and_then(Value::as_str) == Some("proxy.tun_enable")
+        && response.pointer("/data/status").and_then(Value::as_str) == Some("running")
+}
+
 fn timestamp_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -929,9 +1365,8 @@ fn execute_action(action: &str, params: &Value) -> Result<Value, String> {
             let spec = validate_autostart_params(params)?;
             apply_autostart(&spec)
         }
-        "proxy.tun_enable" | "proxy.tun_disable" => Ok(json!({
-            "action": action, "status": "skeleton", "phase": "2B"
-        })),
+        "proxy.tun_enable" => run_tun_enable(params),
+        "proxy.tun_disable" => run_tun_disable(params),
         other => Err(format!("action not implemented: {other}")),
     }
 }
@@ -941,12 +1376,12 @@ fn validate_action_params(action: &str, params: &Value) -> Result<(), String> {
         "memory.clean" => validate_memory_clean_params(params),
         "memory.trim_working_set" => validate_trim_working_set_params(params).map(|_| ()),
         "net.flush_dns" | "net.reset_winsock" | "net.reset_tcpip" | "net.clear_arp"
-        | "net.reset_proxy" | "hosts.restore" | "proxy.tun_enable" | "proxy.tun_disable" => {
-            validate_empty_params(action, params)
-        }
+        | "net.reset_proxy" | "hosts.restore" => validate_empty_params(action, params),
         "net.reset_network_adapter" => validate_adapter_params(params),
         "hosts.apply" => validate_hosts_apply_params(params),
         "autostart.set_hklm" => validate_autostart_params(params).map(|_| ()),
+        "proxy.tun_enable" => validate_tun_enable_params(params).map(|_| ()),
+        "proxy.tun_disable" => validate_tun_disable_params(params).map(|_| ()),
         _ => Ok(()),
     }
 }
@@ -1043,7 +1478,7 @@ fn describe() -> Value {
 }
 
 fn usage() {
-    eprintln!("ut-helper — Useful Tool elevated helper (Phase 2A)");
+    eprintln!("ut-helper — Useful Tool elevated helper (Phase 2B)");
     eprintln!("usage: ut-helper --pipe <name> | --stdio | --describe | --version");
 }
 
@@ -1106,6 +1541,13 @@ fn run_pipe(name: &str) -> i32 {
         eprintln!("write pipe: {error}");
         return 1;
     }
+    // Phase 2B: a successful `proxy.tun_enable` keeps this helper resident:
+    // block here until the main process exits or the stop marker appears,
+    // then tear the TUN Job Object down before exiting. Other actions stay
+    // one-shot. (`--stdio` remains the legacy one-shot test path.)
+    if is_tun_enable_running_response(&response) {
+        wait_for_tun_shutdown();
+    }
     0
 }
 
@@ -1127,6 +1569,65 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TUN_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TunFixture {
+        root: PathBuf,
+        binary: PathBuf,
+        config: PathBuf,
+    }
+
+    impl Drop for TunFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn tun_fixture(label: &str) -> TunFixture {
+        let seq = TUN_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ut-helper-tun-test-{label}-{}-{}-{seq}",
+            std::process::id(),
+            timestamp_ms()
+        ));
+        let mihomo = root.join("mihomo");
+        std::fs::create_dir_all(&mihomo).unwrap();
+        let binary = mihomo.join("mihomo.exe");
+        std::fs::write(&binary, b"MZ\x90\x00").unwrap();
+        let config = mihomo.join("config.yaml");
+        std::fs::write(&config, b"mixed-port: 7890\n").unwrap();
+        TunFixture {
+            root,
+            binary,
+            config,
+        }
+    }
+
+    fn other_pid() -> u32 {
+        let current = std::process::id();
+        if current == u32::MAX {
+            current - 1
+        } else {
+            current + 1
+        }
+    }
+
+    fn tun_params(fixture: &TunFixture) -> Value {
+        json!({
+            "binary": fixture.binary.to_string_lossy(),
+            "config": fixture.config.to_string_lossy(),
+            "dataDir": fixture.root.to_string_lossy(),
+            "mainPid": other_pid(),
+        })
+    }
+
+    fn with_tun_field(fixture: &TunFixture, field: &str, value: Value) -> Value {
+        let mut params = tun_params(fixture);
+        params[field] = value;
+        params
+    }
 
     #[test]
     fn accepts_allowlisted_action() {
@@ -1221,15 +1722,27 @@ mod tests {
     }
 
     #[test]
-    fn describe_marks_phase_2a_and_clear_arp() {
+    fn describe_marks_phase_2b_and_clear_arp() {
         let d = describe();
-        assert_eq!(d["phase"], "2A");
+        assert_eq!(d["phase"], "2B");
         assert!(ALLOWED_ACTIONS.contains(&"net.clear_arp"));
+        assert!(ALLOWED_ACTIONS.contains(&"proxy.tun_enable"));
+        assert!(ALLOWED_ACTIONS.contains(&"proxy.tun_disable"));
         assert!(d["actions"]
             .as_array()
             .unwrap()
             .iter()
             .any(|a| a == "net.clear_arp"));
+        assert!(d["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "proxy.tun_enable"));
+        assert!(d["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "proxy.tun_disable"));
         assert_eq!(
             d["actions"].as_array().unwrap().len(),
             ALLOWED_ACTIONS.len()
@@ -1342,15 +1855,319 @@ mod tests {
     }
 
     #[test]
-    fn proxy_tun_stays_skeleton_for_phase_2b() {
+    fn proxy_tun_is_no_longer_a_skeleton_in_phase_2b() {
+        // The Phase 2A skeleton response is gone: tun_enable now demands its
+        // strict parameter object, so the old empty params are rejected.
         let line = json!({
             "v":1, "id":"abc", "nonce":"n", "action":"proxy.tun_enable", "params": {}
         })
         .to_string();
         let r = handle_line(&line);
-        assert_eq!(r["ok"], true);
-        assert_eq!(r["data"]["status"], "skeleton");
-        assert_eq!(r["data"]["phase"], "2B");
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"]["code"], "E_INVALID_PARAMS");
+        assert!(!r.to_string().contains("skeleton"));
+        assert_eq!(describe()["phase"], "2B");
+    }
+
+    #[test]
+    fn tun_enable_accepts_valid_staging_dir() {
+        let fixture = tun_fixture("accept");
+        let spec = validate_tun_enable_params(&tun_params(&fixture)).unwrap();
+        assert_eq!(spec.binary, std::fs::canonicalize(&fixture.binary).unwrap());
+        assert_eq!(spec.config, std::fs::canonicalize(&fixture.config).unwrap());
+        assert_eq!(spec.data_dir, std::fs::canonicalize(&fixture.root).unwrap());
+        assert_eq!(spec.main_pid, other_pid());
+    }
+
+    #[test]
+    fn tun_enable_accepts_case_insensitive_binary_file_name() {
+        let fixture = tun_fixture("case");
+        let upper = fixture.binary.with_file_name("MIHOMO.EXE");
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "binary",
+            json!(upper.to_string_lossy())
+        ))
+        .is_ok());
+    }
+
+    #[test]
+    fn tun_enable_rejects_missing_binary_file() {
+        let fixture = tun_fixture("nobinary");
+        let missing = fixture.root.join("mihomo").join("mihomo.exe");
+        std::fs::remove_file(&missing).unwrap();
+        assert!(validate_tun_enable_params(&tun_params(&fixture)).is_err());
+    }
+
+    #[test]
+    fn tun_enable_rejects_extra_fields() {
+        let fixture = tun_fixture("extra");
+        let params = with_tun_field(&fixture, "extra", json!(true));
+        let err = validate_tun_enable_params(&params).unwrap_err();
+        assert!(err.contains("unexpected field: extra"), "{err}");
+        let params = with_tun_field(&fixture, "args", json!(["-x"]));
+        assert!(validate_tun_enable_params(&params).is_err());
+    }
+
+    #[test]
+    fn tun_enable_rejects_missing_required_fields() {
+        let fixture = tun_fixture("missing");
+        for field in TUN_ENABLE_FIELDS {
+            let mut params = tun_params(&fixture);
+            params.as_object_mut().unwrap().remove(*field);
+            let err = validate_tun_enable_params(&params).unwrap_err();
+            assert!(err.contains("is required"), "{field}: {err}");
+        }
+        assert!(validate_tun_enable_params(&json!({})).is_err());
+        assert!(validate_tun_enable_params(&Value::Null).is_err());
+    }
+
+    #[test]
+    fn tun_enable_rejects_wrong_types_and_empty_strings() {
+        let fixture = tun_fixture("types");
+        for field in ["binary", "config", "dataDir"] {
+            assert!(
+                validate_tun_enable_params(&with_tun_field(&fixture, field, json!(""))).is_err()
+            );
+            assert!(
+                validate_tun_enable_params(&with_tun_field(&fixture, field, json!(42))).is_err()
+            );
+            assert!(
+                validate_tun_enable_params(&with_tun_field(&fixture, field, json!(null))).is_err()
+            );
+        }
+        for bad in [
+            json!("123"),
+            json!(-1),
+            json!(1.5),
+            json!(null),
+            json!(true),
+        ] {
+            assert!(validate_tun_enable_params(&with_tun_field(&fixture, "mainPid", bad)).is_err());
+        }
+    }
+
+    #[test]
+    fn tun_enable_rejects_relative_paths() {
+        let fixture = tun_fixture("relative");
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "binary",
+            json!("mihomo.exe")
+        ))
+        .is_err());
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "config",
+            json!("config.yaml")
+        ))
+        .is_err());
+        assert!(
+            validate_tun_enable_params(&with_tun_field(&fixture, "dataDir", json!("."))).is_err()
+        );
+    }
+
+    #[test]
+    fn tun_enable_rejects_non_mihomo_binary_names() {
+        let fixture = tun_fixture("binname");
+        let other = fixture.root.join("mihomo").join("other.exe");
+        std::fs::copy(&fixture.binary, &other).unwrap();
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "binary",
+            json!(other.to_string_lossy())
+        ))
+        .is_err());
+        // A directory named mihomo.exe is not a file and must not pass.
+        let directory_fixture = tun_fixture("bindir");
+        std::fs::remove_file(&directory_fixture.binary).unwrap();
+        std::fs::create_dir(&directory_fixture.binary).unwrap();
+        assert!(validate_tun_enable_params(&tun_params(&directory_fixture)).is_err());
+    }
+
+    #[test]
+    fn tun_enable_rejects_missing_or_invalid_mz_header() {
+        let fixture = tun_fixture("mz");
+        std::fs::write(&fixture.binary, b"not a PE file").unwrap();
+        assert!(validate_tun_enable_params(&tun_params(&fixture)).is_err());
+        std::fs::write(&fixture.binary, b"MM").unwrap();
+        assert!(validate_tun_enable_params(&tun_params(&fixture)).is_err());
+        std::fs::write(&fixture.binary, b"").unwrap();
+        assert!(validate_tun_enable_params(&tun_params(&fixture)).is_err());
+    }
+
+    #[test]
+    fn tun_enable_rejects_config_outside_mihomo() {
+        let fixture = tun_fixture("outside");
+        let root_config = fixture.root.join("config.yaml");
+        std::fs::write(&root_config, b"x").unwrap();
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "config",
+            json!(root_config.to_string_lossy())
+        ))
+        .is_err());
+        let other_dir = fixture.root.join("other");
+        std::fs::create_dir_all(&other_dir).unwrap();
+        let other_config = other_dir.join("config.yaml");
+        std::fs::write(&other_config, b"x").unwrap();
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "config",
+            json!(other_config.to_string_lossy())
+        ))
+        .is_err());
+        let prefix_dir = fixture.root.join("mihomo-evil");
+        std::fs::create_dir_all(&prefix_dir).unwrap();
+        let prefix_config = prefix_dir.join("config.yaml");
+        std::fs::write(&prefix_config, b"x").unwrap();
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "config",
+            json!(prefix_config.to_string_lossy())
+        ))
+        .is_err());
+        // `..` traversal that canonicalizes back to the dataDir root.
+        let traversal = fixture.root.join("mihomo").join("..").join("config.yaml");
+        assert!(traversal.is_file());
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "config",
+            json!(traversal.to_string_lossy())
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn tun_enable_rejects_bad_data_dir_and_missing_mihomo_dir() {
+        let fixture = tun_fixture("datadir");
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "dataDir",
+            json!(fixture.root.join("missing").to_string_lossy())
+        ))
+        .is_err());
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "dataDir",
+            json!(fixture.binary.to_string_lossy())
+        ))
+        .is_err());
+        std::fs::remove_dir_all(fixture.root.join("mihomo")).unwrap();
+        assert!(validate_tun_enable_params(&tun_params(&fixture)).is_err());
+    }
+
+    #[test]
+    fn tun_enable_rejects_bad_main_pid() {
+        let fixture = tun_fixture("pid");
+        assert!(
+            validate_tun_enable_params(&with_tun_field(&fixture, "mainPid", json!(0))).is_err()
+        );
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "mainPid",
+            json!(std::process::id())
+        ))
+        .is_err());
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "mainPid",
+            json!(u32::MAX as u64 + 1)
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn tun_enable_path_whitelist_is_fail_closed() {
+        let fixture = tun_fixture("whitelist");
+        // dataDir got moved one level down into its own mihomo child: the
+        // derived `<dataDir>/mihomo` no longer exists -> reject.
+        let nested = fixture.root.join("mihomo");
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "dataDir",
+            json!(nested.to_string_lossy())
+        ))
+        .is_err());
+        // A config in a sibling directory with a shared name prefix is not
+        // in dataDir/mihomo: plain string prefix checks would be unsafe.
+        let evil = fixture.root.join("mihomo2");
+        std::fs::create_dir_all(&evil).unwrap();
+        let sneaky = evil.join("config.yaml");
+        std::fs::write(&sneaky, b"x").unwrap();
+        assert!(validate_tun_enable_params(&with_tun_field(
+            &fixture,
+            "config",
+            json!(sneaky.to_string_lossy())
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn tun_disable_accepts_valid_dir_and_writes_stop_file() {
+        let fixture = tun_fixture("disable");
+        let result = run_tun_disable(&json!({
+            "dataDir": fixture.root.to_string_lossy()
+        }))
+        .unwrap();
+        let stop_file = std::fs::canonicalize(&fixture.root)
+            .unwrap()
+            .join("mihomo")
+            .join("tun.stop");
+        assert_eq!(result["action"], "proxy.tun_disable");
+        assert_eq!(result["status"], "stopping");
+        assert_eq!(result["stopFile"], stop_file.to_string_lossy().as_ref());
+        assert_eq!(std::fs::read(&stop_file).unwrap(), b"stop");
+    }
+
+    #[test]
+    fn tun_disable_creates_missing_mihomo_dir() {
+        let root = std::env::temp_dir().join(format!(
+            "ut-helper-tun-disable-nodir-{}-{}",
+            std::process::id(),
+            timestamp_ms()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let result = run_tun_disable(&json!({"dataDir": root.to_string_lossy()})).unwrap();
+        assert!(Path::new(result["stopFile"].as_str().unwrap()).is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tun_disable_validation_is_fail_closed() {
+        let fixture = tun_fixture("disablebad");
+        let good = json!({"dataDir": fixture.root.to_string_lossy()});
+        assert!(validate_tun_disable_params(&good).is_ok());
+        assert!(validate_tun_disable_params(&with_tun_field(&fixture, "extra", json!(1))).is_err());
+        assert!(validate_tun_disable_params(&json!({})).is_err());
+        assert!(validate_tun_disable_params(&json!({"dataDir": "relative\\dir"})).is_err());
+        assert!(validate_tun_disable_params(&json!({"dataDir": 7})).is_err());
+        assert!(validate_tun_disable_params(&json!({"dataDir": ""})).is_err());
+        assert!(validate_tun_disable_params(
+            &json!({"dataDir": fixture.root.join("missing").to_string_lossy()})
+        )
+        .is_err());
+        assert!(validate_tun_disable_params(&json!({"dataDir": [1]})).is_err());
+    }
+
+    #[test]
+    fn tun_enable_running_response_gate_is_exact() {
+        assert!(is_tun_enable_running_response(&json!({
+            "ok": true,
+            "data": {"action": "proxy.tun_enable", "status": "running"}
+        })));
+        assert!(!is_tun_enable_running_response(&json!({
+            "ok": true,
+            "data": {"action": "proxy.tun_enable", "status": "stopping"}
+        })));
+        assert!(!is_tun_enable_running_response(&json!({
+            "ok": false,
+            "data": {"action": "proxy.tun_enable", "status": "running"}
+        })));
+        assert!(!is_tun_enable_running_response(&json!({
+            "ok": true,
+            "data": {"action": "proxy.tun_disable", "status": "running"}
+        })));
     }
 
     #[test]

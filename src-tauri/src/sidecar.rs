@@ -8,9 +8,10 @@
 
 use serde::Serialize;
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
@@ -110,6 +111,8 @@ pub struct SidecarManager {
     inner: Mutex<HashMap<String, ManagedChild>>,
 }
 
+type LineSink = Arc<dyn Fn(String) + Send + Sync>;
+
 impl SidecarManager {
     pub fn new() -> Self {
         Self {
@@ -147,6 +150,45 @@ impl SidecarManager {
         args: &[String],
         port: Option<u16>,
     ) -> Result<SidecarStatus, String> {
+        self.spawn_impl(name, program, args, port, None)
+    }
+
+    /// Spawn a sidecar and stream its stdout/stderr lines into the unified log bus.
+    /// Every line is pushed as `module = module` so the log centre can filter by engine.
+    pub fn spawn_with_logging(
+        &self,
+        name: &str,
+        program: &Path,
+        args: &[String],
+        port: Option<u16>,
+        app: tauri::AppHandle,
+        module: &str,
+    ) -> Result<SidecarStatus, String> {
+        let module = module.to_string();
+        let sink: LineSink = Arc::new(move |line: String| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            let level = if lower.contains("error") || lower.contains("fatal") {
+                "WARN"
+            } else {
+                "INFO"
+            };
+            let _ = crate::logger::log_with_app(&app, level, &module, trimmed);
+        });
+        self.spawn_impl(name, program, args, port, Some(sink))
+    }
+
+    fn spawn_impl(
+        &self,
+        name: &str,
+        program: &Path,
+        args: &[String],
+        port: Option<u16>,
+        sink: Option<LineSink>,
+    ) -> Result<SidecarStatus, String> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = guard.get_mut(name) {
             if matches!(existing.child.try_wait(), Ok(None)) {
@@ -158,8 +200,16 @@ impl SidecarManager {
         command
             .args(args)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(if sink.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stderr(if sink.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -168,6 +218,24 @@ impl SidecarManager {
         let mut child = command
             .spawn()
             .map_err(|e| format!("spawn {name} ({}): {e}", program.display()))?;
+        if let Some(sink) = sink {
+            if let Some(stdout) = child.stdout.take() {
+                let sink_out = sink.clone();
+                std::thread::spawn(move || {
+                    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                        sink_out(line);
+                    }
+                });
+            }
+            if let Some(stderr) = child.stderr.take() {
+                let sink_err = sink.clone();
+                std::thread::spawn(move || {
+                    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                        sink_err(line);
+                    }
+                });
+            }
+        }
         let job = match JobHandle::attach(&child) {
             Ok(j) => j,
             Err(e) => {

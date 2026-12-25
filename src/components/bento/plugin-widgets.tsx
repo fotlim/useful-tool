@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../../lib/app-context'
-import { bridge, isTauri } from '../../lib/bridge'
+import { bridge, isTauri, type VideoInfo } from '../../lib/bridge'
 import { StatusDot, cn } from '../ui'
 import { WIDGET_BUTTON_CLASS, WidgetShell, fireWidgetAction } from './widget-shell'
 import type { WidgetViewProps } from './widget-definitions'
@@ -248,14 +248,61 @@ export function NetworkToolsWidget({ definition, width, editing, onAction, onNav
 
 const EXAMPLE_VIDEO_URL = 'https://www.bilibili.com/video/BV1xx411c7mD'
 
+function summarizeVideoInfo(info: VideoInfo): string {
+  const labels: string[] = []
+  for (const format of info.formats) {
+    const label =
+      format.qualityLabel?.trim() || (format.height ? `${format.height}p` : '') || format.resolution?.trim() || format.formatId
+    if (label && !labels.includes(label)) labels.push(label)
+    if (labels.length >= 3) break
+  }
+  return `已解析 · ${labels.length ? labels.join(' / ') : '格式可用'} · 字幕 ${info.subtitles.length} 条`
+}
+
 export function VideoDownloaderWidget({ definition, width, editing, onAction, onNavigate }: WidgetViewProps) {
   const { toast } = useApp()
   const [url, setUrl] = useState(EXAMPLE_VIDEO_URL)
   const [result, setResult] = useState<string | null>(null)
+  const [parsing, setParsing] = useState(false)
+  const [engineNote, setEngineNote] = useState<string | null>(null)
   const wide = width >= 3
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let active = true
+    void bridge.video
+      .engineStatus()
+      .then((status) => {
+        if (!active) return
+        if (!status.pluginEnabled) setEngineNote('视频下载插件已禁用')
+        else if (!status.available) setEngineNote('未安装 yt-dlp · 请到组件管理下载')
+        else if (!status.ffmpegAvailable) setEngineNote('FFmpeg 未安装 · 部分格式不可用')
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [])
 
   const parse = () => {
     fireWidgetAction(onAction, 'quick-parse', { url })
+    if (isTauri()) {
+      if (parsing) return
+      setParsing(true)
+      setResult('解析中…')
+      void bridge.video
+        .parseUrl(url)
+        .then((info) => {
+          setResult(summarizeVideoInfo(info))
+          toast(`解析完成：${info.formats.length} 个格式可选`)
+        })
+        .catch((err) => {
+          setResult(`解析失败：${String(err)}`)
+          toast(`解析失败：${String(err)}`, 'error')
+        })
+        .finally(() => setParsing(false))
+      return
+    }
     setResult('已解析 · 1080p / 720p / 480p · 字幕 2 条')
     toast('解析完成：3 个清晰度可选')
   }
@@ -275,6 +322,7 @@ export function VideoDownloaderWidget({ definition, width, editing, onAction, on
             type="button"
             data-testid="video-quick-parse"
             data-widget-action="quick-parse"
+            disabled={parsing}
             onClick={parse}
             className={cn(WIDGET_BUTTON_CLASS, 'border-transparent font-medium')}
             style={{ backgroundColor: 'var(--widget-accent)', color: 'var(--c-on-primary)' }}
@@ -286,12 +334,12 @@ export function VideoDownloaderWidget({ definition, width, editing, onAction, on
           <div className="flex min-w-0 items-center justify-between gap-3 text-[11.5px] leading-4">
             <span className="truncate text-muted">示例：{EXAMPLE_VIDEO_URL}</span>
             <span data-testid="video-quick-result" className={result ? 'shrink-0 text-ink' : 'shrink-0 text-muted-soft'}>
-              {result ?? '等待解析'}
+              {result ?? engineNote ?? '等待解析'}
             </span>
           </div>
         ) : (
           <div className="truncate text-[11.5px] leading-4 text-muted">
-            {result ?? '粘贴视频链接，快速解析清晰度与字幕'}
+            {result ?? engineNote ?? '粘贴视频链接，快速解析清晰度与字幕'}
           </div>
         )}
       </div>
@@ -306,8 +354,56 @@ export function VideoDownloaderWidget({ definition, width, editing, onAction, on
 export function NcmUnlockWidget({ definition, width, editing, onAction, onNavigate }: WidgetViewProps) {
   const { toast } = useApp()
   const [file, setFile] = useState<string | null>(null)
+  const [picking, setPicking] = useState(false)
+  const [engineNote, setEngineNote] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let active = true
+    void bridge.ncm
+      .engineStatus()
+      .then((status) => {
+        if (!active) return
+        if (!status.pluginEnabled) setEngineNote('NCM 解锁插件已禁用')
+        else if (!status.installed) setEngineNote('未安装 ncmdump · 请到组件管理下载')
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [])
 
   const pick = () => {
+    if (isTauri()) {
+      if (picking) return
+      setPicking(true)
+      void (async () => {
+        try {
+          const picked = await bridge.app.pickFiles({
+            filters: [{ name: 'NCM 文件', extensions: ['ncm'] }],
+            multiple: true,
+            title: '选择 .ncm 文件',
+          })
+          if (!picked || picked.length === 0) return
+          const expanded = await bridge.ncm.expandPaths(picked)
+          if (expanded.length === 0) {
+            toast('没有找到 .ncm 文件', 'info')
+            return
+          }
+          const queued = await bridge.ncm.enqueue(expanded)
+          const task = queued.find((item) => item.sourcePath === expanded[0]) ?? queued[queued.length - 1]
+          const name = task?.fileName || task?.name || expanded[0].split(/[\\/]/).pop() || expanded[0]
+          setFile(name)
+          fireWidgetAction(onAction, 'pick-ncm', { file: name })
+          toast(`已选择 ${name} · 已加入解锁队列`)
+        } catch (err) {
+          toast(`选择 .ncm 失败：${String(err)}`, 'error')
+        } finally {
+          setPicking(false)
+        }
+      })()
+      return
+    }
     setFile('晴天.ncm')
     fireWidgetAction(onAction, 'pick-ncm', { file: '晴天.ncm' })
     toast('已选择 晴天.ncm · 开始解锁')
@@ -318,6 +414,7 @@ export function NcmUnlockWidget({ definition, width, editing, onAction, onNaviga
       type="button"
       data-testid="ncm-pick"
       data-widget-action="pick-ncm"
+      disabled={picking}
       onClick={pick}
       className={cn(WIDGET_BUTTON_CLASS, 'border-transparent font-medium')}
       style={{ backgroundColor: 'var(--widget-accent)', color: 'var(--c-on-primary)' }}
@@ -335,7 +432,9 @@ export function NcmUnlockWidget({ definition, width, editing, onAction, onNaviga
               <StatusDot color={file ? 'success' : 'muted'} />
               <span className="text-[13px] font-medium leading-5 text-ink">{file ? `已选择：${file}` : '已就绪'}</span>
             </div>
-            <div className="mt-1 truncate text-[11.5px] leading-4 text-muted">输出 FLAC / MP3 · 保留封面与元数据</div>
+            <div className="mt-1 truncate text-[11.5px] leading-4 text-muted">
+              {engineNote ?? '输出 FLAC / MP3 · 保留封面与元数据'}
+            </div>
           </div>
           {pickButton}
         </div>
@@ -351,7 +450,7 @@ export function NcmUnlockWidget({ definition, width, editing, onAction, onNaviga
             <StatusDot color={file ? 'success' : 'muted'} />
             <span className="text-[13px] font-medium leading-5 text-ink">{file ? '已选择文件' : '已就绪'}</span>
           </div>
-          <div className="truncate text-[11.5px] leading-4 text-muted">{file ?? '.ncm → FLAC / MP3'}</div>
+          <div className="truncate text-[11.5px] leading-4 text-muted">{file ?? engineNote ?? '.ncm → FLAC / MP3'}</div>
         </div>
         {pickButton}
       </div>

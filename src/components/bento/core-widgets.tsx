@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Code2, Image as ImageIcon, Link2, Type } from 'lucide-react'
 import { ENGINE_IDS, ENGINE_LABELS } from '../../lib/app-config'
 import { useApp } from '../../lib/app-context'
-import { bridge, isTauri } from '../../lib/bridge'
+import { bridge, isTauri, type Aria2Task, type ProxyState } from '../../lib/bridge'
 import { PLUGIN_META, PLUGIN_ROUTE_KEYS } from '../../lib/routes'
 import { pluginPolicyViolation } from '../../lib/plugin-policy'
 import { RingGauge } from '../charts'
@@ -22,16 +22,97 @@ const PROXY_MODE_OPTIONS = [
 
 type ProxyMode = (typeof PROXY_MODE_OPTIONS)[number]['id']
 
+function isProxyMode(value: string): value is ProxyMode {
+  return PROXY_MODE_OPTIONS.some((option) => option.id === value)
+}
+
 export function ProxyWidget({ definition, width, editing, onAction, onNavigate }: WidgetViewProps) {
   const { toast } = useApp()
   const [mode, setMode] = useState<ProxyMode>('rule')
+  const [nodeName, setNodeName] = useState('香港 01 · IPLC')
+  const [latencyMs, setLatencyMs] = useState<number | null>(42)
+  const [connected, setConnected] = useState(true)
+  const [tunEnabled, setTunEnabled] = useState(true)
+  const [systemProxyEnabled, setSystemProxyEnabled] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const wide = width >= 2
+
+  const applyState = (state: ProxyState) => {
+    if (isProxyMode(state.mode)) setMode(state.mode)
+    setNodeName(state.selectedNode || '香港 01 · IPLC')
+    const selected = state.nodes.find((node) => node.name === state.selectedNode)
+    const alive = state.nodes.find((node) => node.alive && typeof node.latencyMs === 'number')
+    const measured = state.nodes.find((node) => typeof node.latencyMs === 'number')
+    const nextLatency = selected?.latencyMs ?? alive?.latencyMs ?? measured?.latencyMs
+    setLatencyMs(typeof nextLatency === 'number' ? nextLatency : null)
+    setConnected(state.running || state.systemProxyEnabled)
+    setTunEnabled(state.tunEnabled)
+    setSystemProxyEnabled(state.systemProxyEnabled)
+  }
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let active = true
+    let stop: (() => void) | undefined
+    const apply = (state: ProxyState) => {
+      if (active) applyState(state)
+    }
+    void bridge.proxy.getState().then(apply).catch(() => undefined)
+    void bridge.proxy.onStatus(apply).then((off) => (stop = off)).catch(() => undefined)
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [])
 
   const changeMode = (next: ProxyMode, label: string) => {
     setMode(next)
     fireWidgetAction(onAction, 'set-mode', { mode: next })
+    if (isTauri()) {
+      void bridge.proxy
+        .setMode(next)
+        .then((state) => {
+          applyState(state)
+          toast(`代理模式已切换：${label}`)
+        })
+        .catch((err) => {
+          toast(`代理模式切换失败：${String(err)}`, 'error')
+          void bridge.proxy.getState().then(applyState).catch(() => undefined)
+        })
+      return
+    }
     toast(`代理模式已切换：${label}`)
   }
+
+  const refreshLatency = () => {
+    fireWidgetAction(onAction, 'refresh-latency')
+    if (isTauri()) {
+      setRefreshing(true)
+      void bridge.proxy
+        .delayTest()
+        .then((nodes) => {
+          const target =
+            nodes.find((node) => node.name === nodeName) ??
+            nodes.find((node) => node.alive && typeof node.latencyMs === 'number') ??
+            nodes.find((node) => typeof node.latencyMs === 'number')
+          if (target && typeof target.latencyMs === 'number') {
+            setLatencyMs(target.latencyMs)
+            toast(`延迟已刷新：${target.latencyMs} ms`, 'info')
+          } else {
+            toast('延迟测试完成，暂无可用结果', 'info')
+          }
+        })
+        .catch((err) => toast(`延迟刷新失败：${String(err)}`, 'error'))
+        .finally(() => setRefreshing(false))
+      return
+    }
+    toast('延迟已刷新：42 ms', 'info')
+  }
+
+  const latencyText = latencyMs === null ? '—' : `${latencyMs} ms`
+  const connectionText = tunEnabled
+    ? 'mihomo · TUN 已接管'
+    : `mihomo · 系统代理已${systemProxyEnabled ? '开启' : '关闭'}`
 
   const modeButtons = (
     <div className={cn('grid grid-cols-3 gap-1', wide && 'w-full')}>
@@ -66,16 +147,18 @@ export function ProxyWidget({ definition, width, editing, onAction, onNavigate }
         <div className="flex h-full min-h-0 items-center gap-4">
           <div className="min-w-0 flex-1">
             <div className="text-[11.5px] leading-4 text-muted">当前节点</div>
-            <div className="truncate text-[15px] font-medium leading-5 text-ink">香港 01 · IPLC</div>
+            <div data-testid="proxy-widget-node" className="truncate text-[15px] font-medium leading-5 text-ink">
+              {nodeName}
+            </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11.5px] leading-4 text-muted">
-              <span className="inline-flex items-center gap-1">
-                <StatusDot color="success" /> 已连接
+              <span data-testid="proxy-widget-status" className="inline-flex items-center gap-1">
+                <StatusDot color={connected ? 'success' : 'muted'} /> {connected ? '已连接' : '未连接'}
               </span>
               <span>·</span>
               <span>
                 延迟{' '}
-                <span className="ut-tnum font-medium" style={{ color: 'var(--widget-accent)' }}>
-                  42 ms
+                <span data-testid="proxy-widget-latency" className="ut-tnum font-medium" style={{ color: 'var(--widget-accent)' }}>
+                  {latencyText}
                 </span>
               </span>
               <span>·</span>
@@ -85,18 +168,18 @@ export function ProxyWidget({ definition, width, editing, onAction, onNavigate }
           <div className="flex w-[200px] shrink-0 flex-col gap-1.5">
             {modeButtons}
             <div className="flex items-center justify-between gap-1">
-              <span className="truncate text-[11px] leading-4 text-muted">mihomo · TUN 已接管</span>
+              <span data-testid="proxy-widget-connection" className="truncate text-[11px] leading-4 text-muted">
+                {connectionText}
+              </span>
               <button
                 type="button"
                 data-testid="proxy-refresh-latency"
                 data-widget-action="refresh-latency"
-                onClick={() => {
-                  fireWidgetAction(onAction, 'refresh-latency')
-                  toast('延迟已刷新：42 ms', 'info')
-                }}
+                disabled={refreshing}
+                onClick={refreshLatency}
                 className={cn(WIDGET_BUTTON_CLASS, 'h-5 px-1.5 text-[11px]')}
               >
-                刷新延迟
+                {refreshing ? '测速中…' : '刷新延迟'}
               </button>
             </div>
           </div>
@@ -110,13 +193,13 @@ export function ProxyWidget({ definition, width, editing, onAction, onNavigate }
       <div className="flex h-full min-h-0 flex-col justify-between gap-1">
         {modeButtons}
         <div className="flex items-center justify-between gap-2 text-[11.5px] leading-4 text-muted">
-          <span className="inline-flex min-w-0 items-center gap-1.5">
-            <StatusDot color="success" /> 已连接
+          <span data-testid="proxy-widget-status" className="inline-flex min-w-0 items-center gap-1.5">
+            <StatusDot color={connected ? 'success' : 'muted'} /> {connected ? '已连接' : '未连接'}
           </span>
           <span className="shrink-0">
             延迟{' '}
-            <span className="ut-tnum font-medium" style={{ color: 'var(--widget-accent)' }}>
-              42 ms
+            <span data-testid="proxy-widget-latency" className="ut-tnum font-medium" style={{ color: 'var(--widget-accent)' }}>
+              {latencyText}
             </span>
           </span>
         </div>
@@ -256,6 +339,10 @@ interface DownloadTask {
   size: string
   conns: number
   eta: string
+  gid?: string
+  status?: string
+  speedBps?: number
+  remainingBytes?: number
 }
 
 const DOWNLOAD_TASKS: DownloadTask[] = [
@@ -285,36 +372,131 @@ const DOWNLOAD_TASKS: DownloadTask[] = [
   },
 ]
 
-function downloadSpeedTotal(paused: Record<number, boolean>): string {
+const DOWNLOAD_TASK_STATUS_ORDER: Record<string, number> = { active: 0, waiting: 1, paused: 2, error: 3, complete: 4, removed: 5 }
+
+function formatDownloadSpeed(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return '0 B/s'
+  if (bytesPerSecond >= 1024 ** 2) return `${(bytesPerSecond / 1024 ** 2).toFixed(1)} MB/s`
+  if (bytesPerSecond >= 1024) return `${(bytesPerSecond / 1024).toFixed(1)} KB/s`
+  return `${Math.round(bytesPerSecond)} B/s`
+}
+
+function formatDownloadBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${Math.round(bytes)} B`
+}
+
+function formatDownloadEta(remainingBytes: number, bytesPerSecond: number): string {
+  if (remainingBytes <= 0) return '0 秒'
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return '—'
+  const secs = Math.ceil(remainingBytes / bytesPerSecond)
+  if (secs < 60) return `${secs} 秒`
+  if (secs < 3600) return `${Math.floor(secs / 60)} 分 ${secs % 60} 秒`
+  return `${Math.floor(secs / 3600)} 小时 ${Math.floor((secs % 3600) / 60)} 分`
+}
+
+function toDownloadTasks(list: Aria2Task[]): DownloadTask[] {
+  const rank = (status: string) => DOWNLOAD_TASK_STATUS_ORDER[status] ?? 9
+  return [...list]
+    .sort((a, b) => rank(a.status) - rank(b.status))
+    .slice(0, 3)
+    .map((task) => {
+      const total = task.totalLength || 0
+      const completed = task.completedLength || 0
+      const remaining = Math.max(total - completed, 0)
+      const name = task.name?.trim() || task.files?.[0]?.path?.split(/[\\/]/).pop() || task.gid
+      return {
+        gid: task.gid,
+        status: task.status,
+        name,
+        pct: total > 0 ? Math.min(100, Math.max(0, Math.round((completed / total) * 100))) : 0,
+        speed: formatDownloadSpeed(task.downloadSpeed),
+        size: formatDownloadBytes(total),
+        conns: task.connections,
+        eta: formatDownloadEta(remaining, task.downloadSpeed),
+        speedBps: task.downloadSpeed,
+        remainingBytes: remaining,
+      }
+    })
+}
+
+function downloadSpeedTotal(tasks: DownloadTask[], paused: Record<number, boolean>, liveSpeed: number | null): string {
+  if (typeof liveSpeed === 'number' && Number.isFinite(liveSpeed) && liveSpeed > 0) return formatDownloadSpeed(liveSpeed)
   let sum = 0
-  DOWNLOAD_TASKS.forEach((task, index) => {
-    if (!paused[index]) sum += Number.parseFloat(task.speed)
+  tasks.forEach((task, index) => {
+    if (paused[index] || task.status === 'paused') return
+    sum += task.speedBps !== undefined ? task.speedBps / 1024 ** 2 : Number.parseFloat(task.speed)
   })
   return `${(Math.round(sum * 10) / 10).toFixed(1)} MB/s`
 }
 
 export function DownloadsWidget({ definition, width, height, editing, onAction, onNavigate }: WidgetViewProps) {
   const { toast } = useApp()
+  const [tasks, setTasks] = useState<DownloadTask[]>(DOWNLOAD_TASKS)
   const [paused, setPaused] = useState<Record<number, boolean>>({})
+  const [liveSpeed, setLiveSpeed] = useState<number | null>(null)
+  const [liveTasksLoaded, setLiveTasksLoaded] = useState(false)
   const tall = height >= 2
   const wide = width >= 3
   const showAll = tall || wide
-  const visibleTasks = showAll ? DOWNLOAD_TASKS : DOWNLOAD_TASKS.slice(0, 2)
-  const pausedCount = DOWNLOAD_TASKS.filter((_, index) => paused[index]).length
-  const activeCount = DOWNLOAD_TASKS.length - pausedCount
+  const visibleTasks = showAll ? tasks : tasks.slice(0, 2)
+  const pausedCount = tasks.filter((task, index) => Boolean(paused[index]) || task.status === 'paused').length
+  const activeCount = tasks.length - pausedCount
+  const remainingBytesTotal = tasks.reduce((sum, task) => sum + (task.remainingBytes ?? 0), 0)
+  const remainingText = liveTasksLoaded ? formatDownloadBytes(remainingBytesTotal) : '2.1 GB'
 
-  const toggle = (index: number, name: string) => {
-    const next = !paused[index]
+  useEffect(() => {
+    if (!isTauri()) return
+    let active = true
+    let stop: (() => void) | undefined
+    const load = () => {
+      void bridge.downloader
+        .listTasks()
+        .then((list) => {
+          if (!active) return
+          setTasks(toDownloadTasks(list))
+          setLiveTasksLoaded(true)
+        })
+        .catch(() => undefined)
+    }
+    load()
+    void bridge.downloader
+      .onStatus((payload) => {
+        if (!active) return
+        const snapshot = payload as { downloadSpeed?: number } | null
+        if (snapshot && typeof snapshot.downloadSpeed === 'number') setLiveSpeed(snapshot.downloadSpeed)
+        load()
+      })
+      .then((off) => (stop = off))
+      .catch(() => undefined)
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [])
+
+  const toggle = (index: number, task: DownloadTask) => {
+    const next = !(Boolean(paused[index]) || task.status === 'paused')
     setPaused((prev) => ({ ...prev, [index]: next }))
     fireWidgetAction(onAction, 'toggle-task', { index })
-    toast(next ? `已暂停：${name}` : `继续下载：${name}`, 'info')
+    toast(next ? `已暂停：${task.name}` : `继续下载：${task.name}`, 'info')
+    if (isTauri() && task.gid) {
+      void bridge.downloader
+        .taskAction(task.gid, next ? 'pause' : 'unpause')
+        .then(() => bridge.downloader.listTasks())
+        .then((list) => setTasks(toDownloadTasks(list)))
+        .catch((err) => toast(`下载任务操作失败：${String(err)}`, 'error'))
+    }
   }
 
   const renderRows = (items: DownloadTask[]) => (
     <div className="flex min-h-0 flex-col justify-center gap-1.5">
       {items.map((task) => {
-        const index = DOWNLOAD_TASKS.indexOf(task)
-        const isPaused = Boolean(paused[index])
+        const index = tasks.indexOf(task)
+        const isPaused = Boolean(paused[index]) || task.status === 'paused'
         return (
           <div key={task.name} className="flex min-w-0 items-center gap-2">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -337,7 +519,7 @@ export function DownloadsWidget({ definition, width, height, editing, onAction, 
               data-widget-action="toggle-task"
               aria-pressed={isPaused}
               aria-label={`${isPaused ? '继续' : '暂停'} ${task.name}`}
-              onClick={() => toggle(index, task.name)}
+              onClick={() => toggle(index, task)}
               className={WIDGET_BUTTON_CLASS}
             >
               {isPaused ? '继续' : '暂停'}
@@ -352,13 +534,13 @@ export function DownloadsWidget({ definition, width, height, editing, onAction, 
     return (
       <WidgetShell definition={definition} onNavigate={onNavigate} editing={editing}>
         <div className="grid h-full min-h-0 grid-cols-[1.55fr_1fr] gap-4">
-          <div className="flex min-h-0 flex-col justify-center">{renderRows(DOWNLOAD_TASKS)}</div>
+          <div className="flex min-h-0 flex-col justify-center">{renderRows(tasks)}</div>
           <div className="flex min-h-0 flex-col justify-center gap-1 border-l border-hairline-soft pl-4">
             {[
-              ['总速度', downloadSpeedTotal(paused)],
+              ['总速度', downloadSpeedTotal(tasks, paused, liveSpeed)],
               ['活跃任务', `${activeCount} 个`],
               ['已暂停', `${pausedCount} 个`],
-              ['剩余', '2.1 GB'],
+              ['剩余', remainingText],
             ].map(([label, value]) => (
               <div key={label} className="flex items-baseline justify-between gap-3 text-[11.5px] leading-4">
                 <span className="text-muted">{label}</span>
@@ -377,10 +559,10 @@ export function DownloadsWidget({ definition, width, height, editing, onAction, 
         <div className="flex h-full min-h-0 flex-col gap-2">
           <div className="grid grid-cols-4 gap-2">
             {[
-              ['总速度', downloadSpeedTotal(paused)],
+              ['总速度', downloadSpeedTotal(tasks, paused, liveSpeed)],
               ['活跃任务', `${activeCount} 个`],
               ['已暂停', `${pausedCount} 个`],
-              ['剩余', '2.1 GB'],
+              ['剩余', remainingText],
             ].map(([label, value]) => (
               <div key={label} className="rounded-md border border-hairline-soft bg-surface-soft px-2 py-1">
                 <div className="text-[11px] leading-4 text-muted">{label}</div>
@@ -388,7 +570,7 @@ export function DownloadsWidget({ definition, width, height, editing, onAction, 
               </div>
             ))}
           </div>
-          <div className="flex min-h-0 flex-1 flex-col justify-center">{renderRows(DOWNLOAD_TASKS)}</div>
+          <div className="flex min-h-0 flex-1 flex-col justify-center">{renderRows(tasks)}</div>
         </div>
       </WidgetShell>
     )
@@ -402,7 +584,7 @@ export function DownloadsWidget({ definition, width, height, editing, onAction, 
             aria2 · <span className="text-ink">{activeCount} 个任务</span>
           </span>
           <span>
-            总速度 <span className="ut-tnum text-ink">{downloadSpeedTotal(paused)}</span>
+            总速度 <span className="ut-tnum text-ink">{downloadSpeedTotal(tasks, paused, liveSpeed)}</span>
           </span>
         </div>
         {renderRows(visibleTasks)}
