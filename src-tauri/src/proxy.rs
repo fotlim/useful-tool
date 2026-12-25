@@ -2204,7 +2204,7 @@ pub async fn proxy_refresh_state(
 }
 
 #[tauri::command]
-pub fn proxy_set_system_proxy(
+pub async fn proxy_set_system_proxy(
     app: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
@@ -2214,11 +2214,30 @@ pub fn proxy_set_system_proxy(
     let port = cfg.engine_settings.mihomo.mixed_port;
 
     if enabled {
-        // 防呆：内核未运行（或端口不可达）时开启系统代理会把整机流量指向死端口。
+        // 一键体验：已安装但未运行时先自动拉起 mihomo，最多等 3 秒到 mixedPort 就绪。
+        let resolved = crate::components::resolve_component_binary("mihomo", &cfg);
+        if should_autostart_proxy(port_is_listening(port), resolved.path.is_some()) {
+            let sm = app.state::<SidecarManager>();
+            log_proxy(Some(&app), "INFO", "系统代理开启前自动拉起 mihomo");
+            if let Err(err) = proxy_start_inner(Some(&app), &data_dir, &cfg, &sm).await {
+                let message = format!("E_PROXY_AUTOSTART: 自动启动 mihomo 失败: {err}");
+                set_last_error(Some(message.clone()));
+                return Err(message);
+            }
+            for _ in 0..30 {
+                if port_is_listening(port) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
         if !port_is_listening(port) {
-            let message = format!(
-                "E_PROXY_NOT_RUNNING: mihomo 未在 127.0.0.1:{port} 监听，请先启动内核再开启系统代理"
-            );
+            let message = if resolved.path.is_some() {
+                format!("E_PROXY_NOT_READY: mihomo 已尝试启动，但 127.0.0.1:{port} 在 3 秒内未就绪")
+            } else {
+                "E_COMPONENT_MISSING: 未找到 mihomo 内核，请先在组件管理下载或配置 mihomo.exe 路径"
+                    .to_string()
+            };
             set_last_error(Some(message.clone()));
             return Err(message);
         }
@@ -2259,6 +2278,11 @@ pub fn proxy_set_system_proxy(
     );
     emit_proxy_status(&app, &state_after);
     Ok(state_after)
+}
+
+/// 系统代理开启前是否应自动拉起内核。
+pub fn should_autostart_proxy(listening: bool, binary_installed: bool) -> bool {
+    !listening && binary_installed
 }
 
 /// 探测本机回环端口是否已有监听（用于系统代理开启前的防呆，不发送任何业务数据）。
@@ -3584,5 +3608,12 @@ mod tests {
         assert_eq!(load_proxy_backup(&dir), Some(snapshot.clone()));
         assert_eq!(proxy_backup_path(&dir), dir.join(PROXY_BACKUP_FILE));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn system_proxy_autostart_only_when_installed_and_not_listening() {
+        assert!(should_autostart_proxy(false, true));
+        assert!(!should_autostart_proxy(true, true));
+        assert!(!should_autostart_proxy(false, false));
     }
 }

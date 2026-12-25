@@ -464,6 +464,8 @@ export function Downloader() {
   const [limit, setLimit] = useState(16)
   const [downloadEngineState, setDownloadEngineState] = useState<Aria2State | null>(null)
   const [engineError, setEngineError] = useState('')
+  const [engineStarting, setEngineStarting] = useState(false)
+  const [speedHistory, setSpeedHistory] = useState<number[]>([])
   const [loading, setLoading] = useState(false)
   const lastPortShiftRef = useRef<number | null>(null)
 
@@ -477,6 +479,10 @@ export function Downloader() {
   const aria2Config = config.engineSettings.aria2c
 
   const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+  const appendSpeedSample = (state: Aria2State) => {
+    const sample = Math.max(0, (Number(state.downloadSpeed) || 0) / 1048576)
+    setSpeedHistory((prev) => [...prev.slice(-15), Number(sample.toFixed(1))])
+  }
 
   const syncTasksFromBackend = async (): Promise<DownloadTask[]> => {
     const rows = await bridge.downloader.listTasks()
@@ -516,11 +522,13 @@ export function Downloader() {
         let state = await bridge.downloader.getState()
         if (cancelled) return
         setDownloadEngineState(state)
+        appendSpeedSample(state)
         if (!state.processRunning && !state.available) {
           try {
             state = await bridge.downloader.start()
             if (cancelled) return
             setDownloadEngineState(state)
+            appendSpeedSample(state)
             setEngineError('')
           } catch (error) {
             if (cancelled) return
@@ -549,6 +557,7 @@ export function Downloader() {
         if (cancelled) return
         const next = payload as Aria2State
         setDownloadEngineState(next)
+        appendSpeedSample(next)
         if (next.lastError) setEngineError(next.lastError)
         else if (next.available) setEngineError('')
         void syncTasksFromBackend().catch(() => undefined)
@@ -607,6 +616,27 @@ export function Downloader() {
     isTauri() && (effectiveEngineError.includes('E_COMPONENT_MISSING') || effectiveEngineError.includes('组件管理'))
   const engineReady =
     !isTauri() || Boolean(downloadEngineState && (downloadEngineState.available || downloadEngineState.processRunning))
+  useEffect(() => {
+    if (!isTauri()) return
+    if (!engineReady) setSpeedHistory([])
+  }, [engineReady])
+  const hasRealTaskData = isTauri() && Boolean(downloadEngineState?.available) && tasks.length > 0
+  const showLiveDownloadStats = !isTauri() || hasRealTaskData
+  const displayedDownloadSpeed = showLiveDownloadStats ? totalSpeed : 0
+  const displayedUploadKbps = !isTauri()
+    ? 316
+    : hasRealTaskData
+      ? Math.max(0, Math.round((Number(downloadEngineState?.uploadSpeed) || 0) / 1024))
+      : 0
+  const speedSeries = !isTauri() ? SPEED_SERIES : speedHistory
+  const showSparkline = !isTauri() || (hasRealTaskData && speedHistory.length >= 2)
+  const peakSpeed = !isTauri() ? 14.8 : speedHistory.length > 0 ? Math.max(...speedHistory) : null
+  const engineErrorParts = (() => {
+    const match = effectiveEngineError.match(/^(E_[A-Z0-9_]+)\s*:\s*(.*)$/)
+    return match ? { code: match[1], detail: match[2] || '（无详细信息）' } : null
+  })()
+  const showEngineBanner =
+    isTauri() && (Boolean(effectiveEngineError) || (downloadEngineState !== null && !engineReady && !loading))
   const engineDotColor = !isTauri() || engineReady ? 'teal' : effectiveEngineError ? 'error' : 'warning'
   const engineStatusText = !isTauri()
     ? `aria2c 1.37.0 · ${aria2Config.mode === 'external' ? `外部 RPC ${aria2Config.rpcPort} 已配置` : `RPC ${aria2Config.rpcPort} 已连接`}`
@@ -912,13 +942,29 @@ export function Downloader() {
     refreshTaskListFromUi((count) => `已刷新任务列表：${count} 个任务状态同步`)
   }
 
-  const handleQuickRefresh = () => {
-    setQuery('')
-    if (!isTauri()) {
-      toast('已刷新任务列表', 'info')
-      return
+  const handleStartEngine = async () => {
+    if (!isTauri()) return
+    setEngineStarting(true)
+    try {
+      const state = await bridge.downloader.start()
+      const latest = await bridge.downloader.getState().catch(() => state)
+      setDownloadEngineState(latest)
+      setEngineError(latest.lastError ?? '')
+      setSpeedHistory([])
+      appendSpeedSample(latest)
+      const mapped = await syncTasksFromBackend().catch(() => [])
+      toast(`aria2 引擎已启动：${mapped.length} 个任务`, 'success')
+    } catch (error) {
+      setEngineError(messageOf(error))
+      try {
+        setDownloadEngineState(await bridge.downloader.getState())
+      } catch {
+        /* 保留 start 的原始错误 */
+      }
+      toast(`启动 aria2 引擎失败：${messageOf(error)}`, 'error')
+    } finally {
+      setEngineStarting(false)
     }
-    refreshTaskListFromUi(() => '已刷新任务列表')
   }
 
   const handleRestartEngine = async () => {
@@ -926,8 +972,10 @@ export function Downloader() {
     setLoading(true)
     try {
       await bridge.downloader.stop()
+      setSpeedHistory([])
       const state = await bridge.downloader.start()
       setDownloadEngineState(state)
+      appendSpeedSample(state)
       setEngineError(state.lastError ?? '')
       const mapped = await syncTasksFromBackend()
       toast(`aria2 引擎已重启：${mapped.length} 个任务`, 'success')
@@ -974,75 +1022,121 @@ export function Downloader() {
         eyebrow="传输与媒体 · DOWNLOADER"
         title="下载器"
         description="aria2 内核驱动的下载中心。16 路并发分段、断点续传、限速与 BT / 磁力任务，粘贴链接或 cURL 命令、选好目录就能开始。"
+        status={
+          <span
+            data-testid="downloader-engine-state"
+            data-engine-source={isTauri() ? 'tauri' : 'demo'}
+            className="inline-flex items-center gap-2 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+          >
+            <StatusDot color={engineDotColor} pulse={engineReady} /> {engineStatusText}
+          </span>
+        }
         actions={
           <>
-            <span
-              data-testid="downloader-engine-state"
-              data-engine-source={isTauri() ? 'tauri' : 'demo'}
-              className="inline-flex items-center gap-2 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
-            >
-              <StatusDot color={engineDotColor} pulse={engineReady} /> {engineStatusText}
-            </span>
             {isTauri() && (
               <Button variant="secondary" onClick={() => void handleRestartEngine()} disabled={loading}>
                 <RefreshCw className="h-4 w-4" />
                 重启引擎
               </Button>
             )}
-            <EngineSettingsButton engine="aria2c" />
-            <Button variant="secondary" onClick={handleRefresh} disabled={loading}>
-              <RefreshCw className="h-4 w-4" />
-              刷新
-            </Button>
             <Button variant="primary" onClick={() => openCreate(quick)}>
               <Plus className="h-4 w-4" />
               新建任务
             </Button>
+            <EngineSettingsButton engine="aria2c" />
           </>
         }
       />
 
-      {isTauri() && effectiveEngineError && (
+      {showEngineBanner && (
         <div
           data-testid="downloader-error"
           role="alert"
-          title={effectiveEngineError}
-          className="mt-3 rounded-md border border-error/40 bg-error/10 px-3 py-2 text-[12.5px] text-error"
+          title={effectiveEngineError || 'aria2 引擎未运行'}
+          className="mt-3 mb-4 flex flex-wrap items-start justify-between gap-3 rounded-md border border-error/40 bg-error/10 px-3.5 py-2.5 text-[12.5px] text-error"
         >
-          {engineMissing
-            ? '未找到 aria2c 可执行文件，请到组件管理下载安装 aria2c 后，点击右上角「重启引擎」。'
-            : `aria2 引擎错误：${effectiveEngineError}`}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-medium">
+                {engineMissing
+                  ? '未找到 aria2c 可执行文件'
+                  : effectiveEngineError
+                    ? 'aria2 引擎错误'
+                    : 'aria2 引擎未运行'}
+              </span>
+              {effectiveEngineError &&
+                (engineErrorParts ? (
+                  <>
+                    <code className="rounded bg-error/10 px-1.5 py-0.5 font-mono text-[11.5px] font-semibold">
+                      {engineErrorParts.code}
+                    </code>
+                    <span className="break-all font-mono text-[11.5px] opacity-90">{engineErrorParts.detail}</span>
+                  </>
+                ) : (
+                  <span className="break-all font-mono text-[11.5px] opacity-90">{effectiveEngineError}</span>
+                ))}
+            </div>
+            <p className="mt-1 text-[11.5px] opacity-80">
+              {engineMissing
+                ? '请到组件管理下载安装 aria2c，或点击右侧按钮重试启动。'
+                : '引擎尚未启动，点击右侧按钮启动 aria2。'}
+            </p>
+          </div>
+          {!engineReady && (
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="downloader-start-engine"
+              onClick={() => void handleStartEngine()}
+              disabled={engineStarting}
+            >
+              <Play className="h-3.5 w-3.5" />
+              {engineStarting ? '启动中…' : '立即启动 Aria2'}
+            </Button>
+          )}
         </div>
       )}
       {isTauri() && downloadEngineState?.portShifted && (
         <div
           data-testid="downloader-port-shift"
           role="status"
-          className="mt-3 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12.5px] text-ink"
+          className="mt-3 mb-4 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12.5px] text-ink"
         >
           端口冲突已顺延 → {downloadEngineState.rpcPort}
         </div>
       )}
 
       {/* Top speed statistics */}
-      <section className="grid grid-cols-4 gap-4" aria-label="下载概览">
+      <section className="mt-4 grid grid-cols-4 gap-4" aria-label="下载概览">
         <div className="rounded-lg bg-surface-dark p-5 text-on-dark">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 type-caption-upper text-on-dark-soft">
               <ArrowDownToLine className="h-3.5 w-3.5" /> 下载速度
             </span>
-            <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" /> 实时
-            </span>
+            {showLiveDownloadStats ? (
+              <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
+                <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" /> 实时
+              </span>
+            ) : (
+              <span className="text-[12px] text-on-dark-soft">已停止</span>
+            )}
           </div>
           <div className="mt-1 flex items-end justify-between gap-2">
             <span className="ut-tnum type-display-sm text-on-dark">
-              {totalSpeed.toFixed(1)}{' '}
+              {displayedDownloadSpeed.toFixed(1)}{' '}
               <span className="text-[13px] text-on-dark-soft">MB/s</span>
             </span>
-            <Sparkline data={SPEED_SERIES} width={126} height={40} color="var(--c-accent-teal)" className="shrink-0" />
+            {showSparkline && (
+              <Sparkline data={speedSeries} width={126} height={40} color="var(--c-accent-teal)" className="shrink-0" />
+            )}
           </div>
-          <div className="mt-1 text-[12px] text-on-dark-soft">峰值 14.8 MB/s · 最近 30 秒</div>
+          <div className="mt-1 text-[12px] text-on-dark-soft">
+            {!isTauri()
+              ? '峰值 14.8 MB/s · 最近 30 秒'
+              : hasRealTaskData && peakSpeed !== null
+                ? `峰值 ${peakSpeed.toFixed(1)} MB/s · 最近 30 秒`
+                : '暂无实时数据 · 等待任务'}
+          </div>
         </div>
 
         <Card className="p-5">
@@ -1051,10 +1145,12 @@ export function Downloader() {
             <ArrowUpFromLine className="h-4 w-4 text-muted" strokeWidth={1.7} />
           </div>
           <div className="ut-tnum mt-2 type-display-sm text-ink">
-            316{' '}
+            {displayedUploadKbps}{' '}
             <span className="text-[13px] text-muted">KB/s</span>
           </div>
-          <div className="mt-1 text-[12px] text-muted">做种 2 个任务 · 已上传 4.2 GB</div>
+          <div className="mt-1 text-[12px] text-muted">
+            {!isTauri() ? '做种 2 个任务 · 已上传 4.2 GB' : '做种 — · 已上传 —'}
+          </div>
         </Card>
 
         <Card className="p-5">
@@ -1129,7 +1225,9 @@ export function Downloader() {
           <Button
             variant="ghost"
             size="sm"
-            onClick={handleQuickRefresh}
+            data-testid="downloader-refresh"
+            onClick={handleRefresh}
+            disabled={loading}
           >
             <RefreshCw className="h-3.5 w-3.5" />
             刷新
@@ -1715,4 +1813,3 @@ export function Downloader() {
     </>
   )
 }
-

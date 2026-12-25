@@ -1,6 +1,5 @@
 import { useState, type ComponentType, type ReactNode } from 'react'
 import {
-  ArrowRight,
   Check,
   Download,
   FolderOpen,
@@ -160,7 +159,7 @@ function ToggleRow({
 }
 
 export function Settings() {
-  const { theme, resolvedTheme, setTheme, greeting, setGreeting, toast, navigate, config, updateConfig, setZoomPercent } = useApp()
+  const { theme, resolvedTheme, setTheme, greeting, setGreeting, toast, config, updateConfig, setZoomPercent } = useApp()
   const [dataDir, setDataDir] = useState(DEFAULT_DATA_DIR)
 
   const pickTheme = (next: ThemeSetting) => {
@@ -610,9 +609,6 @@ export function Settings() {
             >
               <RefreshCw className="h-3.5 w-3.5" />
               检查更新
-            </Button>
-            <Button variant="link" size="sm" onClick={() => navigate('design-system')}>
-              设计规范 <ArrowRight className="h-3.5 w-3.5" />
             </Button>
           </div>
         </Panel>

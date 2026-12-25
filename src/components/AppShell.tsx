@@ -204,10 +204,7 @@ function Sidebar() {
           <p className="mt-2 font-mono text-[12px] leading-[1.5] text-on-dark-soft">mihomo · aria2</p>
         </div>
         <div className="mt-3 flex items-center justify-between px-1">
-          <span className="text-[11px] text-muted-soft">v0.1.0 · Phase 1.8</span>
-          <button type="button" onClick={() => navigate('design-system')} className="text-[11px] text-muted underline-offset-2 hover:text-ink hover:underline">
-            设计规范
-          </button>
+          <span className="text-[11px] text-muted-soft">v0.1.0 · Phase 2C-Hotfix2</span>
         </div>
       </div>
     </aside>
@@ -344,7 +341,6 @@ function CommandPalette() {
         })
       }
     }
-    list.push({ id: 'design-system', label: '设计规范', hint: '底座与设置', icon: Search, run: () => navigate('design-system') })
     list.push({
       id: 'toggle-theme',
       label: resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题',

@@ -16,6 +16,8 @@
 //! - 用户 Extra CLI Args / rawConfig 里除受管参数外的其他 token 原样传给 CLI；
 //! - 每个任务独占一个 staging 目录（`<dataDir>/ncm-staging/<taskId>/`），成功后按
 //!   conflictPolicy 落盘（skip / overwrite / rename → `stem (1).ext`），失败不留残渣。
+//! - 最终输出统一写入 `moduleDirs.ncmOutput`（目录不存在时自动 create_dir_all）；
+//!   `moduleDirs.ncmSameSource` 仅为旧 config.json 的反序列化兼容字段，不再参与路径决策。
 //!
 //! 对外命令（由 lib.rs 的 generate_handler! 注册）：
 //! - `ncm_expand_paths(paths) -> Result<Vec<String>, String>`
@@ -239,24 +241,18 @@ pub fn resolve_conflict(final_path: &Path, policy: &str) -> ConflictOutcome {
 
 /// 计算某条 ncmdump 产物的最终目标路径（只做目录/文件名，不处理冲突）。
 ///
-/// 目录：`moduleDirs.ncmSameSource == true` → 源文件所在目录；否则 `moduleDirs.ncmOutput`。
+/// 目录：一律使用 `moduleDirs.ncmOutput`；`moduleDirs.ncmSameSource` 仅为旧配置兼容字段，
+/// 不参与任何路径决策。未配置输出目录时防御性退回源文件所在目录。
 /// 文件名：使用产物自己的文件名（ncmdump 会给 .flac 或 .mp3，不能拿源文件 .ncm 顶替）。
 pub fn resolve_output_path(source: &Path, produced_file: &Path, config: &AppConfig) -> PathBuf {
-    let dir: PathBuf = if config.module_dirs.ncm_same_source {
+    let configured = config.module_dirs.ncm_output.trim();
+    let dir: PathBuf = if configured.is_empty() {
         source
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from(""))
     } else {
-        let configured = config.module_dirs.ncm_output.trim();
-        if configured.is_empty() {
-            source
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from(""))
-        } else {
-            PathBuf::from(configured)
-        }
+        PathBuf::from(configured)
     };
     let name = produced_file
         .file_name()
@@ -878,6 +874,16 @@ async fn move_into_place(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// 确保最终输出目录存在（不存在时 `create_dir_all`；空路径不处理）。
+///
+/// 落盘前显式调用，保证 `moduleDirs.ncmOutput` 指向的新目录也能直接接收产物。
+pub fn ensure_output_dir(dir: &Path) -> std::io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)
+}
+
 enum TaskOutcome {
     Done(PathBuf),
     Skipped(PathBuf),
@@ -1071,6 +1077,14 @@ async fn execute_decrypt_inner(
     }
 
     let final_path = resolve_output_path(Path::new(&task.source_path), &produced, config);
+    if let Some(parent) = final_path.parent() {
+        if let Err(e) = ensure_output_dir(parent) {
+            return TaskOutcome::Failed {
+                error: format!("E_OUTPUT_DIR: 无法创建输出目录 {}: {e}", parent.display()),
+                message: "无法创建输出目录".to_string(),
+            };
+        }
+    }
     match plan_conflict_path(&final_path, &config.engine_settings.ncmdump.conflict_policy) {
         ConflictOutcome::Skip(path) => TaskOutcome::Skipped(path),
         ConflictOutcome::Overwrite(path) => {
@@ -1702,21 +1716,33 @@ mod tests {
     }
 
     #[test]
-    fn resolve_output_path_same_source_uses_source_parent() {
+    fn resolve_output_path_default_uses_configured_output_dir() {
         let config = AppConfig::default();
-        assert!(config.module_dirs.ncm_same_source);
+        assert!(!config.module_dirs.ncm_same_source);
         let got = resolve_output_path(
             Path::new(r"C:\Music\A\song.ncm"),
             Path::new(r"Z:\staging\whatever\song.flac"),
             &config,
         );
-        assert_eq!(got, PathBuf::from(r"C:\Music\A\song.flac"));
+        assert_eq!(got, PathBuf::from(r"D:\Music\Unlocked\song.flac"));
+    }
+
+    #[test]
+    fn resolve_output_path_ignores_ncm_same_source_true() {
+        let mut config = AppConfig::default();
+        config.module_dirs.ncm_same_source = true;
+        config.module_dirs.ncm_output = r"D:\Music\Unlocked".to_string();
+        let got = resolve_output_path(
+            Path::new(r"C:\Music\A\song.ncm"),
+            Path::new(r"Z:\staging\whatever\song.flac"),
+            &config,
+        );
+        assert_eq!(got, PathBuf::from(r"D:\Music\Unlocked\song.flac"));
     }
 
     #[test]
     fn resolve_output_path_custom_directory() {
         let mut config = AppConfig::default();
-        config.module_dirs.ncm_same_source = false;
         config.module_dirs.ncm_output = r"D:\Music\Unlocked".to_string();
         let got = resolve_output_path(
             Path::new(r"C:\Music\A\song.ncm"),
@@ -1735,7 +1761,44 @@ mod tests {
             &config,
         );
         assert_eq!(got.file_name().unwrap(), "weird-name.flac");
-        assert_eq!(got.parent().unwrap(), Path::new(r"C:\Music"));
+        assert_eq!(got.parent().unwrap(), Path::new(r"D:\Music\Unlocked"));
+    }
+
+    #[test]
+    fn ncm_output_missing_directory_is_created() {
+        let root = temp_dir("create-output");
+        let output = root.join("Nested").join("Unlocked");
+        assert!(!output.exists());
+        let mut config = AppConfig::default();
+        config.module_dirs.ncm_output = output.to_string_lossy().into_owned();
+        let final_path = resolve_output_path(
+            Path::new(r"C:\Music\song.ncm"),
+            Path::new(r"C:\staging\song.flac"),
+            &config,
+        );
+        assert_eq!(final_path, output.join("song.flac"));
+        ensure_output_dir(final_path.parent().unwrap()).unwrap();
+        assert!(output.is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_config_json_with_ncm_same_source_true_deserializes() {
+        let raw = r#"{
+            "moduleDirs": {
+                "ncmOutput": "D:\\Music\\Legacy",
+                "ncmSameSource": true
+            }
+        }"#;
+        let config: AppConfig = serde_json::from_str(raw).expect("旧 config.json 应可反序列化");
+        assert!(config.module_dirs.ncm_same_source);
+        assert_eq!(config.module_dirs.ncm_output, r"D:\Music\Legacy");
+        let got = resolve_output_path(
+            Path::new(r"C:\Music\A\song.ncm"),
+            Path::new(r"Z:\staging\song.flac"),
+            &config,
+        );
+        assert_eq!(got, PathBuf::from(r"D:\Music\Legacy\song.flac"));
     }
 
     #[test]

@@ -53,6 +53,12 @@ TranslucentTB 是 Phase 1.8 在组件管理器中**预留登记**的可选扩展
 - Tailwind CSS：MIT · https://github.com/tailwindlabs/tailwindcss
 - lucide-react：ISC · https://github.com/lucide-icons/lucide
 - @fontsource Cormorant Garamond / Inter / JetBrains Mono / Noto Serif SC：SIL OFL-1.1（各字体包自带 OFL.txt）
+- `pdf-extract`：MIT（纯 Rust PDF 文字层提取）· https://github.com/jrmuizel/pdf-extract
+- `lopdf`：MIT（PDF 结构解析，`pdf-extract` 依赖）· https://github.com/J-F-Liu/lopdf
+- `image`：MIT OR Apache-2.0（内置图片转换）· https://github.com/image-rs/image
+- `toml`：MIT OR Apache-2.0（TOML 转换）· https://github.com/toml-rs/toml
+- `csv`：Unlicense OR MIT（CSV 转换）· https://github.com/BurntSushi/rust-csv
+- `rusqlite`（bundled SQLite）：MIT（Firefox places.sqlite 只读解析）· https://github.com/rusqlite/rusqlite
 - Rust crates：以 `src-tauri/Cargo.lock` 为准；`cargo deny check` / `cargo about generate` 可在发布前生成完整清单。
 - npm 依赖：以 `pnpm-lock.yaml` 为准；发布前运行 `pnpm licenses list` 汇总。
 

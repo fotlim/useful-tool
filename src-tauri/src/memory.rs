@@ -697,7 +697,6 @@ async fn memory_monitor_loop(app: AppHandle) {
     loop {
         let telemetry = sample_memory_telemetry();
         let _ = app.emit(MEMORY_TELEMETRY_EVENT, &telemetry);
-        let _ = crate::tray::refresh_tray_menu(&app);
 
         if let Some(state) = app.try_state::<crate::app_state::AppState>() {
             let cfg = state.snapshot().config.memory_clean;

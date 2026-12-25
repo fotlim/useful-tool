@@ -22,7 +22,6 @@ import { PluginQr } from './pages/platform/PluginQr'
 import { Components } from './pages/platform/Components'
 import { Logs } from './pages/platform/Logs'
 import { Settings } from './pages/platform/Settings'
-import { DesignSystem } from './pages/DesignSystem'
 
 const PAGES: Record<RouteId, ComponentType> = {
   dashboard: Dashboard,
@@ -45,7 +44,6 @@ const PAGES: Record<RouteId, ComponentType> = {
   components: Components,
   logs: Logs,
   settings: Settings,
-  'design-system': DesignSystem,
 }
 
 function PageRoute() {

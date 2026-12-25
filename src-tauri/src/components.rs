@@ -18,7 +18,7 @@ use futures_util::StreamExt;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -41,6 +41,21 @@ static DOWNLOAD_ERRORS: Lazy<Mutex<HashMap<String, String>>> =
 /// 进行中的下载取消标记：`components_cancel_download(id)` 置 true，流式循环在每个分片间检查。
 static DOWNLOAD_CANCELS: Lazy<Mutex<HashMap<String, Arc<AtomicBool>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+/// 同一组件 ID 的并发下载锁：重复点击直接拒绝，避免两条流互相覆写 .part。
+static DOWNLOADING: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
+
+struct DownloadingGuard {
+    id: String,
+}
+
+impl Drop for DownloadingGuard {
+    fn drop(&mut self) {
+        DOWNLOADING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.id);
+    }
+}
 
 struct CancelGuard {
     id: String,
@@ -1014,6 +1029,17 @@ async fn download_component(
     force: bool,
 ) -> Result<ComponentStatus, String> {
     let spec = find_component_spec(id).ok_or_else(|| format!("unknown component: {id}"))?;
+    {
+        let mut guard = DOWNLOADING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !guard.insert(id.to_string()) {
+            return Err(format!(
+                "E_DOWNLOAD_IN_PROGRESS: {id} 正在下载中，请等待当前任务完成"
+            ));
+        }
+    }
+    let _downloading_guard = DownloadingGuard { id: id.to_string() };
     let current = resolve_component_binary(id, config);
     if current.installed && !force {
         return Ok(status_from_resolved(&spec, &current));

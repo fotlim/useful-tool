@@ -240,6 +240,7 @@ export function Components() {
   const tauri = isTauri()
   const [components, setComponents] = useState<ComponentState[]>(() => INITIAL_COMPONENTS.map((c) => ({ ...c })))
   const [tasks, setTasks] = useState<DownloadTask[]>([])
+  const [progressMap, setProgressMap] = useState<Record<string, { pct: number; phase: string; speed: number }>>({})
   const [checking, setChecking] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [componentsLoading, setComponentsLoading] = useState(tauri)
@@ -330,6 +331,13 @@ export function Components() {
       .onProgress((p) => {
         if (disposed) return
         const id = p.id as CompId
+        const pct = Number.isFinite(p.percent) ? Math.max(0, Math.min(100, p.percent)) : 0
+        const speed = Number.isFinite(p.speedBps) ? Math.max(0, p.speedBps / (1024 * 1024)) : 0
+        setProgressMap((prev) => {
+          const currentPct = prev[id]?.pct ?? 0
+          const nextPct = p.phase === 'done' ? 100 : Math.max(currentPct, pct)
+          return { ...prev, [id]: { pct: nextPct, phase: p.phase, speed } }
+        })
         setTasks((prev) =>
           prev.map((t) => {
             if (t.id !== id) return t
@@ -339,9 +347,8 @@ export function Components() {
             if (p.phase === 'done') {
               return { ...t, pct: 100, speed: 0, status: 'done' as const, phase: p.phase }
             }
-            const pct = Number.isFinite(p.percent) ? Math.max(0, Math.min(100, p.percent)) : t.pct
-            const speed = Number.isFinite(p.speedBps) ? Math.max(0, p.speedBps / (1024 * 1024)) : t.speed
-            return { ...t, pct, speed, phase: p.phase }
+            const monotonicPct = p.phase === 'done' ? 100 : Math.max(t.pct, pct)
+            return { ...t, pct: monotonicPct, speed, phase: p.phase }
           }),
         )
       })
@@ -370,6 +377,7 @@ export function Components() {
         status: 'downloading',
         phase: 'downloading',
       }
+      setProgressMap((prev) => ({ ...prev, [c.id]: { pct: 0, phase: 'downloading', speed: 0 } }))
       setTasks((prev) =>
         prev.some((t) => t.id === c.id) ? prev.map((t) => (t.id === c.id ? nextTask : t)) : [...prev, nextTask],
       )
@@ -486,6 +494,20 @@ export function Components() {
       }
       if (c.id === 'aria2c') {
         void (c.running ? bridge.downloader.stop() : bridge.downloader.start())
+          .then(() => {
+            toast(c.running ? `已停止 ${c.name}` : `已启动 ${c.name}`, c.running ? 'info' : 'success')
+            void refreshComponents()
+          })
+          .catch((err: unknown) => toast(`${c.name} 操作失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
+        return
+      }
+      if (c.id === 'openlist') {
+        const pluginEnabled = config.pluginStates['useful.cloud-drive']?.enabled ?? true
+        if (!pluginEnabled) {
+          toast('请先在插件管理中启用多网盘插件', 'warning')
+          return
+        }
+        void (c.running ? bridge.cloud.stop() : bridge.cloud.start())
           .then(() => {
             toast(c.running ? `已停止 ${c.name}` : `已启动 ${c.name}`, c.running ? 'info' : 'success')
             void refreshComponents()
@@ -699,6 +721,9 @@ export function Components() {
         {components.map((c) => {
           const task = tasks.find((t) => t.id === c.id)
           const isDownloading = task?.status === 'downloading'
+          const liveProgress = progressMap[c.id]
+          const displayPct = Math.max(task?.pct ?? 0, liveProgress?.pct ?? 0)
+          const displayPhase = liveProgress?.phase ?? task?.phase
           const taskFailed = task?.status === 'error'
           const Icon = c.icon
           const overridePath = (config.componentPaths[c.id] ?? '').trim()
@@ -764,10 +789,15 @@ export function Components() {
                     </div>
                     {isDownloading && task && (
                       <div data-testid={`component-progress-${c.id}`} className="mt-1.5 flex max-w-[230px] items-center gap-2">
-                        <Progress value={task.pct} className="flex-1" height={4} />
+                        <Progress value={displayPct} className="flex-1" height={4} />
                         <span className="ut-tnum w-9 shrink-0 text-right font-mono text-[11px] text-muted">
-                          {Math.round(task.pct)}%
+                          {Math.round(displayPct)}%
                         </span>
+                        {displayPhase && displayPhase !== 'downloading' && (
+                          <span className="shrink-0 text-[10.5px] text-muted">
+                            {displayPhase === 'verifying' ? '校验中' : displayPhase === 'extracting' ? '解包中' : displayPhase === 'done' ? '完成' : ''}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>

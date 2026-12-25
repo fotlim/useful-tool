@@ -52,7 +52,6 @@ const ROUTES = [
   ['20-logs', 'logs', light],
   ['21-settings-light', 'settings', light],
   ['22-settings-dark', 'settings', dark],
-  ['23-design-system', 'design-system', light],
 ]
 
 for (const [name, route, ctx] of ROUTES) {

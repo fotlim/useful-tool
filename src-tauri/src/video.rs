@@ -42,6 +42,16 @@ const MAX_TASK_LOG_LINES: usize = 200;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// yt-dlp 是 Python 程序：Windows 下必须强制 UTF-8，否则中文路径/标题会按系统 ANSI
+/// 代码页处理，轻则日志乱码，重则触发 `[Errno 22] Invalid argument` 导致下载失败。
+pub const YTDLP_ENV_PAIRS: [(&str, &str); 2] =
+    [("PYTHONUTF8", "1"), ("PYTHONIOENCODING", "utf-8:replace")];
+
+/// yt-dlp 字幕被站点限流时的日志特征；命中后允许去掉字幕参数重试一次视频本体。
+const SUBTITLE_RATE_LIMIT_MARKER: &str = "Unable to download video subtitles";
+/// 字幕降级重试后的统一提示（写入日志，前端据此 toast）。
+pub const SUBTITLE_RATE_LIMIT_NOTICE: &str = "字幕被限流 (429) 已自动跳过，继续下载视频";
+
 /* --------------------------------------------------------------------------
 Data model (serde camelCase —— 与前端 TS 的字段名逐一对齐)
 -------------------------------------------------------------------------- */
@@ -956,12 +966,30 @@ fn push_proxy_args(args: &mut Vec<String>, config: &AppConfig) {
     }
 }
 
-fn push_cookie_args(args: &mut Vec<String>, config: &AppConfig) {
+/// 追加 Cookie 参数。优先级：cookies.txt 文件 > 浏览器读取 > 无 Cookie。
+///
+/// `cookies_file` 非空但文件不存在时直接返回 `E_COOKIE_FILE_MISSING`，避免把
+/// 用户配置错误拖到下载阶段才爆；`cookies_from_browser == none` 时不传参数。
+fn push_cookie_args(args: &mut Vec<String>, config: &AppConfig) -> Result<(), String> {
+    let cookies_file = config.engine_settings.ytdlp.cookies_file.trim();
+    if !cookies_file.is_empty() {
+        let path = Path::new(cookies_file);
+        if !path.is_file() {
+            return Err(format!(
+                "E_COOKIE_FILE_MISSING: cookies.txt 文件不存在或不可读：{cookies_file}（请检查路径，或改用浏览器 Cookies / 无 Cookie）"
+            ));
+        }
+        args.push("--cookies".into());
+        args.push(cookies_file.to_string());
+        return Ok(());
+    }
+
     let browser = config.engine_settings.ytdlp.cookies_from_browser.trim();
     if !browser.is_empty() && !browser.eq_ignore_ascii_case("none") {
         args.push("--cookies-from-browser".into());
         args.push(browser.to_string());
     }
+    Ok(())
 }
 
 fn push_advanced_args(args: &mut Vec<String>, config: &AppConfig) {
@@ -983,9 +1011,14 @@ pub fn build_ytdlp_info_args(config: &AppConfig, url: &str) -> Result<Vec<String
         "--no-warnings".into(),
         "--skip-download".into(),
         "--no-playlist".into(),
+        "--no-color".into(),
+        "--newline".into(),
+        "--windows-filenames".into(),
+        "--encoding".into(),
+        "utf-8".into(),
     ];
     push_proxy_args(&mut args, config);
-    push_cookie_args(&mut args, config);
+    push_cookie_args(&mut args, config)?;
     args.push("--".into());
     args.push(url);
     Ok(args)
@@ -1054,9 +1087,13 @@ pub fn build_download_args(
     output_dir: &Path,
     ffmpeg_path: Option<&Path>,
     url: &str,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let mut args: Vec<String> = vec![
         "--newline".into(),
+        "--no-color".into(),
+        "--windows-filenames".into(),
+        "--encoding".into(),
+        "utf-8".into(),
         "--no-warnings".into(),
         "--no-playlist".into(),
         "--progress".into(),
@@ -1113,6 +1150,8 @@ pub fn build_download_args(
     if embed_subs || !langs.is_empty() {
         args.push("--write-subs".into());
         args.push("--write-auto-subs".into());
+        args.push("--sleep-subtitles".into());
+        args.push("2".into());
         if !langs.is_empty() {
             args.push("--sub-langs".into());
             args.push(langs.join(","));
@@ -1136,12 +1175,133 @@ pub fn build_download_args(
     }
 
     push_proxy_args(&mut args, config);
-    push_cookie_args(&mut args, config);
+    push_cookie_args(&mut args, config)?;
     push_advanced_args(&mut args, config);
 
     args.push("--".into());
     args.push(url.trim().to_string());
-    args
+    Ok(args)
+}
+
+/* --------------------------------------------------------------------------
+yt-dlp 错误归一化 / 字幕 429 降级
+-------------------------------------------------------------------------- */
+
+/// 返回 yt-dlp 子进程必须设置的环境变量；单测与真实 spawn 共用同一份真值。
+pub fn ytdlp_env_pairs() -> [(&'static str, &'static str); 2] {
+    YTDLP_ENV_PAIRS
+}
+
+fn apply_ytdlp_env(cmd: &mut tokio::process::Command) {
+    for (key, value) in ytdlp_env_pairs() {
+        cmd.env(key, value);
+    }
+}
+
+/// 提取 yt-dlp 输出中最有诊断价值的一行：优先最后一条含 `error` 的行。
+fn last_error_line(raw: &str) -> String {
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    for line in lines.iter().rev() {
+        if line.to_ascii_lowercase().contains("error") {
+            return (*line).to_string();
+        }
+    }
+    lines.last().copied().unwrap_or("").to_string()
+}
+
+/// 把 yt-dlp 的原始错误归一化成稳定的中文错误码。
+///
+/// - Cookie 数据库锁：`E_COOKIE_DB_LOCKED`（提示改用 cookies.txt / 无 Cookie）
+/// - Windows 中文路径/非法文件名：`E_ERRNO_22`
+///
+/// 其余错误保持原始文本（调用方补 `E_YTDLP_FAILED` 前缀）。
+pub fn normalize_ytdlp_error(raw: &str) -> String {
+    let line = last_error_line(raw);
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("could not copy") || lower.contains("cookie database") {
+        return "E_COOKIE_DB_LOCKED: 浏览器 Cookie 数据库被占用或无法复制，yt-dlp 读取失败；建议改用 cookies.txt 或无 Cookie 后重试".into();
+    }
+    if lower.contains("errno 22") || lower.contains("invalid argument") {
+        return "E_ERRNO_22: 文件名或路径包含 Windows 无法处理的字符（[Errno 22] Invalid argument）；已启用 --windows-filenames 与 UTF-8 输出，请检查保存目录或文件名模板后重试".into();
+    }
+    line
+}
+
+/// 是否为「字幕下载被限流」：同一行同时命中字幕失败标记与 HTTP 429。
+pub fn is_subtitle_rate_limit_error(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains(SUBTITLE_RATE_LIMIT_MARKER.to_ascii_lowercase().as_str())
+        && lower.contains("429")
+}
+
+fn has_subtitle_args(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--write-subs"
+                | "--write-auto-subs"
+                | "--embed-subs"
+                | "--sub-langs"
+                | "--sub-format"
+                | "--convert-subs"
+        ) || arg.starts_with("--sub-langs=")
+            || arg.starts_with("--sub-format=")
+            || arg.starts_with("--convert-subs=")
+    })
+}
+
+/// 去掉所有字幕相关参数，保留视频/音频/封面/元数据等其余参数。
+pub fn strip_subtitle_args(args: &[String]) -> Vec<String> {
+    const WITH_VALUE: &[&str] = &[
+        "--sub-langs",
+        "--sub-format",
+        "--convert-subs",
+        "--sleep-subtitles",
+    ];
+    const FLAGS: &[&str] = &[
+        "--write-subs",
+        "--write-auto-subs",
+        "--embed-subs",
+        "--no-write-subs",
+        "--no-write-auto-subs",
+        "--no-embed-subs",
+    ];
+    let mut out = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if WITH_VALUE.contains(&arg) {
+            index += 2;
+            continue;
+        }
+        if FLAGS.contains(&arg) {
+            index += 1;
+            continue;
+        }
+        if arg.starts_with("--sub-langs=")
+            || arg.starts_with("--sub-format=")
+            || arg.starts_with("--convert-subs=")
+        {
+            index += 1;
+            continue;
+        }
+        out.push(args[index].clone());
+        index += 1;
+    }
+    out
+}
+
+/// 字幕 429 降级重试决策：命中限流、原参数确实带字幕、且尚未重试过才重试。
+pub fn should_retry_without_subtitles(
+    subtitle_rate_limited: bool,
+    has_subtitle_args: bool,
+    already_retried: bool,
+) -> bool {
+    subtitle_rate_limited && has_subtitle_args && !already_retried
 }
 
 fn summarize_request(request: &VideoDownloadRequest, config: &AppConfig) -> String {
@@ -1344,6 +1504,8 @@ pub fn video_get_engine_status(state: State<'_, AppState>) -> VideoEngineStatus 
 struct DownloadPlan {
     program: PathBuf,
     args: Vec<String>,
+    /// 真正 spawn 前再 `create_dir_all` 一次：排队期间目录可能被用户删掉。
+    output_dir: PathBuf,
 }
 
 struct VideoQueueState {
@@ -1548,7 +1710,9 @@ fn complete_task(app: &AppHandle, task_id: &str) {
     start_next_queued(app);
 }
 
-fn fail_task(app: &AppHandle, task_id: &str, error: String) {
+/// 把任务标记为失败。`emit_log` 为 false 时不再重复输出错误日志
+/// （原始 ERROR 行已经由 `process_output_line` 写过一次）。
+fn fail_task(app: &AppHandle, task_id: &str, error: String, emit_log: bool) {
     let updated = {
         let mut q = lock_queue();
         q.cancel_senders.remove(task_id);
@@ -1564,10 +1728,41 @@ fn fail_task(app: &AppHandle, task_id: &str, error: String) {
     };
     if let Some(task) = &updated {
         emit_task(app, task);
-        let line = task.error.clone().unwrap_or_default();
-        emit_video_log(app, task_id, &line, "ERROR", "stderr");
+        if emit_log {
+            let line = task.error.clone().unwrap_or_default();
+            crate::logger::log_with_app(app, "ERROR", "video", &format!("[{task_id}] {line}"));
+            emit_video_log(app, task_id, &line, "ERROR", "stderr");
+        }
     }
     start_next_queued(app);
+}
+
+/// 字幕 429 降级提示：写入任务日志并发一条 WARN 事件，前端收到后 toast。
+fn emit_subtitle_rate_limit_notice(app: &AppHandle, task_id: &str) {
+    append_task_log(task_id, SUBTITLE_RATE_LIMIT_NOTICE);
+    let updated = {
+        let mut q = lock_queue();
+        q.tasks.iter_mut().find(|t| t.id == task_id).map(|t| {
+            if !t.format_summary.contains("字幕已跳过") {
+                t.format_summary = if t.format_summary.trim().is_empty() {
+                    "字幕已跳过(429)".into()
+                } else {
+                    format!("{} · 字幕已跳过(429)", t.format_summary)
+                };
+            }
+            t.clone()
+        })
+    };
+    if let Some(task) = updated {
+        emit_task(app, &task);
+    }
+    crate::logger::log_with_app(
+        app,
+        "WARN",
+        "video",
+        &format!("[{task_id}] {SUBTITLE_RATE_LIMIT_NOTICE}"),
+    );
+    emit_video_log(app, task_id, SUBTITLE_RATE_LIMIT_NOTICE, "WARN", "stderr");
 }
 
 fn cancel_task_outcome(app: &AppHandle, task_id: &str) {
@@ -1592,16 +1787,26 @@ fn cancel_task_outcome(app: &AppHandle, task_id: &str) {
     start_next_queued(app);
 }
 
-/// 真正跑一条下载：spawn yt-dlp → 两个 reader 任务把 stdout/stderr 行送 channel →
-/// 主循环 select 读行 / 取消信号 / 进程结束。
-async fn run_download_task(
-    app: AppHandle,
-    task_id: String,
-    plan: DownloadPlan,
-    mut cancel_rx: watch::Receiver<bool>,
-) {
-    let mut cmd = tokio::process::Command::new(&plan.program);
-    cmd.args(&plan.args);
+struct AttemptResult {
+    success: bool,
+    cancelled: bool,
+    code: i32,
+    last_error: Option<String>,
+    subtitle_rate_limited: bool,
+}
+
+/// 跑一次 yt-dlp 子进程：spawn → 两个 reader 把 stdout/stderr 行送 channel →
+/// select 读行 / 取消信号 / 进程结束。失败时保留最后一条 ERROR 原文。
+async fn run_ytdlp_attempt(
+    app: &AppHandle,
+    task_id: &str,
+    program: &Path,
+    args: &[String],
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<AttemptResult, String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
+    apply_ytdlp_env(&mut cmd);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -1609,17 +1814,9 @@ async fn run_download_task(
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            fail_task(
-                &app,
-                &task_id,
-                format!("E_YTDLP_SPAWN: 无法启动 yt-dlp: {e}"),
-            );
-            return;
-        }
-    };
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("E_YTDLP_SPAWN: 无法启动 yt-dlp: {e}"))?;
 
     let (line_tx, mut line_rx) = mpsc::unbounded_channel::<(bool, String)>();
     if let Some(stdout) = child.stdout.take() {
@@ -1648,6 +1845,7 @@ async fn run_download_task(
 
     let mut last_error: Option<String> = None;
     let mut cancelled = false;
+    let mut subtitle_rate_limited = false;
     let mut exit_status: Option<std::process::ExitStatus> = None;
 
     loop {
@@ -1663,7 +1861,10 @@ async fn run_download_task(
             maybe = line_rx.recv() => {
                 match maybe {
                     Some((is_stderr, line)) => {
-                        if let Some(err) = process_output_line(&app, &task_id, is_stderr, &line) {
+                        if is_subtitle_rate_limit_error(&line) {
+                            subtitle_rate_limited = true;
+                        }
+                        if let Some(err) = process_output_line(app, task_id, is_stderr, &line) {
                             last_error = Some(err);
                         }
                     }
@@ -1676,18 +1877,90 @@ async fn run_download_task(
         }
     }
 
-    if cancelled {
-        cancel_task_outcome(&app, &task_id);
+    Ok(AttemptResult {
+        success: exit_status.map(|status| status.success()).unwrap_or(false),
+        cancelled,
+        code: exit_status.and_then(|status| status.code()).unwrap_or(-1),
+        last_error,
+        subtitle_rate_limited,
+    })
+}
+
+/// 真正跑一条下载：spawn yt-dlp → 行读取 → 退出判定。
+///
+/// 字幕 429 降级：如果本次命中「Unable to download video subtitles」且包含 429，
+/// 且原参数带字幕，则去掉全部字幕参数后再试一次视频本体；成功时标记 completed
+/// 并写入「字幕被限流 (429) 已自动跳过，继续下载视频」。
+async fn run_download_task(
+    app: AppHandle,
+    task_id: String,
+    plan: DownloadPlan,
+    mut cancel_rx: watch::Receiver<bool>,
+) {
+    if let Err(error) = std::fs::create_dir_all(&plan.output_dir) {
+        fail_task(
+            &app,
+            &task_id,
+            format!(
+                "E_OUTPUT_DIR: 无法创建输出目录 {}: {error}",
+                plan.output_dir.display()
+            ),
+            true,
+        );
         return;
     }
 
-    let succeeded = exit_status.map(|s| s.success()).unwrap_or(false);
-    if succeeded {
-        complete_task(&app, &task_id);
-    } else {
-        let code = exit_status.and_then(|s| s.code()).unwrap_or(-1);
-        let detail = last_error.unwrap_or_else(|| format!("yt-dlp 退出码 {code}"));
-        fail_task(&app, &task_id, format!("E_YTDLP_FAILED: {detail}"));
+    let mut args = plan.args.clone();
+    let mut subtitle_retried = false;
+
+    loop {
+        let result =
+            match run_ytdlp_attempt(&app, &task_id, &plan.program, &args, &mut cancel_rx).await {
+                Ok(result) => result,
+                Err(error) => {
+                    fail_task(&app, &task_id, error, true);
+                    return;
+                }
+            };
+
+        if result.cancelled {
+            cancel_task_outcome(&app, &task_id);
+            return;
+        }
+
+        if result.success {
+            if result.subtitle_rate_limited {
+                emit_subtitle_rate_limit_notice(&app, &task_id);
+            }
+            complete_task(&app, &task_id);
+            return;
+        }
+
+        if should_retry_without_subtitles(
+            result.subtitle_rate_limited,
+            has_subtitle_args(&args),
+            subtitle_retried,
+        ) {
+            emit_subtitle_rate_limit_notice(&app, &task_id);
+            args = strip_subtitle_args(&args);
+            subtitle_retried = true;
+            continue;
+        }
+
+        let detail = result
+            .last_error
+            .as_deref()
+            .map(normalize_ytdlp_error)
+            .unwrap_or_else(|| format!("yt-dlp 退出码 {}", result.code));
+        let final_error =
+            if detail.starts_with("E_COOKIE_DB_LOCKED") || detail.starts_with("E_ERRNO_22") {
+                detail
+            } else {
+                format!("E_YTDLP_FAILED: {detail}")
+            };
+        // 原始 ERROR 行已经由 process_output_line 写过一次，这里不再重复同一段文本。
+        fail_task(&app, &task_id, final_error, result.last_error.is_none());
+        return;
     }
 }
 
@@ -1752,6 +2025,7 @@ pub async fn video_parse_url(
 
     let mut cmd = tokio::process::Command::new(&ytdlp);
     cmd.args(&args);
+    apply_ytdlp_env(&mut cmd);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -1776,10 +2050,14 @@ pub async fn video_parse_url(
             .chars()
             .rev()
             .collect();
+        let normalized = normalize_ytdlp_error(&tail);
+        if normalized.starts_with("E_COOKIE_DB_LOCKED") || normalized.starts_with("E_ERRNO_22") {
+            return Err(normalized);
+        }
         return Err(format!(
             "E_YTDLP_FAILED: yt-dlp 退出码 {} · {}",
             output.status.code().unwrap_or(-1),
-            tail
+            normalized
         ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1830,7 +2108,7 @@ pub fn video_enqueue_download(
         )
     })?;
 
-    let args = build_download_args(&request, &config, &output_dir, ffmpeg.as_deref(), &url);
+    let args = build_download_args(&request, &config, &output_dir, ffmpeg.as_deref(), &url)?;
     let now = now_ms();
     let task = VideoTask {
         id: format!("video-{}", uuid::Uuid::new_v4()),
@@ -1863,6 +2141,7 @@ pub fn video_enqueue_download(
             DownloadPlan {
                 program: ytdlp,
                 args,
+                output_dir: output_dir.clone(),
             },
         );
     }
@@ -2342,12 +2621,18 @@ mod tests {
 
     #[test]
     fn build_info_args_default_mihomo_proxy_and_edge_cookies() {
+        let mut c = cfg();
+        c.engine_settings.ytdlp.cookies_from_browser = "edge".into();
         let args =
-            build_ytdlp_info_args(&cfg(), "https://www.bilibili.com/video/BV1GJ411x7h7").unwrap();
+            build_ytdlp_info_args(&c, "https://www.bilibili.com/video/BV1GJ411x7h7").unwrap();
         assert_eq!(args[0], "--dump-single-json");
         assert!(has(&args, "--no-warnings"));
         assert!(has(&args, "--skip-download"));
         assert!(has(&args, "--no-playlist"));
+        assert!(has(&args, "--no-color"));
+        assert!(has(&args, "--newline"));
+        assert!(has(&args, "--windows-filenames"));
+        assert!(has_pair(&args, "--encoding", "utf-8"));
         assert!(has_pair(&args, "--proxy", "http://127.0.0.1:7890"));
         assert!(has_pair(&args, "--cookies-from-browser", "edge"));
         assert_eq!(args[args.len() - 2], "--");
@@ -2375,6 +2660,7 @@ mod tests {
         c.engine_settings.ytdlp.cookies_from_browser = "none".into();
         let args = build_ytdlp_info_args(&c, "https://example.com/v").unwrap();
         assert!(!has(&args, "--cookies-from-browser"));
+        assert!(!has(&args, "--cookies"));
     }
 
     #[test]
@@ -2420,8 +2706,11 @@ mod tests {
         let c = cfg();
         let req = base_request();
         let out = Path::new("D:\\Videos\\Downloads");
-        let args = build_download_args(&req, &c, out, None, "https://example.com/v");
+        let args = build_download_args(&req, &c, out, None, "https://example.com/v").unwrap();
         assert!(has(&args, "--newline"));
+        assert!(has(&args, "--no-color"));
+        assert!(has(&args, "--windows-filenames"));
+        assert!(has_pair(&args, "--encoding", "utf-8"));
         assert!(has(&args, "--progress"));
         assert!(has_pair(&args, "--progress-template", PROGRESS_TEMPLATE));
         // ffmpeg 不在时走单文件回退选择器（真实 enqueue 会因 E_FFMPEG_MISSING 拒绝）。
@@ -2448,8 +2737,10 @@ mod tests {
             Path::new("out"),
             Some(ff),
             "https://example.com/v",
-        );
+        )
+        .unwrap();
         assert!(has(&args, "--embed-subs"));
+        assert!(has_pair(&args, "--sleep-subtitles", "2"));
         assert!(has(&args, "--embed-thumbnail"));
         assert!(has(&args, "--embed-metadata"));
         assert!(has_pair(&args, "--sub-langs", "zh-Hans,en"));
@@ -2467,8 +2758,10 @@ mod tests {
         req.embed_subs = None;
         req.embed_thumbnail = None;
         req.embed_metadata = None;
-        let args = build_download_args(&req, &c, Path::new("out"), None, "https://example.com/v");
+        let args =
+            build_download_args(&req, &c, Path::new("out"), None, "https://example.com/v").unwrap();
         assert!(has(&args, "--embed-subs"));
+        assert!(has_pair(&args, "--sleep-subtitles", "2"));
         assert!(has(&args, "--embed-thumbnail"));
         assert!(has(&args, "--embed-metadata"));
         assert!(has_pair(&args, "--sub-langs", "all"));
@@ -2484,7 +2777,8 @@ mod tests {
             Path::new("out"),
             None,
             "https://example.com/v",
-        );
+        )
+        .unwrap();
         assert!(has_pair(&args, "-f", "bestaudio/best"));
         assert!(has(&args, "-x"));
         assert!(has_pair(&args, "--audio-format", "m4a"));
@@ -2498,10 +2792,12 @@ mod tests {
         c.engine_settings.ytdlp.format = "webm".into();
         let mut req = base_request();
         req.container = String::new();
-        let args = build_download_args(&req, &c, Path::new("out"), None, "https://example.com/v");
+        let args =
+            build_download_args(&req, &c, Path::new("out"), None, "https://example.com/v").unwrap();
         assert!(has_pair(&args, "--merge-output-format", "webm"));
         req.container = "best".into();
-        let args = build_download_args(&req, &c, Path::new("out"), None, "https://example.com/v");
+        let args =
+            build_download_args(&req, &c, Path::new("out"), None, "https://example.com/v").unwrap();
         assert!(!has(&args, "--merge-output-format"));
     }
 
@@ -2542,7 +2838,8 @@ mod tests {
             Path::new("out"),
             None,
             "https://example.com/v",
-        );
+        )
+        .unwrap();
         assert!(has(&args, "--write-thumbnail"));
         assert!(has_pair(&args, "--user-agent", "My Agent"));
         assert!(has_pair(&args, "--limit-rate", "2M"));
@@ -2569,9 +2866,162 @@ mod tests {
             Path::new("out"),
             None,
             "https://example.com/v",
-        );
+        )
+        .unwrap();
         assert!(has_pair(&args, "--proxy", ""));
         assert!(!has(&args, "--cookies-from-browser"));
+        assert!(!has(&args, "--sleep-subtitles"));
+    }
+
+    #[test]
+    fn build_download_args_cookie_file_precedence_none_and_browser() {
+        let dir =
+            std::env::temp_dir().join(format!("useful-tool-video-cookie-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cookies = dir.join("cookies.txt");
+        std::fs::write(&cookies, b"# Netscape HTTP Cookie File\n").unwrap();
+        let cookies_text = cookies.to_string_lossy().into_owned();
+
+        let mut c = cfg();
+        // 同时配置浏览器时，cookies.txt 优先，避免再去碰浏览器锁库。
+        c.engine_settings.ytdlp.cookies_from_browser = "edge".into();
+        c.engine_settings.ytdlp.cookies_file = cookies_text.clone();
+        let args = build_download_args(
+            &base_request(),
+            &c,
+            Path::new("out"),
+            None,
+            "https://example.com/v",
+        )
+        .unwrap();
+        assert!(has_pair(&args, "--cookies", &cookies_text));
+        assert!(!has(&args, "--cookies-from-browser"));
+
+        c.engine_settings.ytdlp.cookies_file.clear();
+        c.engine_settings.ytdlp.cookies_from_browser = "none".into();
+        let args = build_download_args(
+            &base_request(),
+            &c,
+            Path::new("out"),
+            None,
+            "https://example.com/v",
+        )
+        .unwrap();
+        assert!(!has(&args, "--cookies"));
+        assert!(!has(&args, "--cookies-from-browser"));
+
+        c.engine_settings.ytdlp.cookies_from_browser = "edge".into();
+        let args = build_download_args(
+            &base_request(),
+            &c,
+            Path::new("out"),
+            None,
+            "https://example.com/v",
+        )
+        .unwrap();
+        assert!(has_pair(&args, "--cookies-from-browser", "edge"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cookie_file_missing_is_rejected_before_spawn() {
+        let mut c = cfg();
+        c.engine_settings.ytdlp.cookies_file = "Z:\\definitely-missing\\cookies.txt".to_string();
+        let err = build_download_args(
+            &base_request(),
+            &c,
+            Path::new("out"),
+            None,
+            "https://example.com/v",
+        )
+        .unwrap_err();
+        assert!(err.starts_with("E_COOKIE_FILE_MISSING"));
+        assert!(err.contains("cookies.txt"));
+        let err = build_ytdlp_info_args(&c, "https://example.com/v").unwrap_err();
+        assert!(err.starts_with("E_COOKIE_FILE_MISSING"));
+    }
+
+    #[test]
+    fn ytdlp_env_pairs_force_utf8_output() {
+        let pairs = ytdlp_env_pairs();
+        assert_eq!(pairs.len(), 2);
+        assert!(pairs
+            .iter()
+            .any(|(key, value)| *key == "PYTHONUTF8" && *value == "1"));
+        assert!(pairs
+            .iter()
+            .any(|(key, value)| *key == "PYTHONIOENCODING" && *value == "utf-8:replace"));
+    }
+
+    #[test]
+    fn subtitle_429_detection_and_retry_decision() {
+        assert!(is_subtitle_rate_limit_error(
+            "WARNING: Unable to download video subtitles for 'zh-Hans': HTTP Error 429: Too Many Requests"
+        ));
+        assert!(!is_subtitle_rate_limit_error(
+            "WARNING: Unable to download video subtitles for 'en': HTTP Error 404: Not Found"
+        ));
+        assert!(!is_subtitle_rate_limit_error(
+            "ERROR: Unable to download video: HTTP Error 429"
+        ));
+
+        let args: Vec<String> = [
+            "--write-subs",
+            "--write-auto-subs",
+            "--sleep-subtitles",
+            "2",
+            "--sub-langs",
+            "zh-Hans,en",
+            "-f",
+            "137+bestaudio/137",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert!(has_subtitle_args(&args));
+        let stripped = strip_subtitle_args(&args);
+        assert!(!has_subtitle_args(&stripped));
+        assert!(!has_pair(&stripped, "--sleep-subtitles", "2"));
+        assert!(has_pair(&stripped, "-f", "137+bestaudio/137"));
+
+        assert!(should_retry_without_subtitles(true, true, false));
+        assert!(!should_retry_without_subtitles(true, false, false));
+        assert!(!should_retry_without_subtitles(true, true, true));
+        assert!(!should_retry_without_subtitles(false, true, false));
+    }
+
+    #[test]
+    fn cookie_database_lock_error_is_classified_with_chinese_hint() {
+        let raw = "WARNING: [youtube] something\nERROR: Could not copy Chrome cookie database. See https://github.com/yt-dlp/yt-dlp/issues/7271 for more info";
+        let normalized = normalize_ytdlp_error(raw);
+        assert!(normalized.starts_with("E_COOKIE_DB_LOCKED"));
+        assert!(normalized.contains("cookies.txt"));
+        assert!(normalized.contains("无 Cookie"));
+        assert!(!normalized.contains("E_YTDLP_FAILED"));
+
+        let from_other_case = normalize_ytdlp_error(
+            "ERROR: failed to read cookie database from C:\\Users\\LinOcean\\Cookies",
+        );
+        assert!(from_other_case.starts_with("E_COOKIE_DB_LOCKED"));
+    }
+
+    #[test]
+    fn errno_22_is_translated_to_actionable_chinese() {
+        let normalized = normalize_ytdlp_error(
+            "ERROR: [Errno 22] Invalid argument: 'D:\\\\视频\\\\标题：合集.mp4'",
+        );
+        assert!(normalized.starts_with("E_ERRNO_22"));
+        assert!(normalized.contains("windows-filenames"));
+        assert!(normalized.contains("UTF-8"));
+    }
+
+    #[test]
+    fn normalize_error_keeps_only_one_diagnostic_line() {
+        let raw = "WARNING: something\nERROR: [youtube] Video unavailable\n  extra context";
+        assert_eq!(
+            normalize_ytdlp_error(raw),
+            "ERROR: [youtube] Video unavailable"
+        );
     }
 
     // ---------- gating ----------

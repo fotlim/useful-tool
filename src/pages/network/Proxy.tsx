@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context'
 import { bridge, isTauri, type ProxyNodeInfo, type ProxyState, type SubscriptionProfile, type TrafficSample } from '../../lib/bridge'
-import { Badge, Button, Card, Field, IconTile, Input, Modal, PageHeader, Progress, Switch, Textarea, cn } from '../../components/ui'
+import { Badge, Button, Card, Field, IconTile, Input, Modal, PageHeader, Progress, StatusDot, Switch, Textarea, cn } from '../../components/ui'
 import { Sparkline } from '../../components/charts'
 import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
 
@@ -587,13 +587,22 @@ export function ProxyPage() {
         eyebrow="网络中心 · SYSTEM PROXY"
         title="系统代理"
         description="基于 mihomo 内核的本地代理：系统代理开关、规则模式与节点选择都在这一页。"
+        status={
+          <span
+            data-testid="proxy-engine-state"
+            className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+          >
+            <StatusDot color={proxyState?.running ? 'success' : 'muted'} pulse={Boolean(proxyState?.running)} />
+            mihomo · {proxyState?.running ? '运行中' : '未运行'}
+          </span>
+        }
         actions={
           <>
-            <EngineSettingsButton engine="mihomo" />
             <Button variant="secondary" onClick={restartKernel} disabled={pending}>
               <Power className="h-4 w-4" />
-              重启内核
+              重启引擎
             </Button>
+            <EngineSettingsButton engine="mihomo" />
           </>
         }
       />

@@ -45,7 +45,6 @@ export type RouteId =
   | 'components'
   | 'logs'
   | 'settings'
-  | 'design-system'
 
 export interface NavItem {
   id: RouteId
@@ -140,7 +139,6 @@ export const ROUTE_META: Record<RouteId, RouteMeta> = {
   components: { label: '组件管理', group: '底座与设置' },
   logs: { label: '日志中心', group: '底座与设置' },
   settings: { label: '全局设置', group: '底座与设置' },
-  'design-system': { label: '设计规范', group: '底座与设置' },
 }
 
 export interface PluginMeta {

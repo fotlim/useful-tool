@@ -259,6 +259,7 @@ export interface YtDlpConfig {
   filenameTemplate: string
   proxyMode: 'mihomo' | 'system' | 'none'
   cookiesFromBrowser: 'chrome' | 'edge' | 'firefox' | 'none'
+  cookiesFile: string
   format: 'mp4' | 'mkv' | 'webm' | 'best'
   embedSubs: boolean
   embedThumbnail: boolean
@@ -369,7 +370,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     aria2Download: 'D:\\Downloads',
     ytdlpDownload: 'D:\\Videos\\Downloads',
     ncmOutput: 'D:\\Music\\Unlocked',
-    ncmSameSource: true,
+    ncmSameSource: false,
     openlistData: 'D:\\UsefulTool\\data\\openlist',
     converterOutput: 'D:\\UsefulTool\\output',
   },
@@ -420,7 +421,8 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     ytdlp: {
       filenameTemplate: '%(title)s.%(ext)s',
       proxyMode: 'mihomo',
-      cookiesFromBrowser: 'edge',
+      cookiesFromBrowser: 'none',
+      cookiesFile: '',
       format: 'mp4',
       embedSubs: true,
       embedThumbnail: true,

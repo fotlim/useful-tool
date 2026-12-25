@@ -253,26 +253,32 @@ export function PageHeader({
   eyebrow,
   title,
   description,
+  status,
   actions,
   className,
 }: {
   eyebrow: string
   title: string
   description?: ReactNode
+  /** 只读引擎状态胶囊：与标题同行展示，不混入右侧按钮栏。 */
+  status?: ReactNode
   actions?: ReactNode
   className?: string
 }) {
   return (
-    <header className={cn('mb-7 flex flex-wrap items-end justify-between gap-4', className)}>
-      <div className="min-w-0">
+    <header className={cn('mb-7 flex items-start justify-between gap-6', className)}>
+      <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 type-caption-upper text-muted">
           <span className="inline-block h-[2px] w-5 rounded-full bg-primary" aria-hidden />
           {eyebrow}
         </div>
-        <h1 className="type-display-md mt-2 text-ink">{title}</h1>
+        <div className="mt-2 flex min-w-0 items-center gap-3">
+          <h1 className="type-display-md shrink-0 text-ink">{title}</h1>
+          {status && <div className="min-w-0 shrink-0">{status}</div>}
+        </div>
         {description && <p className="mt-2 max-w-[720px] text-[15px] leading-[1.55] text-body">{description}</p>}
       </div>
-      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="flex shrink-0 items-center gap-2 self-start pt-1">{actions}</div>}
     </header>
   )
 }

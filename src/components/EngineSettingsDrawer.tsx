@@ -428,8 +428,28 @@ export function EngineSettingsDrawer() {
                       <option value="chrome">Chrome</option>
                       <option value="edge">Edge</option>
                       <option value="firefox">Firefox</option>
-                      <option value="none">禁用</option>
+                      <option value="none">不使用</option>
                     </Select>
+                  </Field>
+                  <Field label="本地 cookies.txt（推荐）" htmlFor="ytdlp-cookiesFile" className="col-span-2" hint="Chromium 系浏览器运行时会锁 cookie 数据库；导出 cookies.txt 后在这里导入最稳。">
+                    <div className="flex gap-2">
+                      <Input id="ytdlp-cookiesFile" data-testid="ytdlp-cookiesFile" value={ytdlp.cookiesFile ?? ''} onChange={(e) => patchEngine({ cookiesFile: e.target.value })} placeholder="D:\\cookies\\youtube.txt" />
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        className="shrink-0 px-3"
+                        onClick={() => {
+                          void bridge.app
+                            .pickFiles({ multiple: false, title: '选择 cookies.txt', filters: [{ name: 'Cookies', extensions: ['txt'] }] })
+                            .then((paths) => {
+                              if (paths[0]) patchEngine({ cookiesFile: paths[0] })
+                            })
+                            .catch((err: unknown) => toast(`选择 cookies.txt 失败：${String(err)}`, 'error'))
+                        }}
+                      >
+                        <FolderOpen className="h-4 w-4" /> 选择
+                      </Button>
+                    </div>
                   </Field>
                   <Field label="默认封装格式" htmlFor="ytdlp-format">
                     <Select id="ytdlp-format" data-testid="ytdlp-format" value={ytdlp.format} onChange={(e) => patchEngine({ format: e.target.value })}>
@@ -454,17 +474,23 @@ export function EngineSettingsDrawer() {
           {engine === 'ncmdump' && (
             <SettingCard title="ncmdump 输出策略" description="把加密的 .ncm 音乐还原为通用音频格式。">
               <div className="space-y-3">
-                <SwitchSetting label="同源目录开关（输出到源文件所在目录）" description="开启后忽略指定输出目录；关闭后写入下方指定目录。" checked={config.moduleDirs.ncmSameSource} onChange={(v) => patchDirs({ ncmSameSource: v })} testId="ncmdump-ncmSameSource" />
-                {!config.moduleDirs.ncmSameSource && (
-                  <Field label="指定输出目录" htmlFor="ncmdump-outputDir">
-                    <div className="flex gap-2">
-                      <Input id="ncmdump-outputDir" data-testid="ncmdump-outputDir" value={config.moduleDirs.ncmOutput} onChange={(e) => patchDirs({ ncmOutput: e.target.value })} />
-                      <Button variant="secondary" size="md" className="shrink-0 px-3" onClick={() => toast('已打开解密输出目录（演示）', 'info')}>
-                        <FolderOpen className="h-4 w-4" /> 打开
-                      </Button>
-                    </div>
-                  </Field>
-                )}
+                <Field label="输出目录" htmlFor="ncmdump-outputDir" hint="解锁后的 FLAC / MP3 一律写入此目录，不存在会自动创建。">
+                  <div className="flex gap-2">
+                    <Input id="ncmdump-outputDir" data-testid="ncmdump-outputDir" value={config.moduleDirs.ncmOutput} onChange={(e) => patchDirs({ ncmOutput: e.target.value })} />
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      className="shrink-0 px-3"
+                      onClick={() => {
+                        void bridge.app.pickDirectory(config.moduleDirs.ncmOutput).then((dir) => {
+                          if (dir) patchDirs({ ncmOutput: dir })
+                        })
+                      }}
+                    >
+                      <FolderOpen className="h-4 w-4" /> 选择
+                    </Button>
+                  </div>
+                </Field>
                 <div className="grid grid-cols-2 gap-4 border-t border-hairline-soft pt-3">
                   <Field label="同名文件策略" htmlFor="ncmdump-conflictPolicy">
                     <Select id="ncmdump-conflictPolicy" data-testid="ncmdump-conflictPolicy" value={ncm.conflictPolicy} onChange={(e) => patchEngine({ conflictPolicy: e.target.value })}>

@@ -8,7 +8,7 @@ const EDGE = process.env.EDGE_PATH || 'C:/Program Files (x86)/Microsoft/Edge/App
 const ROUTES = [
   'dashboard', 'campus-auth', 'proxy', 'network-tools', 'downloader', 'video', 'ncm',
   'cloud', 'converter', 'bookmarks', 'clipboard', 'memory', 'startup',
-  'plugins', 'plugin-hash', 'plugin-lan', 'plugin-qr', 'components', 'logs', 'settings', 'design-system',
+  'plugins', 'plugin-hash', 'plugin-lan', 'plugin-qr', 'components', 'logs', 'settings',
 ]
 
 let passed = 0
@@ -381,7 +381,7 @@ await test('缩放快捷键：Ctrl + = 放大、Ctrl + - 缩小、Ctrl + 0 复�
   assert.equal(await page.evaluate(() => localStorage.getItem('ut-zoom')), '100')
 })
 
-await test('115% / 125% 缩放：全部 21 条路由无横向溢出，核心引擎卡仍可见', async () => {
+  await test('115% / 125% 缩放：全部 20 条路由无横向溢出，核心引擎卡仍可见', async () => {
   for (const z of [115, 125]) {
     await go('settings')
     await page.locator(`[data-testid="zoom-${z}"]`).click()
@@ -589,8 +589,8 @@ await test('引擎设置双入口：六个业务页右上角均有按钮；7 引
     mihomo: ['混合端口', '外部控制端口', 'DNS 模式', 'TUN 协议栈', 'GeoIP 更新源', 'GeoSite 更新源'],
     aria2c: ['运行模式', 'RPC 地址', '最大同时下载数', '单任务分片数', '全局下载限速', 'BT Tracker 自动订阅', '一键同步 Tracker', '自定义 User-Agent', '端口冲突自动检测与顺延'],
     openlist: ['监听端口', 'WebDAV 开关', 'WebDAV 路径前缀', '管理员密码初始化 / 重置'],
-    ytdlp: ['文件命名模板', '代理策略', '浏览器 Cookies 读取', '默认封装格式', '自动嵌入字幕'],
-    ncmdump: ['同源目录开关', '同名文件策略', '保留元数据', '保留专辑封面', '并发线程数'],
+    ytdlp: ['文件命名模板', '代理策略', '浏览器 Cookies 读取', '本地 cookies.txt', '默认封装格式', '自动嵌入字幕'],
+    ncmdump: ['输出目录', '同名文件策略', '保留元数据', '保留专辑封面', '并发线程数'],
     ffmpeg: ['硬件加速偏好', '线程上限', '预设质量档位'],
     pandoc: ['硬件加速偏好', '线程上限', '预设质量档位'],
   }

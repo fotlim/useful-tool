@@ -40,6 +40,7 @@ toml = "1.0.7"
 csv = "1.4.0"
 url = "2.5.9"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
+pdf-extract = "0.12.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = [

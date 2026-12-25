@@ -98,13 +98,13 @@ type VideoResult = typeof VIDEO_INFO & {
 const SAMPLE_LINKS = [
   { label: 'bilibili', url: 'https://www.bilibili.com/video/BV1GJ411x7h7' },
   { label: 'YouTube', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
-  { label: '抖音', url: 'https://www.douyin.com/video/7461234567890' },
 ]
 
 type QueueStatus = 'queued' | 'downloading' | 'processing' | 'paused' | 'completed' | 'failed' | 'cancelled'
 
 interface QueueItem {
   id: string
+  url?: string
   title: string
   quality: string
   format: string
@@ -201,6 +201,14 @@ function errorText(err: unknown): string {
     return String(err)
   }
 }
+
+/** 后端 Cookie 数据库锁库错误统一码（见 video.rs E_COOKIE_DB_LOCKED）。 */
+function isCookieDbLockedError(message: string | null | undefined): boolean {
+  return Boolean(message && message.includes('E_COOKIE_DB_LOCKED'))
+}
+
+const COOKIE_DB_LOCKED_HELP =
+  '浏览器正在运行时会锁定 Cookie 数据库，yt-dlp 无法复制读取。可以关闭浏览器后重试，或改用 cookies.txt；也可以直接清空 Cookie 配置，用「无 Cookie」模式继续。'
 
 function fmtCountValue(n?: number | null): string {
   if (n === null || n === undefined) return '—'
@@ -322,6 +330,7 @@ function mapVideoTask(task: VideoTask): QueueItem {
   const quality = task.formatSummary?.split(' · ')[0]?.trim() || '—'
   return {
     id: task.id,
+    url: task.url,
     title: task.title || task.url,
     quality,
     format: task.formatSummary || '—',
@@ -341,6 +350,11 @@ function normalizeLogLevel(level: string): LogLine['level'] {
     return up === 'WARNING' ? 'WARN' : up
   }
   return 'INFO'
+}
+
+/** 终端已用独立列显示 [ERROR]，正文若再带 "ERROR:" 前缀会重复，去掉一层。 */
+function logBodyText(level: LogLine['level'], text: string): string {
+  return level === 'ERROR' ? text.replace(/^\[?ERROR\]?\s*:?\s*/i, '') : text
 }
 
 function upsertQueueItem(prev: QueueItem[], task: VideoTask): QueueItem[] {
@@ -430,7 +444,7 @@ function Step({ n, title, desc }: { n: number; title: string; desc: string }) {
    -------------------------------------------------------------------------- */
 
 export function VideoDownload() {
-  const { toast, navigate, config } = useApp()
+  const { toast, navigate, config, updateConfig } = useApp()
   const tauri = isTauri()
   const [url, setUrl] = useState('')
   const [parsing, setParsing] = useState(false)
@@ -438,7 +452,7 @@ export function VideoDownload() {
   const [qualityId, setQualityId] = useState('1080p')
   const [qualities, setQualities] = useState<QualityOption[]>(QUALITIES)
   const [subtitleOptions, setSubtitleOptions] = useState<SubtitleOption[]>(SUBTITLES)
-  const [subs, setSubs] = useState<string[]>(['zh-auto'])
+  const [subs, setSubs] = useState<string[]>([])
   const [extras, setExtras] = useState({ danmaku: true, cover: false, nfo: true })
   const [queue, setQueue] = useState<QueueItem[]>(() => (isTauri() ? [] : INITIAL_QUEUE))
   const [logs, setLogs] = useState<LogLine[]>(() => (isTauri() ? [] : INITIAL_LOGS))
@@ -448,10 +462,12 @@ export function VideoDownload() {
   const [engine, setEngine] = useState<VideoEngineStatus | null>(null)
   const [engineError, setEngineError] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
+  const [cookieRetrying, setCookieRetrying] = useState(false)
 
   const parseTimer = useRef<number | null>(null)
   const logSeq = useRef(isTauri() ? 0 : INITIAL_LOGS.length)
   const queueSeq = useRef(0)
+  const requestByTaskId = useRef(new Map<string, VideoDownloadRequest>())
 
   useEffect(() => {
     return () => {
@@ -502,11 +518,17 @@ export function VideoDownload() {
     register(
       bridge.video.onLog((event: VideoLogEvent) => {
         if (cancelled) return
+        if (event.line.includes('字幕被限流') && event.line.includes('429')) {
+          toast('字幕被限流 (429) 已自动跳过，继续下载视频', 'warning')
+        }
         setLogs((prev) => {
+          const nextLevel = normalizeLogLevel(event.level)
+          const last = prev[prev.length - 1]
+          if (last && last.level === nextLevel && last.text === event.line) return prev
           const item: LogLine = {
             id: ++logSeq.current,
             t: new Date(event.timestampMs).toTimeString().slice(0, 8),
-            level: normalizeLogLevel(event.level),
+            level: nextLevel,
             text: event.line,
           }
           return [...prev.slice(-399), item]
@@ -543,15 +565,15 @@ export function VideoDownload() {
       window.clearInterval(poll)
       for (const off of unsubs) off()
     }
-  }, [])
+  }, [toast])
 
   const pushLogs = (items: Array<{ level: LogLine['level']; text: string }>) => {
     const t = nowStamp()
     setLogs((prev) => [...prev, ...items.map((item) => ({ id: ++logSeq.current, t, ...item }))])
   }
 
-  const handleParse = () => {
-    const trimmed = url.trim()
+  const parseUrlValue = (rawUrl: string) => {
+    const trimmed = rawUrl.trim()
     if (!trimmed) {
       toast('先粘贴一个视频链接，再点解析', 'warning')
       return
@@ -594,6 +616,7 @@ export function VideoDownload() {
     setLastAdded(null)
     setQualities(QUALITIES)
     setSubtitleOptions(SUBTITLES)
+    setSubs([])
     pushLogs([
       { level: 'DEBUG', text: `$ yt-dlp -F --no-warnings "${trimmed}"` },
       { level: 'INFO', text: `[bilibili] Extracting URL: ${trimmed}` },
@@ -611,6 +634,8 @@ export function VideoDownload() {
       toast('解析完成：找到 6 个可用格式、3 条字幕', 'success')
     }, 800)
   }
+
+  const handleParse = () => parseUrlValue(url)
 
   const toggleSub = (id: string) => {
     setSubs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -649,6 +674,7 @@ export function VideoDownload() {
       void (async () => {
         try {
           const task = await bridge.video.enqueueDownload(request)
+          requestByTaskId.current.set(task.id, request)
           setLastAdded(task.id)
           const tasks = await bridge.video.getQueue()
           setQueue(tasks.map(mapVideoTask))
@@ -687,6 +713,72 @@ export function VideoDownload() {
     toast(`已加入下载队列：${chosen.label} · ${chosen.size}`, 'success')
   }
 
+  /** 清空 cookiesFromBrowser / cookiesFile 并立即持久化，保证接下来的重试读到新配置。 */
+  const saveCookiesDisabled = async () => {
+    const nextConfig = {
+      ...config,
+      engineSettings: {
+        ...config.engineSettings,
+        ytdlp: {
+          ...config.engineSettings.ytdlp,
+          cookiesFromBrowser: 'none' as const,
+          cookiesFile: '',
+        },
+      },
+    }
+    updateConfig(nextConfig)
+    if (tauri) {
+      try {
+        await bridge.app.setConfig(nextConfig)
+      } catch (err) {
+        toast(`保存 Cookie 设置失败：${errorText(err)}`, 'warning')
+      }
+    }
+  }
+
+  const retryWithoutCookies = () => {
+    if (cookieRetrying) return
+    setCookieRetrying(true)
+    void (async () => {
+      try {
+        await saveCookiesDisabled()
+        if (parseError && isCookieDbLockedError(parseError)) {
+          setParseError(null)
+          parseUrlValue(url)
+          toast('已清空 Cookie 配置，正在以无 Cookie 模式重新解析', 'info')
+          return
+        }
+        const failed = queue.find(
+          (item) => item.status === 'failed' && isCookieDbLockedError(item.error),
+        )
+        if (!failed) {
+          toast('已清空 Cookie 配置，请重新解析链接或加入下载队列', 'info')
+          return
+        }
+        const request = requestByTaskId.current.get(failed.id)
+        if (request) {
+          const task = await bridge.video.enqueueDownload(request)
+          requestByTaskId.current.set(task.id, request)
+          setLastAdded(task.id)
+          setQueue((await bridge.video.getQueue()).map(mapVideoTask))
+          toast('已用无 Cookie 模式重新加入下载队列', 'success')
+          return
+        }
+        if (failed.url) {
+          setParseError(null)
+          parseUrlValue(failed.url)
+          toast('已清空 Cookie 配置，正在重新解析该链接', 'info')
+        } else {
+          toast('已清空 Cookie 配置，请重新解析链接后加入下载队列', 'info')
+        }
+      } catch (err) {
+        toast(`无 Cookie 重试失败：${errorText(err)}`, 'error')
+      } finally {
+        setCookieRetrying(false)
+      }
+    })()
+  }
+
   const toggleQueue = (id: string) => {
     const target = queue.find((it) => it.id === id)
     if (!target) return
@@ -718,6 +810,7 @@ export function VideoDownload() {
       void (async () => {
         try {
           await bridge.video.removeTask(id)
+          requestByTaskId.current.delete(id)
           setQueue((await bridge.video.getQueue()).map(mapVideoTask))
           if (lastAdded === id) setLastAdded(null)
           toast('已从队列移除该任务', 'info')
@@ -727,6 +820,7 @@ export function VideoDownload() {
       })()
       return
     }
+    requestByTaskId.current.delete(id)
     setQueue((prev) => prev.filter((it) => it.id !== id))
     if (lastAdded === id) setLastAdded(null)
     toast('已从队列移除该任务', 'info')
@@ -772,6 +866,10 @@ export function VideoDownload() {
 
   const activeQueue = queue.filter((it) => it.status === 'downloading' || it.status === 'processing').length
   const doneQueue = queue.filter((it) => it.status === 'completed').length
+  const parseCookieError = isCookieDbLockedError(parseError)
+  const cookieFailedTask = queue.find(
+    (it) => it.status === 'failed' && isCookieDbLockedError(it.error),
+  )
 
   return (
     <>
@@ -779,16 +877,17 @@ export function VideoDownload() {
         eyebrow="传输与媒体 · WEB VIDEO"
         title="网页视频"
         description="粘贴视频链接，yt-dlp 负责解析。支持清晰度选择、音视频分离提取与字幕下载，挑好即可加入批量队列。"
+        status={
+          <span
+            data-testid="video-engine-state"
+            data-state={tauri ? (engine?.available ? 'ready' : engine ? 'unavailable' : 'loading') : 'demo'}
+            className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+          >
+            <StatusDot color={engineDot} pulse={engineDot === 'teal'} /> {engineLabel}
+          </span>
+        }
         actions={
           <>
-            <EngineSettingsButton engine="ytdlp" />
-            <span
-              data-testid="video-engine-state"
-              data-state={tauri ? (engine?.available ? 'ready' : engine ? 'unavailable' : 'loading') : 'demo'}
-              className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
-            >
-              <StatusDot color={engineDot} pulse={engineDot === 'teal'} /> {engineLabel}
-            </span>
             <Button
               variant="secondary"
               onClick={() =>
@@ -803,6 +902,7 @@ export function VideoDownload() {
               <RefreshCw className="h-4 w-4" />
               检查更新
             </Button>
+            <EngineSettingsButton engine="ytdlp" />
           </>
         }
       />
@@ -885,7 +985,32 @@ export function VideoDownload() {
         </Card>
       )}
 
-      {tauri && parseError && !parsing && (
+      {tauri && !parsing && (parseCookieError || cookieFailedTask) && (
+        <Card className="mt-4 border-error/40 bg-error/10 p-4" data-testid="video-cookie-error">
+          <div className="flex items-start gap-3">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-error" />
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-medium text-error">Cookie 数据库被占用</div>
+              <div className="mt-1 text-[12.5px] leading-[1.6] text-muted">{COOKIE_DB_LOCKED_HELP}</div>
+              {cookieFailedTask && (
+                <div className="mt-1 truncate text-[11.5px] text-muted-soft">失败任务：{cookieFailedTask.title}</div>
+              )}
+            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={retryWithoutCookies}
+              disabled={cookieRetrying}
+              data-testid="video-cookie-retry"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', cookieRetrying && 'animate-spin')} />
+              {cookieRetrying ? '重试中…' : '无 Cookie 重试'}
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {tauri && parseError && !parsing && !parseCookieError && (
         <Card className="mt-4 border-error/40 p-4" data-testid="video-parse-error">
           <div className="text-[13px] font-medium text-error">解析失败</div>
           <div className="mt-1 whitespace-pre-wrap break-all text-[12.5px] text-muted">{parseError}</div>
@@ -922,7 +1047,7 @@ export function VideoDownload() {
                 把视频链接粘到上面，点「解析链接」；yt-dlp 会列出清晰度、字幕与体积，选好再放进下载队列。
               </p>
               <div className="mt-4 grid grid-cols-3 gap-4">
-                <Step n={1} title="粘贴链接" desc="bilibili / YouTube / 抖音…" />
+                <Step n={1} title="粘贴链接" desc="bilibili / YouTube…" />
                 <Step n={2} title="解析 0.8 秒" desc="列出清晰度与字幕轨道" />
                 <Step n={3} title="加入下载队列" desc="yt-dlp 在后台逐段下载" />
               </div>
@@ -1214,7 +1339,9 @@ export function VideoDownload() {
                       <Badge tone={meta.tone} dot={it.status === 'downloading' || it.status === 'processing'}>
                         {meta.label}
                       </Badge>
-                      {it.error && <span className="mt-1 block truncate text-[11px] text-error">{it.error}</span>}
+                      {it.error && !isCookieDbLockedError(it.error) && (
+                        <span className="mt-1 block truncate text-[11px] text-error">{it.error}</span>
+                      )}
                     </td>
                     <td className="py-3 pr-3">
                       <div className="flex items-center justify-end gap-0.5">
@@ -1296,9 +1423,9 @@ export function VideoDownload() {
                             : 'text-on-dark-soft',
                   )}
                 >
-                  [{l.level}]
+                  [{l.level}]{' '}
                 </span>
-                <span className="whitespace-pre-wrap break-all text-on-dark">{l.text}</span>
+                <span className="whitespace-pre-wrap break-all text-on-dark">{logBodyText(l.level, l.text)}</span>
               </div>
             ))
           )}

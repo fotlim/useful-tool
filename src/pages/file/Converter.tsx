@@ -33,6 +33,7 @@ import {
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
 import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
+import { useTauriFileDrop } from '../../hooks/useTauriFileDrop'
 import {
   bridge,
   isTauri,
@@ -41,6 +42,7 @@ import {
   type ConverterEngineStatus,
   type ConverterFileInfo,
 } from '../../lib/bridge'
+import { formatLabel, targetsForExtension, type ConverterTarget } from '../../lib/converter-formats'
 
 type FileKind = 'image' | 'audio' | 'video' | 'doc' | 'data'
 type QueueStatus = 'pending' | 'converting' | 'done' | 'failed' | 'cancelled' | 'skipped'
@@ -75,16 +77,9 @@ type EngineId = 'ffmpeg' | 'pandoc'
 const SAMPLE_FILES: Array<{ name: string; size: string; kind: FileKind; from: string; target: string }> = [
   { name: '屏幕截图-2026-12-24.png', size: '2.4 MB', kind: 'image', from: 'PNG', target: 'JPG' },
   { name: '会议录音-1218.m4a', size: '18.7 MB', kind: 'audio', from: 'M4A', target: 'MP3' },
-  { name: '项目周报-第51周.docx', size: '126 KB', kind: 'doc', from: 'DOCX', target: 'PDF' },
+  { name: '项目周报-第51周.docx', size: '126 KB', kind: 'doc', from: 'DOCX', target: 'HTML' },
+  { name: '产品说明-2026.pdf', size: '1.8 MB', kind: 'doc', from: 'PDF', target: 'TXT' },
 ]
-
-const FORMAT_OPTIONS: Record<FileKind, string[]> = {
-  image: ['JPG', 'WebP', 'AVIF', 'BMP'],
-  audio: ['MP3', 'WAV', 'FLAC', 'AAC', 'OGG'],
-  video: ['MP4', 'MKV', 'WebM', 'GIF'],
-  doc: ['PDF', 'HTML', 'TXT', 'Markdown'],
-  data: ['JSON', 'YAML', 'TOML', 'CSV'],
-}
 
 const KIND_LABEL: Record<FileKind, string> = {
   image: '图片',
@@ -149,8 +144,8 @@ function mapConvertTask(task: ConvertTask): QueueItem {
     name: task.fileName,
     size: formatBytes(task.sizeBytes),
     kind: kindOf(task.kind),
-    from: (task.fromFormat || '').toUpperCase() || '—',
-    target: (task.targetFormat || '').toUpperCase() || '—',
+    from: formatLabel(task.fromFormat || ''),
+    target: formatLabel(task.targetFormat || ''),
     status: statusOf(task.status),
     progress: Math.max(0, Math.min(100, Math.round(task.progress || 0))),
     path: task.sourcePath,
@@ -165,9 +160,9 @@ function mapConvertTask(task: ConvertTask): QueueItem {
 
 function mapProbe(info: ConverterFileInfo): QueueItem {
   const kind = kindOf(info.kind)
-  const suggested = info.suggestedTargets?.length ? info.suggestedTargets : FORMAT_OPTIONS[kind]
-  const from = (info.ext || '').toUpperCase()
-  const target = suggested.find((option) => option.toLowerCase() !== from.toLowerCase()) ?? suggested[0] ?? '—'
+  const options = targetsForExtension(info.ext)
+  const from = formatLabel(info.ext || '')
+  const target = options[0]?.label ?? '—'
   return {
     id: `probe-${info.path}`,
     name: info.name,
@@ -178,9 +173,23 @@ function mapProbe(info: ConverterFileInfo): QueueItem {
     status: 'pending',
     progress: 0,
     path: info.path,
-    suggestedTargets: suggested,
+    suggestedTargets: options.map((option) => option.label),
     sizeBytes: info.sizeBytes,
   }
+}
+
+function supportsTarget(item: QueueItem, targetValue: string): boolean {
+  return targetsForExtension(item.from).some((target) => target.value === targetValue)
+}
+
+function collectTargets(items: QueueItem[]): ConverterTarget[] {
+  const seen = new Map<string, ConverterTarget>()
+  for (const item of items) {
+    for (const target of targetsForExtension(item.from)) {
+      if (!seen.has(target.value)) seen.set(target.value, target)
+    }
+  }
+  return [...seen.values()]
 }
 
 function upsertTask(prev: QueueItem[], task: ConvertTask): QueueItem[] {
@@ -323,6 +332,11 @@ export function Converter() {
     }
   }
 
+  const tauriDrop = useTauriFileDrop((paths) => {
+    void addPaths(paths)
+  })
+  const dragActive = dragOver || tauriDrop.active
+
   const pickRealFiles = async () => {
     try {
       const paths = await bridge.app.pickFiles({ multiple: true, title: '选择要转换的文件' })
@@ -370,11 +384,22 @@ export function Converter() {
         progress: 0,
       })),
     ])
-    toast(`已加入 ${fresh.length} 个示例文件：PNG / M4A / DOCX`, 'success')
+    toast(`已加入 ${fresh.length} 个示例文件：PNG / M4A / DOCX / PDF`, 'success')
   }
 
   const updateTarget = (id: string, target: string) => {
     setQueue((prev) => prev.map((q) => (q.id === id ? { ...q, target } : q)))
+  }
+
+  const applyTargetToKind = (kind: FileKind, target: ConverterTarget) => {
+    setQueue((prev) =>
+      prev.map((item) => {
+        if (item.kind !== kind || item.status !== 'pending' || !supportsTarget(item, target.value)) {
+          return item
+        }
+        return { ...item, target: target.label }
+      }),
+    )
   }
 
   const removeItem = (id: string) => {
@@ -564,12 +589,6 @@ export function Converter() {
         }))
       }),
     )
-    register(
-      bridge.onDragDrop(({ paths }) => {
-        void addPaths(paths)
-      }),
-    )
-
     void refreshEngineStatus()
     void bridge.converter
       .getQueue()
@@ -619,17 +638,22 @@ export function Converter() {
         eyebrow="文件与效率 · FORMAT CONVERTER"
         title="格式转换"
         description="图片、音频、视频、文档拖进来就能转。本地引擎优先，缺失的引擎按需下载，文件不离开这台电脑。"
+        status={
+          <span
+            data-testid="converter-engine-state"
+            className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-success" />
+            本地离线 · ffmpeg {engine?.ffmpegAvailable ? '就绪' : '缺失'} · pandoc {engine?.pandocAvailable ? '就绪' : '缺失'}
+          </span>
+        }
         actions={
           <>
-            <EngineSettingsButton engine="ffmpeg" />
-            <Badge tone="teal" dot className="h-10 px-4">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              本地离线
-            </Badge>
             <Button variant="primary" onClick={addSamples}>
               <Plus className="h-4 w-4" />
               选择文件
             </Button>
+            <EngineSettingsButton engine="ffmpeg" />
           </>
         }
       />
@@ -691,17 +715,21 @@ export function Converter() {
               setDragOver(false)
               addSamples()
             }}
-            style={dragOver ? { backgroundColor: 'var(--c-glow)' } : undefined}
+            style={dragActive ? { backgroundColor: 'var(--c-glow)' } : undefined}
             className={cn(
               'flex min-h-[236px] cursor-pointer flex-col items-center justify-center rounded-lg border-[1.5px] border-dashed bg-canvas px-6 py-8 text-center transition-colors',
-              dragOver ? 'border-primary' : 'border-hairline hover:bg-surface-soft',
+              dragActive ? 'border-primary' : 'border-hairline hover:bg-surface-soft',
             )}
           >
             <span className="flex h-12 w-12 items-center justify-center rounded-full bg-surface-card text-primary">
               <UploadCloud className="h-6 w-6" strokeWidth={1.6} />
             </span>
-            <div className="mt-3 type-title-md text-ink">把文件拖到这里，或点击选择</div>
-            <p className="mt-1 text-[13px] text-muted">支持图片、音频、视频与文档 · 单文件最大 2 GB · 原文件不会被修改</p>
+            <div className="mt-3 type-title-md text-ink">
+              {dragActive ? '松开鼠标导入文件' : '把文件拖到这里，或点击选择'}
+            </div>
+            <p className="mt-1 text-[13px] text-muted">
+              支持图片、音频、视频与文档 · PDF 只提取 TXT / Markdown（本地文字层，无 OCR） · 原文件不会被修改
+            </p>
             <div className="mt-4 flex flex-wrap justify-center gap-1.5 text-[11px] text-muted-soft">
               {['PNG', 'JPG', 'WebP', 'M4A', 'MP3', 'WAV', 'DOCX', 'PDF', 'Markdown'].map((f) => (
                 <span key={f} className="rounded-pill border border-hairline px-2.5 py-1">
@@ -710,7 +738,7 @@ export function Converter() {
               ))}
             </div>
             <p className="mt-2 text-[11px] text-muted-soft">
-              {tauri ? '点击选择本地文件，支持一次选择多个' : '点击会加入 3 个示例文件：PNG / M4A / DOCX'}
+              {tauri ? '点击选择本地文件，支持一次选择多个' : '点击会加入 4 个示例文件：PNG / M4A / DOCX / PDF'}
             </p>
           </div>
 
@@ -751,33 +779,49 @@ export function Converter() {
                 <div className="border-b border-hairline-soft bg-surface-soft px-5 py-2.5">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <span className="type-caption text-muted">目标格式</span>
-                    {presentKinds.map((kind) => (
-                      <div key={kind} className="flex items-center gap-1.5">
-                        <span className="text-[11px] text-muted-soft">{KIND_LABEL[kind]}</span>
-                        {FORMAT_OPTIONS[kind].map((opt) => {
-                          const active = queue.filter((q) => q.kind === kind).every((q) => q.target === opt)
-                          return (
-                            <button
-                              key={opt}
-                              type="button"
-                              aria-pressed={active}
-                              onClick={() =>
-                                setQueue((prev) => prev.map((q) => (q.kind === kind ? { ...q, target: opt } : q)))
-                              }
-                              className={cn(
-                                'rounded-pill border px-2.5 py-0.5 text-[12px] transition-colors',
-                                active
-                                  ? 'border-primary bg-primary text-on-primary'
-                                  : 'border-hairline bg-canvas text-body hover:bg-surface-soft',
-                              )}
-                            >
-                              {opt}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    ))}
-                    <span className="ml-auto text-[11px] text-muted-soft">由文件类型决定可选项</span>
+                    {presentKinds.map((kind) => {
+                      const kindItems = queue.filter((item) => item.kind === kind)
+                      const options = collectTargets(kindItems)
+                      const pendingTargets = new Set(
+                        kindItems.filter((item) => item.status === 'pending').map((item) => item.target),
+                      )
+                      return (
+                        <div key={kind} className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-muted-soft">{KIND_LABEL[kind]}</span>
+                          {options.map((option) => {
+                            const pendingItems = kindItems.filter((item) => item.status === 'pending')
+                            const active =
+                              pendingItems.length > 0 &&
+                              pendingItems.every(
+                                (item) => supportsTarget(item, option.value) && item.target === option.label,
+                              )
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                aria-pressed={active}
+                                title={option.note}
+                                onClick={() => applyTargetToKind(kind, option)}
+                                className={cn(
+                                  'rounded-pill border px-2.5 py-0.5 text-[12px] transition-colors',
+                                  active
+                                    ? 'border-primary bg-primary text-on-primary'
+                                    : 'border-hairline bg-canvas text-body hover:bg-surface-soft',
+                                )}
+                              >
+                                {option.label}
+                              </button>
+                            )
+                          })}
+                          {pendingTargets.size > 1 && <span className="text-[10px] text-muted-soft">混合</span>}
+                        </div>
+                      )
+                    })}
+                    <span className="ml-auto text-[11px] text-muted-soft">
+                      {queue.some((item) => item.from.toLowerCase() === 'pdf')
+                        ? 'PDF：纯本地文字提取，不含 OCR'
+                        : '只批量套用支持该目标的待转文件'}
+                    </span>
                   </div>
                 </div>
 
@@ -831,7 +875,13 @@ export function Converter() {
                                 : item.status === 'skipped'
                                   ? '已跳过'
                                   : '等待'
-                      const targetOptions = item.suggestedTargets?.length ? item.suggestedTargets : FORMAT_OPTIONS[item.kind]
+                      const targetOptions = targetsForExtension(item.from)
+                      const targetLabels = targetOptions.length
+                        ? targetOptions.map((option) => option.label)
+                        : [item.target]
+                      const selectLabels = targetLabels.includes(item.target)
+                        ? targetLabels
+                        : [item.target, ...targetLabels]
                       return (
                         <tr key={item.id} className="border-b border-hairline-soft last:border-b-0 hover:bg-surface-soft">
                           <td className="px-5 py-2.5">
@@ -861,11 +911,16 @@ export function Converter() {
                                   className="h-8 px-2 pr-7 text-[12px]"
                                   value={item.target}
                                   disabled={item.status === 'converting'}
+                                  style={{ colorScheme: 'dark' }}
                                   onChange={(e) => updateTarget(item.id, e.target.value)}
                                 >
-                                  {targetOptions.map((opt) => (
-                                    <option key={opt} value={opt}>
-                                      {opt}
+                                  {selectLabels.map((label) => (
+                                    <option
+                                      key={label}
+                                      value={label}
+                                      title={targetOptions.find((option) => option.label === label)?.note}
+                                    >
+                                      {label}
                                     </option>
                                   ))}
                                 </Select>

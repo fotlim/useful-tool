@@ -378,6 +378,86 @@ fn ensure_conf_value(label: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Managed-mode runtime paths prepared before spawning `aria2c`.
+#[derive(Clone, Debug)]
+struct Aria2RuntimePaths {
+    conf_path: PathBuf,
+    session_path: PathBuf,
+}
+
+/// Create the download directory and the managed aria2 data directory, and make
+/// sure the session file exists before `input-file` points at it. aria2c treats
+/// a missing `--input-file` as a fatal startup error, so this must happen first.
+fn prepare_aria2_runtime(download_dir: &str, data_dir: &Path) -> Result<Aria2RuntimePaths, String> {
+    let download_dir = download_dir.trim();
+    if download_dir.is_empty() {
+        return Err("E_INVALID_CONFIG: aria2 下载目录未配置".to_string());
+    }
+    std::fs::create_dir_all(download_dir)
+        .map_err(|err| format!("E_ARIA2_IO: 无法创建下载目录 {download_dir}：{err}"))?;
+
+    let aria_dir = data_dir.join("aria2");
+    std::fs::create_dir_all(&aria_dir)
+        .map_err(|err| format!("E_ARIA2_IO: 无法创建 {}：{err}", aria_dir.display()))?;
+
+    let session_path = aria_dir.join("aria2.session");
+    if session_path.exists() && !session_path.is_file() {
+        return Err(format!(
+            "E_ARIA2_IO: session 路径不是文件：{}",
+            session_path.display()
+        ));
+    }
+    if !session_path.exists() {
+        std::fs::write(&session_path, b"").map_err(|err| {
+            format!(
+                "E_ARIA2_IO: 无法创建 session 文件 {}：{err}",
+                session_path.display()
+            )
+        })?;
+    }
+
+    Ok(Aria2RuntimePaths {
+        conf_path: aria_dir.join(ARIA2_CONF_FILE),
+        session_path,
+    })
+}
+
+/// Audit the synthesized config for options that aria2c rejects on Windows.
+///
+/// `event-poll` only accepts `select` in the Windows build; `file-allocation`
+/// is kept to the two cross-platform values (`none` / `prealloc`) so a portable
+/// rawConfig snippet cannot make the managed engine exit at startup.
+pub fn audit_aria2_conf_windows(text: &str) -> Result<(), String> {
+    for (index, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(format!(
+                "E_INVALID_CONFIG: aria2.conf 第 {} 行缺少 '='：{line}",
+                index + 1
+            ));
+        };
+        match key.trim() {
+            "event-poll" if value.trim() != "select" => {
+                return Err(format!(
+                    "E_INVALID_CONFIG: aria2.conf 第 {} 行 event-poll={value} 在 Windows 仅支持 select",
+                    index + 1
+                ));
+            }
+            "file-allocation" if !matches!(value.trim(), "none" | "prealloc") => {
+                return Err(format!(
+                    "E_INVALID_CONFIG: aria2.conf 第 {} 行 file-allocation={value} 在 Windows 仅支持 none/prealloc",
+                    index + 1
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Synthesize the managed aria2c configuration file text.
 ///
 /// Order matters:
@@ -391,6 +471,7 @@ pub fn synthesize_aria2_conf(
     advanced: &EngineAdvanced,
     download_dir: &str,
     rpc_port: u16,
+    session_path: &Path,
 ) -> Result<String, String> {
     let mut entries: Vec<(String, String)> = vec![
         ("continue".to_string(), "true".to_string()),
@@ -428,6 +509,9 @@ pub fn synthesize_aria2_conf(
     ensure_conf_value("rpc-secret", &settings.rpc_secret)?;
     ensure_conf_value("dir", download_dir)?;
     ensure_conf_value("user-agent", &settings.user_agent)?;
+    let session_file = session_path.display().to_string();
+    ensure_conf_value("input-file", &session_file)?;
+    ensure_conf_value("save-session", &session_file)?;
 
     // GUI/core values are applied LAST — authoritative, never overridden by raw.
     upsert_conf(&mut entries, "enable-rpc", "true");
@@ -457,13 +541,20 @@ pub fn synthesize_aria2_conf(
         &((settings.global_upload_limit_kbps as u64) * 1024).to_string(),
     );
     upsert_conf(&mut entries, "user-agent", &settings.user_agent);
+    // Session resume: input-file and save-session must be the same file so
+    // unfinished downloads survive a restart.
+    upsert_conf(&mut entries, "input-file", &session_file);
+    upsert_conf(&mut entries, "save-session", &session_file);
+    upsert_conf(&mut entries, "save-session-interval", "30");
 
-    Ok(entries
+    let text = entries
         .into_iter()
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join("\n")
-        + "\n")
+        + "\n";
+    audit_aria2_conf_windows(&text)?;
+    Ok(text)
 }
 
 /// Parse the free-form Extra CLI Args text into argv tokens.
@@ -970,6 +1061,87 @@ pub fn aria2_get_state() -> Aria2State {
     lock_runtime().state.clone()
 }
 
+fn sidecar_process_running(sm: &SidecarManager, name: &str) -> bool {
+    sm.list()
+        .iter()
+        .any(|status| status.name == name && status.running)
+}
+
+/// Exit code of a process that SidecarManager already reaped. The manager keeps
+/// the Child handle alive in its map, so opening the PID here still refers to
+/// the same process object until `stop()` releases it.
+#[cfg(windows)]
+fn process_exit_code(pid: u32) -> Option<i32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut code);
+        let _ = CloseHandle(handle);
+        if ok == 0 || code == STILL_ACTIVE as u32 {
+            None
+        } else {
+            Some(code as i32)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn process_exit_code(_pid: u32) -> Option<i32> {
+    None
+}
+
+/// Collect stdout/stderr lines emitted by aria2c through `spawn_with_logging`
+/// since `baseline_seq`, keeping the last few lines as a compact diagnostic.
+fn aria2_output_tail(baseline_seq: u64) -> String {
+    let lines: Vec<String> = crate::logger::LOGS
+        .snapshot(64, Some(MODULE), None)
+        .into_iter()
+        .filter(|entry| entry.seq > baseline_seq)
+        .map(|entry| entry.message)
+        .collect();
+    let mut tail = lines
+        .iter()
+        .rev()
+        .take(8)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let chars = tail.chars().count();
+    if chars > 600 {
+        tail = tail.chars().skip(chars - 600).collect();
+    }
+    tail
+}
+
+/// Build the stable early-exit error message (also unit-tested without a real
+/// child process).
+pub fn summarize_aria2_exit(exit_code: Option<i32>, stderr_tail: &str) -> String {
+    let code = exit_code
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "未知".to_string());
+    let detail = stderr_tail
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if detail.is_empty() {
+        format!("E_ARIA2_EXITED: 退出码 {code}: 子进程提前退出（无 stderr/stdout 输出）")
+    } else {
+        format!("E_ARIA2_EXITED: 退出码 {code}: {detail}")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Engine lifecycle: start / stop / restart / monitor
 // ---------------------------------------------------------------------------
@@ -1092,11 +1264,21 @@ async fn start_managed(
         .get("aria2c")
         .cloned()
         .unwrap_or_default();
+    let download_dir = config.module_dirs.aria2_download.trim().to_string();
+    let runtime_paths = match prepare_aria2_runtime(&download_dir, &app_state.data_dir) {
+        Ok(paths) => paths,
+        Err(err) => {
+            set_last_error(&err);
+            crate::logger::log_with_app(app, "ERROR", MODULE, &err);
+            return Err(err);
+        }
+    };
     let conf = match synthesize_aria2_conf(
         aria,
         &advanced,
-        &config.module_dirs.aria2_download,
+        &download_dir,
         selection.port,
+        &runtime_paths.session_path,
     ) {
         Ok(c) => c,
         Err(err) => {
@@ -1106,27 +1288,31 @@ async fn start_managed(
         }
     };
 
-    let aria_dir = app_state.data_dir.join("aria2");
-    if let Err(err) = std::fs::create_dir_all(&aria_dir) {
-        let msg = format!("E_ARIA2_IO: 无法创建 {}：{err}", aria_dir.display());
-        set_last_error(&msg);
-        return Err(msg);
-    }
-    let conf_path = aria_dir.join(ARIA2_CONF_FILE);
-    if let Err(err) = write_text_atomic(&conf_path, &conf) {
-        let msg = format!("E_ARIA2_IO: 写入 {} 失败：{err}", conf_path.display());
+    if let Err(err) = write_text_atomic(&runtime_paths.conf_path, &conf) {
+        let msg = format!(
+            "E_ARIA2_IO: 写入 {} 失败：{err}",
+            runtime_paths.conf_path.display()
+        );
         set_last_error(&msg);
         return Err(msg);
     }
 
     let mut args: Vec<String> = vec![
-        format!("--conf-path={}", conf_path.display()),
+        format!("--conf-path={}", runtime_paths.conf_path.display()),
         "--enable-rpc=true".to_string(),
         "--rpc-listen-all=false".to_string(),
         format!("--rpc-listen-port={}", selection.port),
     ];
     args.extend(parse_extra_cli_args(&advanced.extra_args));
 
+    // Baseline the unified log so early-exit diagnostics only include lines
+    // emitted by this aria2c process (spawn_with_logging streams stdout/stderr
+    // into module="downloader").
+    let log_baseline = crate::logger::LOGS
+        .snapshot(1, Some(MODULE), None)
+        .last()
+        .map(|entry| entry.seq)
+        .unwrap_or(0);
     let status = match sm.spawn_with_logging(
         "aria2c",
         &binary_path,
@@ -1156,7 +1342,22 @@ async fn start_managed(
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut version: Option<String> = None;
     let mut last_poll_error = String::new();
+    let mut early_exit: Option<String> = None;
     loop {
+        // SidecarManager::list() performs child.try_wait() internally. If the
+        // process is gone, stop polling immediately and surface the real exit
+        // code + stdout/stderr tail instead of waiting for the full timeout.
+        if let Some(pid) = status.pid {
+            if !sidecar_process_running(sm, "aria2c") {
+                // Give the logging reader threads a brief window to drain the
+                // final stderr/stdout lines before snapshotting the log bus.
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                let exit_code = process_exit_code(pid);
+                let output_tail = aria2_output_tail(log_baseline);
+                early_exit = Some(summarize_aria2_exit(exit_code, &output_tail));
+                break;
+            }
+        }
         match client.get_version().await {
             Ok(v) => {
                 version = Some(
@@ -1173,6 +1374,13 @@ async fn start_managed(
             break;
         }
         tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+
+    if let Some(message) = early_exit {
+        let _ = sm.stop("aria2c");
+        set_last_error(&message);
+        crate::logger::log_with_app(app, "ERROR", MODULE, &message);
+        return Err(message);
     }
 
     let Some(version) = version else {
@@ -1942,6 +2150,10 @@ mod tests {
         cfg
     }
 
+    fn test_session_path() -> PathBuf {
+        PathBuf::from("C:\\data\\aria2\\aria2.session")
+    }
+
     // ---- Aria2Client against loopback mock server ------------------------
 
     #[tokio::test]
@@ -2234,8 +2446,14 @@ mod tests {
         cfg.rpc_secret = "sec".into();
         cfg.global_download_limit_kbps = 100;
         cfg.global_upload_limit_kbps = 50;
-        let text =
-            synthesize_aria2_conf(&cfg, &EngineAdvanced::default(), "D:\\Downloads", 6800).unwrap();
+        let text = synthesize_aria2_conf(
+            &cfg,
+            &EngineAdvanced::default(),
+            "D:\\Downloads",
+            6800,
+            &test_session_path(),
+        )
+        .unwrap();
         let map = conf_map(&text);
         assert_eq!(map.get("enable-rpc").unwrap(), "true");
         assert_eq!(map.get("rpc-listen-all").unwrap(), "false");
@@ -2259,7 +2477,9 @@ mod tests {
                 .into(),
             extra_args: String::new(),
         };
-        let text = synthesize_aria2_conf(&test_config(), &adv, "D:\\dl", 6801).unwrap();
+        let text =
+            synthesize_aria2_conf(&test_config(), &adv, "D:\\dl", 6801, &test_session_path())
+                .unwrap();
         let map = conf_map(&text);
         assert_eq!(map.get("bt-save-metadata").unwrap(), "true");
         assert_eq!(map.get("file-allocation").unwrap(), "none");
@@ -2273,7 +2493,9 @@ mod tests {
             raw_config: "rpc-listen-port=1\ndir=C:\\evil\nmax-concurrent-downloads=99\nsplit=1\nmax-connection-per-server=1\nmax-overall-download-limit=1\nuser-agent=evil\nrpc-secret=x\nenable-rpc=false\nrpc-listen-all=true".into(),
             extra_args: String::new(),
         };
-        let text = synthesize_aria2_conf(&test_config(), &adv, "D:\\real", 6802).unwrap();
+        let text =
+            synthesize_aria2_conf(&test_config(), &adv, "D:\\real", 6802, &test_session_path())
+                .unwrap();
         let map = conf_map(&text);
         assert_eq!(map.get("rpc-listen-port").unwrap(), "6802");
         assert_eq!(map.get("dir").unwrap(), "D:\\real");
@@ -2298,7 +2520,9 @@ mod tests {
                 raw_config: raw.into(),
                 extra_args: String::new(),
             };
-            let err = synthesize_aria2_conf(&test_config(), &adv, "D:\\dl", 6800).unwrap_err();
+            let err =
+                synthesize_aria2_conf(&test_config(), &adv, "D:\\dl", 6800, &test_session_path())
+                    .unwrap_err();
             assert!(err.starts_with("E_INVALID_CONFIG"), "raw={raw:?} err={err}");
         }
     }
@@ -2306,23 +2530,139 @@ mod tests {
     #[test]
     fn synthesize_conf_rejects_control_chars_in_core_values() {
         let adv = EngineAdvanced::default();
-        let err = synthesize_aria2_conf(&test_config(), &adv, "D:\\dl\nrpc-listen-port=1", 6800)
-            .unwrap_err();
+        let err = synthesize_aria2_conf(
+            &test_config(),
+            &adv,
+            "D:\\dl\nrpc-listen-port=1",
+            6800,
+            &test_session_path(),
+        )
+        .unwrap_err();
         assert!(err.starts_with("E_INVALID_CONFIG"));
         let mut cfg = test_config();
         cfg.rpc_secret = "a\rb".into();
-        assert!(synthesize_aria2_conf(&cfg, &adv, "D:\\dl", 6800).is_err());
+        assert!(synthesize_aria2_conf(&cfg, &adv, "D:\\dl", 6800, &test_session_path()).is_err());
     }
 
     #[test]
     fn synthesize_conf_zero_limit_and_empty_secret() {
         let cfg = Aria2Config::default();
-        let text = synthesize_aria2_conf(&cfg, &EngineAdvanced::default(), "", 6800).unwrap();
+        let text = synthesize_aria2_conf(
+            &cfg,
+            &EngineAdvanced::default(),
+            "",
+            6800,
+            &test_session_path(),
+        )
+        .unwrap();
         let map = conf_map(&text);
         assert_eq!(map.get("rpc-secret").unwrap(), "");
         assert_eq!(map.get("max-overall-download-limit").unwrap(), "0");
         assert_eq!(map.get("max-overall-upload-limit").unwrap(), "0");
         assert_eq!(map.get("dir").unwrap(), "");
+    }
+
+    #[test]
+    fn prepare_aria2_runtime_creates_download_dir_and_session_file() {
+        let root = std::env::temp_dir().join(format!("useful-tool-aria2-{}", uuid::Uuid::new_v4()));
+        let download_dir = root.join("Downloads");
+        let data_dir = root.join("data");
+
+        let paths = prepare_aria2_runtime(download_dir.to_str().unwrap(), &data_dir).unwrap();
+        assert!(download_dir.is_dir());
+        assert!(data_dir.join("aria2").is_dir());
+        assert_eq!(
+            paths.session_path,
+            data_dir.join("aria2").join("aria2.session")
+        );
+        assert!(paths.session_path.is_file());
+        assert_eq!(
+            std::fs::read(&paths.session_path).unwrap(),
+            Vec::<u8>::new()
+        );
+
+        // A pre-existing session must never be truncated on restart.
+        std::fs::write(&paths.session_path, "existing\n").unwrap();
+        prepare_aria2_runtime(download_dir.to_str().unwrap(), &data_dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&paths.session_path).unwrap(),
+            "existing\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn synthesize_conf_contains_input_and_save_session_paths() {
+        let text = synthesize_aria2_conf(
+            &test_config(),
+            &EngineAdvanced::default(),
+            "D:\\Downloads",
+            6800,
+            &test_session_path(),
+        )
+        .unwrap();
+        let map = conf_map(&text);
+        let expected = test_session_path().display().to_string();
+        assert_eq!(map.get("input-file").unwrap(), &expected);
+        assert_eq!(map.get("save-session").unwrap(), &expected);
+    }
+
+    #[test]
+    fn synthesize_conf_rejects_windows_illegal_options() {
+        for (raw, needle) in [
+            ("event-poll=epoll", "event-poll"),
+            ("file-allocation=trunc", "file-allocation"),
+            ("file-allocation=falloc", "file-allocation"),
+        ] {
+            let adv = EngineAdvanced {
+                raw_config: raw.into(),
+                extra_args: String::new(),
+            };
+            let err =
+                synthesize_aria2_conf(&test_config(), &adv, "D:\\dl", 6800, &test_session_path())
+                    .unwrap_err();
+            assert!(err.starts_with("E_INVALID_CONFIG"), "raw={raw:?} err={err}");
+            assert!(err.contains(needle), "raw={raw:?} err={err}");
+        }
+        assert!(audit_aria2_conf_windows("event-poll=select\nfile-allocation=prealloc\n").is_ok());
+    }
+
+    #[test]
+    fn summarize_aria2_exit_reports_code_and_stderr_tail() {
+        let message = summarize_aria2_exit(Some(28), "Parse error: event-poll\nUnknown option");
+        assert!(
+            message.starts_with("E_ARIA2_EXITED: 退出码 28:"),
+            "{message}"
+        );
+        assert!(message.contains("Parse error: event-poll | Unknown option"));
+        let unknown = summarize_aria2_exit(None, "");
+        assert!(unknown.contains("退出码 未知"), "{unknown}");
+        assert!(unknown.contains("无 stderr/stdout 输出"), "{unknown}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sidecar_early_exit_is_detected_with_real_exit_code() {
+        let sm = SidecarManager::new();
+        let cmd = std::env::var("COMSPEC")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("C:\\Windows\\System32\\cmd.exe"));
+        let status = sm
+            .spawn(
+                "aria2c-early-exit-test",
+                &cmd,
+                &["/C".to_string(), "exit 3".to_string()],
+                None,
+            )
+            .expect("spawn cmd.exe");
+        let pid = status.pid.expect("child pid");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while sidecar_process_running(&sm, "aria2c-early-exit-test") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!sidecar_process_running(&sm, "aria2c-early-exit-test"));
+        assert_eq!(process_exit_code(pid), Some(3));
+        let _ = sm.stop("aria2c-early-exit-test");
     }
 
     // ---- extra CLI args ---------------------------------------------------

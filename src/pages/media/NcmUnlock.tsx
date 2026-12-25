@@ -32,6 +32,7 @@ import {
 import { useApp } from '../../lib/app-context'
 import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
 import { bridge, isTauri, type NcmEngineStatus, type NcmTask } from '../../lib/bridge'
+import { useTauriFileDrop } from '../../hooks/useTauriFileDrop'
 
 /* --------------------------------------------------------------------------
    Data
@@ -196,13 +197,33 @@ export function NcmUnlock() {
     setFiles(tasks.map(mapNcmTask))
   }
 
+  const enqueueRealPaths = async (paths: string[]) => {
+    if (paths.length === 0) return
+    setPending(true)
+    setEngineError(null)
+    try {
+      const queue = await bridge.ncm.enqueue(paths)
+      applyQueue(queue)
+      toast(`已添加 ${paths.length} 个文件`, 'success')
+    } catch (err: unknown) {
+      const message = errorText(err)
+      setEngineError(message)
+      toast(`添加文件失败：${message}`, 'error')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const tauriDrop = useTauriFileDrop((paths) => {
+    if (realMode) void enqueueRealPaths(paths)
+  })
+
   /* ---- Phase 2B：Tauri 桌面端接入 ncmdump 真实队列；浏览器保持原演示流程 ---- */
   useEffect(() => {
     if (!isTauri()) return
     let cancelled = false
     let offTask: (() => void) | undefined
     let offQueue: (() => void) | undefined
-    let offDrop: (() => void) | undefined
     const fail = (error: unknown) => {
       if (cancelled) return
       const message = errorText(error)
@@ -248,28 +269,10 @@ export function NcmUnlock() {
         else offQueue = off
       })
       .catch(fail)
-    void bridge
-      .onDragDrop(({ paths }) => {
-        if (cancelled || paths.length === 0) return
-        setDragging(false)
-        setPending(true)
-        setEngineError(null)
-        void bridge.ncm
-          .enqueue(paths)
-          .then((queue) => applyQueue(queue))
-          .catch(fail)
-          .finally(() => setPending(false))
-      })
-      .then((off) => {
-        if (cancelled) off()
-        else offDrop = off
-      })
-      .catch(() => undefined)
     return () => {
       cancelled = true
       offTask?.()
       offQueue?.()
-      offDrop?.()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -294,7 +297,7 @@ export function NcmUnlock() {
     ? Math.max(0, files.reduce((sum, f) => sum + (f.durationMs ?? 0), 0) / 1000)
     : 4.2
   const effectiveConflict = realMode ? config.engineSettings.ncmdump.conflictPolicy : conflict
-  const realOutDir = config.moduleDirs.ncmSameSource ? '' : config.moduleDirs.ncmOutput
+  const realOutDir = config.moduleDirs.ncmOutput
   const realKeepMeta = config.engineSettings.ncmdump.keepMetadata
   const realThreads = config.engineSettings.ncmdump.threads
 
@@ -448,38 +451,52 @@ export function NcmUnlock() {
     toast(`输出目录：${outDir}`, 'info')
   }
 
+  const pickOutputDir = () => {
+    if (!realMode) {
+      toast('已选择输出目录（原型演示）', 'info')
+      return
+    }
+    void bridge.app
+      .pickDirectory(config.moduleDirs.ncmOutput || undefined)
+      .then((picked) => {
+        if (picked) {
+          updateConfig((prev) => ({ ...prev, moduleDirs: { ...prev.moduleDirs, ncmOutput: picked } }))
+          toast(`输出目录已设为 ${picked}`, 'success')
+        }
+      })
+      .catch((err: unknown) => toast(`选择输出目录失败：${errorText(err)}`, 'error'))
+  }
+
   return (
     <>
       <PageHeader
         eyebrow="传输与媒体 · NCM UNLOCK"
         title="音乐解锁"
         description="网易云音乐 .ncm 加密文件一键还原为 FLAC / MP3。ncmdump 在本机离线运行，文件不会离开这台电脑。"
+        status={
+          <span
+            data-testid="ncm-engine-state"
+            data-source={realMode ? 'tauri' : 'demo'}
+            data-installed={realMode ? String(Boolean(engine?.installed)) : 'true'}
+            className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-success" />
+            {realMode
+              ? engine
+                ? `ncmdump ${engine.version ?? '—'} · ${engine.installed ? '已就绪' : '未安装'}${engine.pluginEnabled ? '' : ' · 插件已禁用'}`
+                : 'ncmdump · 读取引擎状态…'
+              : 'ncmdump 1.9.3 · 本地引擎'}
+          </span>
+        }
         actions={
           <>
-            <EngineSettingsButton engine="ncmdump" />
-            <span
-              data-testid="ncm-engine-state"
-              data-source={realMode ? 'tauri' : 'demo'}
-              data-installed={realMode ? String(Boolean(engine?.installed)) : 'true'}
-              className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-success" />
-              {realMode
-                ? engine
-                  ? `ncmdump ${engine.version ?? '—'} · ${engine.installed ? '已就绪' : '未安装'}${engine.pluginEnabled ? '' : ' · 插件已禁用'}`
-                  : 'ncmdump · 读取引擎状态…'
-                : 'ncmdump 1.9.3 · 本地引擎'}
-            </span>
             {realMode && (
               <Button variant="secondary" onClick={openOutput} data-testid="ncm-open-output">
                 <FolderOpen className="h-4 w-4" />
                 打开输出目录
               </Button>
             )}
-            <Button variant="secondary" onClick={() => toast('ncmdump 1.9.3 已是最新版本', 'info')}>
-              <Info className="h-4 w-4" />
-              版本说明
-            </Button>
+            <EngineSettingsButton engine="ncmdump" />
           </>
         }
       />
@@ -519,15 +536,15 @@ export function NcmUnlock() {
           }}
           className={cn(
             'ut-dash col-span-8 flex min-h-[248px] cursor-pointer flex-col items-center justify-center rounded-lg border-[1.5px] px-6 py-8 text-center transition-colors',
-            dragging ? 'border-primary' : 'border-hairline bg-canvas hover:bg-surface-soft',
+            dragging || tauriDrop.active ? 'border-primary' : 'border-hairline bg-canvas hover:bg-surface-soft',
           )}
-          style={dragging ? { backgroundColor: 'var(--c-glow)' } : undefined}
+          style={dragging || tauriDrop.active ? { backgroundColor: 'var(--c-glow)' } : undefined}
         >
           <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-card text-ink">
             <UploadCloud className="h-6 w-6" strokeWidth={1.6} />
           </span>
           <h2 className="mt-3 type-title-md text-ink">
-            {dragging ? '松开鼠标，添加这些 .ncm 文件' : '把 .ncm 文件拖到这里'}
+            {dragging || tauriDrop.active ? '松开鼠标，添加这些 .ncm 文件' : '把 .ncm 文件拖到这里'}
           </h2>
           <p className="mt-1 text-[13px] text-muted">或点击此区域选择文件 · 支持批量添加 · 单文件最大 500 MB</p>
           <div className="mt-3 flex items-center gap-2 text-[12px] text-muted-soft">
@@ -677,7 +694,12 @@ export function NcmUnlock() {
                           {f.message || '同名文件已存在，已跳过'}
                         </span>
                       ) : (
-                        <span className="truncate font-mono text-[12px] text-muted-soft">{f.output}</span>
+                        <span
+                          className="block truncate font-mono text-[12px] text-muted-soft"
+                          title={realMode ? realOutDir || '未配置输出目录' : undefined}
+                        >
+                          {realMode ? `待生成 → ${realOutDir || '未配置输出目录'}` : f.output}
+                        </span>
                       )}
                     </td>
                     <td className="py-3 pr-3">
@@ -712,20 +734,32 @@ export function NcmUnlock() {
         <Card className="col-span-7 p-5">
           <SectionHeading title="解锁选项" description="修改后对下一次解锁生效" />
           <div className="grid grid-cols-2 gap-4">
-            <Field label="输出目录" htmlFor="ncm-out-dir" hint="解锁后的 FLAC / MP3 保存在这里">
-              <Input
-                id="ncm-out-dir"
-                value={realMode ? config.moduleDirs.ncmOutput : outDir}
-                onChange={(e) => {
-                  if (realMode) {
-                    const value = e.target.value
-                    updateConfig((prev) => ({ ...prev, moduleDirs: { ...prev.moduleDirs, ncmOutput: value, ncmSameSource: false } }))
-                  } else {
-                    setOutDir(e.target.value)
-                  }
-                }}
-                className="font-mono text-[13px]"
-              />
+            <Field label="输出目录" htmlFor="ncm-out-dir" hint="解锁后的 FLAC / MP3 统一保存在这里">
+              <div className="flex gap-2">
+                <Input
+                  id="ncm-out-dir"
+                  value={realMode ? config.moduleDirs.ncmOutput : outDir}
+                  onChange={(e) => {
+                    if (realMode) {
+                      const value = e.target.value
+                      updateConfig((prev) => ({ ...prev, moduleDirs: { ...prev.moduleDirs, ncmOutput: value } }))
+                    } else {
+                      setOutDir(e.target.value)
+                    }
+                  }}
+                  className="font-mono text-[13px]"
+                />
+                <Button
+                  variant="secondary"
+                  size="icon"
+                  className="h-10 w-10 shrink-0 rounded-md"
+                  aria-label="选择输出目录"
+                  data-testid="ncm-pick-output"
+                  onClick={pickOutputDir}
+                >
+                  <FolderOpen className="h-4 w-4" />
+                </Button>
+              </div>
             </Field>
             <Field label="同名文件处理" htmlFor="ncm-conflict" hint="目标目录存在同名文件时">
               <Select
@@ -785,7 +819,7 @@ export function NcmUnlock() {
             <FolderOutput className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">
               {realMode
-                ? `ncmdump · 并发 ${realThreads} · 输出 ${realOutDir || '源目录'}`
+                ? `ncmdump · 并发 ${realThreads} · 输出 ${realOutDir || '未配置输出目录'}`
                 : `ncmdump ${keepMeta ? '--preserve-meta ' : ''}${recursive ? '--recursive ' : ''}-o "${outDir}"`}
             </span>
             <span className="ml-auto shrink-0 text-muted-soft">

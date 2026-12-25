@@ -682,7 +682,34 @@ export function BookmarksWidget({ definition, width, height, editing, onAction, 
     const apply = (rows: Array<{ id: string; title: string; url: string; domain: string }>) => {
       if (active) setPinned(rows)
     }
-    void bridge.bookmarks.getPinned().then(apply).catch(() => undefined)
+    void bridge.bookmarks
+      .getPinned()
+      .then(async (rows) => {
+        if (!active) return
+        if (rows.length > 0) {
+          apply(rows)
+          return
+        }
+        // 没有置顶收藏时，用真实书签列表前几条作为「常用书签」。
+        try {
+          const entries = await bridge.bookmarks.load()
+          if (!active) return
+          apply(
+            entries.slice(0, 6).map((entry) => {
+              let domain = entry.url
+              try {
+                domain = new URL(entry.url).hostname
+              } catch {
+                /* 保留原串 */
+              }
+              return { id: entry.id, title: entry.title || entry.url, url: entry.url, domain }
+            }),
+          )
+        } catch {
+          /* 保持演示回退 */
+        }
+      })
+      .catch(() => undefined)
     void bridge.bookmarks.onPinned(apply).then((off) => (stop = off)).catch(() => undefined)
     return () => {
       active = false
@@ -701,8 +728,9 @@ export function BookmarksWidget({ definition, width, height, editing, onAction, 
   const openBookmark = (name: string, domain: string, url?: string) => {
     fireWidgetAction(onAction, 'open-bookmark', { name, domain })
     if (url && isTauri()) {
+      const normalized = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url) ? url : `https://${url.replace(/^\/+/, '')}`
       void bridge.bookmarks
-        .openUrl(url)
+        .openUrl(normalized)
         .then(() => toast(`已在默认浏览器打开 ${domain}`))
         .catch((err: unknown) => toast(`打开书签失败：${String(err)}`, 'error'))
       return

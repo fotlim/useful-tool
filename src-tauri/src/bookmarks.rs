@@ -1797,7 +1797,24 @@ pub fn validate_open_url(url: &str) -> Result<Url, String> {
     if raw.is_empty() {
         return Err("E_INVALID_URL: URL 不能为空".into());
     }
-    let parsed = Url::parse(raw).map_err(|e| format!("E_INVALID_URL: URL 格式无效: {e}"))?;
+    // 允许用户输入裸域名（如 example.com）：自动补 https://；带非 http(s) scheme 仍拒绝。
+    let has_explicit_scheme = raw
+        .find(':')
+        .map(|idx| {
+            idx > 0
+                && raw[..idx]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        })
+        .unwrap_or(false);
+    let candidate = if has_explicit_scheme {
+        raw.to_string()
+    } else if let Some(rest) = raw.strip_prefix("//") {
+        format!("https://{rest}")
+    } else {
+        format!("https://{raw}")
+    };
+    let parsed = Url::parse(&candidate).map_err(|e| format!("E_INVALID_URL: URL 格式无效: {e}"))?;
     let scheme = parsed.scheme().to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
         return Err(format!(
@@ -1812,15 +1829,28 @@ pub fn validate_open_url(url: &str) -> Result<Url, String> {
 
 #[cfg(windows)]
 fn launch_url_external(url: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("rundll32.exe")
-        .arg("url.dll,FileProtocolHandler")
-        .arg(url)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("E_OPEN_FAILED: 打开默认浏览器失败: {e}"))
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let operation: Vec<u16> = "open\0".encode_utf16().collect();
+    let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result as isize;
+    if code <= 32 {
+        Err(format!(
+            "E_OPEN_FAILED: ShellExecuteW 打开默认浏览器失败（code {code}）"
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(not(windows))]
@@ -3465,11 +3495,13 @@ mod tests {
                 .host_str(),
             Some("example.com")
         );
+        assert_eq!(
+            validate_open_url("example.com/path").unwrap().as_str(),
+            "https://example.com/path"
+        );
         for bad in [
             "",
             "   ",
-            "example.com",
-            "//example.com/path",
             "javascript:alert(1)",
             "JAVASCRIPT:alert(1)",
             "file:///C:/Windows/win.ini",

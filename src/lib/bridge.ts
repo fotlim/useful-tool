@@ -101,6 +101,12 @@ export interface DragDropPayload {
   paths: string[]
 }
 
+export interface DragDropEventPayload {
+  type: 'enter' | 'over' | 'leave' | 'drop'
+  position: { x: number; y: number } | null
+  paths: string[]
+}
+
 /* -------------------------------------------------------------------------- */
 /* Phase 2A — 系统维护与网络底座                                               */
 /* -------------------------------------------------------------------------- */
@@ -743,6 +749,35 @@ export interface CloudStorage {
   disabled: boolean
   totalSpace: number
   usedSpace: number
+  error?: string | null
+  raw?: Record<string, unknown> | null
+}
+
+export type OpenListDriverFieldType =
+  | 'text'
+  | 'textarea'
+  | 'boolean'
+  | 'number'
+  | 'select'
+  | 'file'
+  | 'folder'
+
+export interface OpenListDriverField {
+  name: string
+  type: OpenListDriverFieldType
+  default: string
+  options: string
+  required: boolean
+  help: string
+  group: 'common' | 'additional'
+}
+
+export interface OpenListDriverInfo {
+  name: string
+  driver: string
+  description: string
+  config?: Record<string, unknown> | null
+  fields: OpenListDriverField[]
 }
 
 export interface CloudFileItem {
@@ -1822,6 +1857,112 @@ let mockCloudMounts: CloudStorage[] = [
 function cloneMockCloudMounts(): CloudStorage[] {
   return mockCloudMounts.map((mount) => ({ ...mount }))
 }
+
+const MOCK_DRIVER_LIST: OpenListDriverInfo[] = [
+  {
+    name: 'Local',
+    driver: 'Local',
+    description: '本机磁盘目录（本地存储）',
+    config: { name: 'Local', local_sort: true, only_proxy: false },
+    fields: [
+      { name: 'mount_path', type: 'text', default: '', options: '', required: true, help: '挂载到 OpenList 的虚拟路径，例如 /本地资料', group: 'common' },
+      { name: 'order', type: 'number', default: '0', options: '', required: false, help: '挂载排序，数字越小越靠前', group: 'common' },
+      { name: 'remark', type: 'text', default: '', options: '', required: false, help: '给这个挂载起一个显示名称', group: 'common' },
+      { name: 'root_folder_path', type: 'folder', default: '', options: '', required: true, help: '要挂载的本地目录绝对路径', group: 'additional' },
+    ],
+  },
+  {
+    name: 'AliyundriveOpen',
+    driver: 'AliyundriveOpen',
+    description: '阿里云盘 Open 授权（refresh token）',
+    config: { name: 'AliyundriveOpen', only_proxy: true },
+    fields: [
+      { name: 'mount_path', type: 'text', default: '', options: '', required: true, help: '挂载到 OpenList 的虚拟路径', group: 'common' },
+      { name: 'order', type: 'number', default: '0', options: '', required: false, help: '', group: 'common' },
+      { name: 'remark', type: 'text', default: '', options: '', required: false, help: '', group: 'common' },
+      { name: 'refresh_token', type: 'textarea', default: '', options: '', required: true, help: '阿里云盘 Open 的 refresh token', group: 'additional' },
+      { name: 'root_folder_id', type: 'text', default: '', options: '', required: false, help: '根目录 ID，留空默认 root', group: 'additional' },
+      { name: 'use_online_api', type: 'boolean', default: 'true', options: '', required: false, help: '使用 Open API 而不是网页 API', group: 'additional' },
+    ],
+  },
+  {
+    name: 'BaiduNetdisk',
+    driver: 'BaiduNetdisk',
+    description: '百度网盘（Cookie 授权）',
+    config: { name: 'BaiduNetdisk', only_proxy: true },
+    fields: [
+      { name: 'mount_path', type: 'text', default: '', options: '', required: true, help: '', group: 'common' },
+      { name: 'remark', type: 'text', default: '', options: '', required: false, help: '', group: 'common' },
+      { name: 'cookie', type: 'textarea', default: '', options: '', required: true, help: '网页版 Cookie，注意包含 BDUSS', group: 'additional' },
+      { name: 'root_folder_path', type: 'text', default: '/', options: '', required: false, help: '根目录路径', group: 'additional' },
+    ],
+  },
+  {
+    name: 'Quark',
+    driver: 'Quark',
+    description: '夸克网盘（Cookie 授权）',
+    config: { name: 'Quark', only_proxy: true },
+    fields: [
+      { name: 'mount_path', type: 'text', default: '', options: '', required: true, help: '', group: 'common' },
+      { name: 'remark', type: 'text', default: '', options: '', required: false, help: '', group: 'common' },
+      { name: 'cookie', type: 'textarea', default: '', options: '', required: true, help: '夸克网页版 Cookie', group: 'additional' },
+    ],
+  },
+  {
+    name: 'Onedrive',
+    driver: 'Onedrive',
+    description: 'Microsoft OneDrive / SharePoint（OAuth）',
+    config: { name: 'Onedrive', only_proxy: true },
+    fields: [
+      { name: 'mount_path', type: 'text', default: '', options: '', required: true, help: '', group: 'common' },
+      { name: 'remark', type: 'text', default: '', options: '', required: false, help: '', group: 'common' },
+      { name: 'refresh_token', type: 'textarea', default: '', options: '', required: true, help: 'OAuth refresh token', group: 'additional' },
+      { name: 'is_sharepoint', type: 'boolean', default: 'false', options: '', required: false, help: '是否挂载 SharePoint 站点', group: 'additional' },
+    ],
+  },
+  {
+    name: 'WebDav',
+    driver: 'WebDav',
+    description: '通用 WebDAV 协议',
+    config: { name: 'WebDav' },
+    fields: [
+      { name: 'mount_path', type: 'text', default: '', options: '', required: true, help: '', group: 'common' },
+      { name: 'remark', type: 'text', default: '', options: '', required: false, help: '', group: 'common' },
+      { name: 'url', type: 'text', default: '', options: '', required: true, help: 'WebDAV 服务地址，例如 https://dav.example.com', group: 'additional' },
+      { name: 'username', type: 'text', default: '', options: '', required: true, help: '', group: 'additional' },
+      { name: 'password', type: 'text', default: '', options: '', required: true, help: '', group: 'additional' },
+      { name: 'vendor', type: 'select', default: 'other', options: 'other,sharepoint', required: false, help: '服务商预设', group: 'additional' },
+    ],
+  },
+  {
+    name: 'SMB',
+    driver: 'SMB',
+    description: '局域网 SMB / Samba 共享',
+    config: { name: 'SMB' },
+    fields: [
+      { name: 'mount_path', type: 'text', default: '', options: '', required: true, help: '', group: 'common' },
+      { name: 'remark', type: 'text', default: '', options: '', required: false, help: '', group: 'common' },
+      { name: 'host', type: 'text', default: '', options: '', required: true, help: '主机名或 IP', group: 'additional' },
+      { name: 'username', type: 'text', default: '', options: '', required: false, help: '', group: 'additional' },
+      { name: 'password', type: 'text', default: '', options: '', required: false, help: '', group: 'additional' },
+      { name: 'share_name', type: 'text', default: '', options: '', required: true, help: '共享文件夹名称', group: 'additional' },
+    ],
+  },
+  {
+    name: 'S3',
+    driver: 'S3',
+    description: 'S3 兼容对象存储',
+    config: { name: 'S3' },
+    fields: [
+      { name: 'mount_path', type: 'text', default: '', options: '', required: true, help: '', group: 'common' },
+      { name: 'remark', type: 'text', default: '', options: '', required: false, help: '', group: 'common' },
+      { name: 'endpoint', type: 'text', default: '', options: '', required: true, help: 'S3 Endpoint', group: 'additional' },
+      { name: 'bucket', type: 'text', default: '', options: '', required: true, help: 'Bucket 名称', group: 'additional' },
+      { name: 'access_key_id', type: 'text', default: '', options: '', required: true, help: '', group: 'additional' },
+      { name: 'secret_access_key', type: 'text', default: '', options: '', required: true, help: '', group: 'additional' },
+    ],
+  },
+]
 
 const MOCK_CLOUD_FILE_TABLE: CloudFileItem[] = [
   { name: '文档', size: 0, isDir: true, modified: '2026-12-20T10:24:00+08:00', created: '2026-12-01T09:00:00+08:00', sign: '', thumb: '', type: 'folder', hash: '', parent: '', path: '' },
@@ -3041,6 +3182,67 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
         path: mockCloudState.webdavPath,
         port: mockCloudState.port,
       } satisfies WebDavStatus
+    case 'cloud_drive_driver_list':
+      return MOCK_DRIVER_LIST.map((driver) => ({
+        ...driver,
+        config: driver.config ? { ...driver.config } : null,
+        fields: driver.fields.map((field) => ({ ...field })),
+      }))
+    case 'cloud_drive_storage_create': {
+      const payload = (typeof args?.payload === 'object' && args.payload ? args.payload : {}) as Record<string, unknown>
+      const mount: CloudStorage = {
+        id: `mount-demo-${mockCloudMounts.length + 1}`,
+        mountPath: String(payload.mount_path ?? ''),
+        driver: String(payload.driver ?? 'Local'),
+        status: 'work',
+        order: typeof payload.order === 'number' ? payload.order : mockCloudMounts.length,
+        remark: String(payload.remark ?? ''),
+        disabled: Boolean(payload.disabled),
+        totalSpace: 0,
+        usedSpace: 0,
+        error: null,
+        raw: { ...payload },
+      }
+      mockCloudMounts = [...mockCloudMounts, mount]
+      return { id: mount.id }
+    }
+    case 'cloud_drive_storage_update': {
+      const id = String(args?.id ?? '')
+      const payload = (typeof args?.payload === 'object' && args.payload ? args.payload : {}) as Record<string, unknown>
+      mockCloudMounts = mockCloudMounts.map((mount) =>
+        mount.id === id
+          ? {
+              ...mount,
+              mountPath: String(payload.mount_path ?? mount.mountPath),
+              driver: String(payload.driver ?? mount.driver),
+              remark: String(payload.remark ?? mount.remark),
+              order: typeof payload.order === 'number' ? payload.order : mount.order,
+              disabled: typeof payload.disabled === 'boolean' ? payload.disabled : mount.disabled,
+              status: 'work',
+              error: null,
+              raw: { ...payload },
+            }
+          : mount,
+      )
+      return null
+    }
+    case 'cloud_drive_storage_set_enabled': {
+      const id = String(args?.id ?? '')
+      const enabled = Boolean(args?.enabled)
+      mockCloudMounts = mockCloudMounts.map((mount) =>
+        mount.id === id
+          ? { ...mount, disabled: !enabled, status: enabled ? 'work' : 'disabled', error: null }
+          : mount,
+      )
+      return true
+    }
+    case 'cloud_drive_storage_delete': {
+      const id = String(args?.id ?? '')
+      mockCloudMounts = mockCloudMounts.filter((mount) => mount.id !== id)
+      return true
+    }
+    case 'cloud_drive_open_console':
+      return true
     /* ---------------------------- Phase 2C converter ---------------------------- */
     case 'converter_get_engine_status':
       return { ...mockConverterEngineStatus }
@@ -3507,6 +3709,15 @@ export const bridge = {
         readOnly: input.readOnly,
       }),
     webdavStatus: () => invoke<WebDavStatus>('cloud_drive_webdav_status'),
+    driverList: () => invoke<OpenListDriverInfo[]>('cloud_drive_driver_list'),
+    storageCreate: (payload: Record<string, unknown>) =>
+      invoke<Record<string, unknown> | null>('cloud_drive_storage_create', { payload }),
+    storageUpdate: (id: string, payload: Record<string, unknown>) =>
+      invoke<Record<string, unknown> | null>('cloud_drive_storage_update', { id, payload }),
+    storageSetEnabled: (id: string, enabled: boolean) =>
+      invoke<boolean>('cloud_drive_storage_set_enabled', { id, enabled }),
+    storageDelete: (id: string) => invoke<boolean>('cloud_drive_storage_delete', { id }),
+    openConsole: () => invoke<boolean>('cloud_drive_open_console'),
     onStatus: (handler: (state: CloudDriveState) => void) =>
       listen<CloudDriveState>('useful-tool://cloud-drive-status', handler),
   },
@@ -3602,6 +3813,23 @@ export const bridge = {
     const { getCurrentWebview } = await import('@tauri-apps/api/webview')
     return getCurrentWebview().onDragDropEvent((event) => {
       if (event.payload.type === 'drop') handler({ paths: event.payload.paths })
+    })
+  },
+  /** 全量拖拽状态（enter/over/leave/drop），坐标保持 Tauri 物理像素，由调用方按 DPR 换算。 */
+  onDragDropEvent: async (handler: (payload: DragDropEventPayload) => void): Promise<() => void> => {
+    if (!isTauri()) return () => undefined
+    const { getCurrentWebview } = await import('@tauri-apps/api/webview')
+    return getCurrentWebview().onDragDropEvent((event) => {
+      const payload = event.payload
+      if (payload.type === 'drop') {
+        handler({ type: 'drop', position: payload.position, paths: payload.paths })
+      } else if (payload.type === 'enter') {
+        handler({ type: 'enter', position: payload.position, paths: payload.paths })
+      } else if (payload.type === 'over') {
+        handler({ type: 'over', position: payload.position, paths: [] })
+      } else {
+        handler({ type: 'leave', position: null, paths: [] })
+      }
     })
   },
 }

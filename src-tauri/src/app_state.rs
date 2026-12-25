@@ -57,7 +57,7 @@ impl Default for ModuleDirs {
             aria2_download: "D:\\Downloads".into(),
             ytdlp_download: "D:\\Videos\\Downloads".into(),
             ncm_output: "D:\\Music\\Unlocked".into(),
-            ncm_same_source: true,
+            ncm_same_source: false,
             openlist_data: "D:\\UsefulTool\\data\\openlist".into(),
             converter_output: "D:\\UsefulTool\\output".into(),
         }
@@ -173,6 +173,8 @@ pub struct YtDlpConfig {
     pub filename_template: String,
     pub proxy_mode: String,
     pub cookies_from_browser: String,
+    #[serde(default)]
+    pub cookies_file: String,
     pub format: String,
     pub embed_subs: bool,
     pub embed_thumbnail: bool,
@@ -184,7 +186,8 @@ impl Default for YtDlpConfig {
         Self {
             filename_template: "%(title)s.%(ext)s".into(),
             proxy_mode: "mihomo".into(),
-            cookies_from_browser: "edge".into(),
+            cookies_from_browser: "none".into(),
+            cookies_file: String::new(),
             format: "mp4".into(),
             embed_subs: true,
             embed_thumbnail: true,
@@ -705,11 +708,15 @@ impl AppState {
 
     pub fn from_data_dir(data_dir: PathBuf, portable: bool) -> Self {
         let config_path = data_dir.join(CONFIG_FILE);
-        let config = fs::read_to_string(&config_path)
+        let mut config = fs::read_to_string(&config_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<AppConfig>(&raw).ok())
             .unwrap_or_default()
             .normalize();
+        // 非便携模式默认组件目录落在稳定的应用数据目录，避免随构建目录变化。
+        if !portable && config.component_root == "bin" {
+            config.component_root = data_dir.join("bin").to_string_lossy().into_owned();
+        }
         Self {
             config: Mutex::new(config),
             data_dir,

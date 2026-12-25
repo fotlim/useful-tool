@@ -4,6 +4,7 @@ import {
   Cloud,
   CloudUpload,
   Copy,
+  ExternalLink,
   File,
   FileArchive,
   FileAudio,
@@ -14,13 +15,16 @@ import {
   FolderOpen,
   HardDrive,
   Link2,
+  Pencil,
   Play,
   Plus,
+  Power,
   RefreshCw,
   RotateCw,
   Search,
   Server,
   Square,
+  Trash2,
 } from 'lucide-react'
 import {
   Badge,
@@ -34,14 +38,23 @@ import {
   Select,
   StatusDot,
   Switch,
+  Textarea,
   cn,
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
 import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
-import { bridge, isTauri, type CloudDriveState, type CloudFileItem, type CloudStorage } from '../../lib/bridge'
+import {
+  bridge,
+  isTauri,
+  type CloudDriveState,
+  type CloudFileItem,
+  type CloudStorage,
+  type OpenListDriverField,
+  type OpenListDriverInfo,
+} from '../../lib/bridge'
 
-type MountProvider = 'aliyun' | 'baidu' | 'onedrive' | 'local' | 'webdav' | 'other'
-type MountStatus = 'online' | 'syncing' | 'offline'
+type MountProvider = 'aliyun' | 'baidu' | 'quark' | 'onedrive' | 'webdav' | 'smb' | 's3' | 'local' | 'other'
+type MountStatus = 'online' | 'syncing' | 'offline' | 'error'
 
 interface Mount {
   id: string
@@ -52,6 +65,9 @@ interface Mount {
   usedGB: number
   totalGB: number
   mountPath?: string
+  disabled?: boolean
+  error?: string | null
+  storage?: CloudStorage
 }
 
 interface FileNode {
@@ -136,22 +152,81 @@ const FILE_TREE: FileNode[] = [
   { name: '品牌素材包.zip', kind: 'file', size: '1.8 GB', date: '2026-12-18 09:56' },
 ]
 
-const MOUNT_TYPE_OPTIONS = ['阿里云盘', '百度网盘', 'OneDrive', 'WebDAV', '本地目录'] as const
-
-const PROVIDER_BY_TYPE: Record<string, MountProvider> = {
-  阿里云盘: 'aliyun',
-  百度网盘: 'baidu',
-  OneDrive: 'onedrive',
-  WebDAV: 'webdav',
-  本地目录: 'local',
+interface DriverShortcut {
+  key: string
+  label: string
+  driver: string
+  hint: string
+  mountPath: string
 }
 
-const CAPACITY_BY_TYPE: Record<string, number> = {
-  阿里云盘: 2048,
-  百度网盘: 1024,
-  OneDrive: 1024,
-  WebDAV: 1024,
-  本地目录: 512,
+const DRIVER_SHORTCUTS: DriverShortcut[] = [
+  { key: 'aliyun', label: '阿里云盘 Open', driver: 'AliyundriveOpen', hint: 'Refresh Token 授权', mountPath: '/阿里云盘' },
+  { key: 'baidu', label: '百度网盘', driver: 'BaiduNetdisk', hint: 'Cookie 授权', mountPath: '/百度网盘' },
+  { key: 'quark', label: '夸克网盘', driver: 'Quark', hint: 'Cookie 授权', mountPath: '/夸克网盘' },
+  { key: 'onedrive', label: 'OneDrive', driver: 'Onedrive', hint: 'Microsoft OAuth', mountPath: '/OneDrive' },
+  { key: 'webdav', label: 'WebDAV', driver: 'WebDav', hint: '通用协议', mountPath: '/WebDAV' },
+  { key: 'smb', label: 'SMB', driver: 'SMB', hint: '局域网共享', mountPath: '/SMB' },
+  { key: 's3', label: 'S3', driver: 'S3', hint: '对象存储', mountPath: '/S3' },
+  { key: 'local', label: '本地存储', driver: 'Local', hint: '本机磁盘目录', mountPath: '/本地资料' },
+]
+
+const DRIVER_LABELS: Record<string, string> = {
+  AliyundriveOpen: '阿里云盘 Open',
+  BaiduNetdisk: '百度网盘',
+  Quark: '夸克网盘',
+  Onedrive: 'OneDrive',
+  WebDav: 'WebDAV',
+  SMB: 'SMB',
+  S3: 'S3',
+  Local: '本地存储',
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  mount_path: '挂载路径',
+  order: '排序',
+  remark: '显示名称',
+  cache_expiration: '缓存时间（分钟）',
+  custom_cache_policies: '自定义缓存策略',
+  webdav_policy: 'WebDAV 策略',
+  web_proxy: 'Web 代理',
+  down_proxy_url: '下载代理地址',
+  disable_proxy_sign: '禁用代理签名',
+  proxy_range: '代理 Range',
+  order_by: '排序字段',
+  order_direction: '排序方向',
+  extract_folder: '解压目录',
+  disable_index: '禁用索引',
+  enable_sign: '启用签名',
+  seed_policy: '种子策略',
+  root_folder_path: '本地目录',
+  root_folder_id: '根目录 ID',
+  refresh_token: 'Refresh Token',
+  use_online_api: '使用在线 API',
+  cookie: 'Cookie',
+  url: '服务地址',
+  username: '用户名',
+  password: '密码',
+  vendor: '服务商',
+  host: '主机',
+  share_name: '共享名称',
+  endpoint: 'Endpoint',
+  bucket: 'Bucket',
+  access_key_id: 'Access Key ID',
+  secret_access_key: 'Secret Access Key',
+  is_sharepoint: 'SharePoint 站点',
+}
+
+const PROVIDER_DRIVER: Record<MountProvider, string> = {
+  aliyun: 'AliyundriveOpen',
+  baidu: 'BaiduNetdisk',
+  quark: 'Quark',
+  onedrive: 'Onedrive',
+  webdav: 'WebDav',
+  smb: 'SMB',
+  s3: 'S3',
+  local: 'Local',
+  other: 'Local',
 }
 
 const WEBDAV_ADDRESS = 'http://127.0.0.1:5244'
@@ -179,8 +254,11 @@ function inferProvider(driver: string): MountProvider {
   const normalized = driver.toLowerCase()
   if (normalized.includes('aliyun') || normalized.includes('aliyundrive')) return 'aliyun'
   if (normalized.includes('baidu')) return 'baidu'
+  if (normalized.includes('quark')) return 'quark'
   if (normalized.includes('onedrive')) return 'onedrive'
   if (normalized.includes('webdav')) return 'webdav'
+  if (normalized.includes('smb') || normalized.includes('samba')) return 'smb'
+  if (normalized.includes('s3')) return 's3'
   if (normalized.includes('local')) return 'local'
   return 'other'
 }
@@ -191,7 +269,11 @@ function mapCloudStorage(storage: CloudStorage): Mount {
     ? 'offline'
     : storage.status === 'work' || storage.status === 'online'
       ? 'online'
-      : 'syncing'
+      : storage.status === 'disabled'
+        ? 'offline'
+        : storage.status
+          ? 'error'
+          : 'syncing'
   return {
     id: storage.id,
     name: storage.remark.trim() || storage.mountPath,
@@ -201,6 +283,142 @@ function mapCloudStorage(storage: CloudStorage): Mount {
     usedGB: storage.usedSpace / 1024 ** 3,
     totalGB: storage.totalSpace / 1024 ** 3,
     mountPath: storage.mountPath,
+    disabled: storage.disabled,
+    error: storage.error ?? (status === 'error' ? storage.status : null),
+    storage,
+  }
+}
+
+type DriverFormValue = string | boolean | number
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function driverFieldKey(field: OpenListDriverField): string {
+  return `${field.group}:${field.name}`
+}
+
+function driverDisplayName(info: OpenListDriverInfo): string {
+  return DRIVER_LABELS[info.driver] ?? info.name ?? info.driver
+}
+
+function driverFieldLabel(field: OpenListDriverField): string {
+  return FIELD_LABELS[field.name] ?? field.name
+}
+
+function driverSelectOptions(field: OpenListDriverField): string[] {
+  return field.options
+    .split(',')
+    .map((option) => option.trim())
+    .filter(Boolean)
+}
+
+function defaultDriverFieldValue(field: OpenListDriverField): DriverFormValue {
+  if (field.type === 'boolean') return field.default === 'true'
+  if (field.type === 'number') {
+    const parsed = Number(field.default)
+    return Number.isFinite(parsed) ? parsed : 0
+  }
+  return field.default
+}
+
+function coerceDriverFieldValue(field: OpenListDriverField, value: unknown): DriverFormValue {
+  if (field.type === 'boolean') {
+    if (typeof value === 'boolean') return value
+    return String(value).toLowerCase() === 'true'
+  }
+  if (field.type === 'number') {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : 0
+  }
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  return JSON.stringify(value)
+}
+
+function storageAddition(storage?: CloudStorage | null): Record<string, unknown> {
+  const raw = isRecord(storage?.raw) ? storage.raw : {}
+  const addition = raw['addition']
+  if (isRecord(addition)) return addition
+  if (typeof addition === 'string' && addition.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(addition)
+      return isRecord(parsed) ? parsed : {}
+    } catch {
+      return {}
+    }
+  }
+  return {}
+}
+
+function buildDriverFormValues(
+  info: OpenListDriverInfo,
+  storage?: CloudStorage | null,
+  shortcutLabel?: string,
+): Record<string, DriverFormValue> {
+  const raw = isRecord(storage?.raw) ? storage.raw : {}
+  const addition = storageAddition(storage)
+  const values: Record<string, DriverFormValue> = {}
+  for (const field of info.fields) {
+    let value = defaultDriverFieldValue(field)
+    if (storage) {
+      const source = field.group === 'additional' ? addition[field.name] : raw[field.name]
+      if (source !== undefined && source !== null) {
+        value = coerceDriverFieldValue(field, source)
+      }
+    } else if (field.name === 'mount_path' && !field.default) {
+      value = `/${shortcutLabel || driverDisplayName(info)}`
+    } else if (field.name === 'remark' && !field.default) {
+      value = shortcutLabel || driverDisplayName(info)
+    }
+    values[driverFieldKey(field)] = value
+  }
+  return values
+}
+
+function buildStoragePayload(
+  info: OpenListDriverInfo,
+  values: Record<string, DriverFormValue>,
+  disabled: boolean,
+  storage?: CloudStorage | null,
+): Record<string, unknown> {
+  const raw = isRecord(storage?.raw) ? storage.raw : {}
+  const payload: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (['id', 'modified', 'mount_details', 'status'].includes(key)) continue
+    payload[key] = value
+  }
+  const addition: Record<string, unknown> = {}
+  for (const field of info.fields) {
+    const value = values[driverFieldKey(field)] ?? defaultDriverFieldValue(field)
+    if (field.group === 'additional') {
+      addition[field.name] = value
+    } else {
+      payload[field.name] = value
+    }
+  }
+  payload.driver = info.driver
+  payload.mount_path = String(payload.mount_path ?? storage?.mountPath ?? '/')
+  payload.addition = JSON.stringify(addition)
+  payload.disabled = disabled
+  payload.status = disabled ? 'disabled' : 'work'
+  return payload
+}
+
+function mountAsStorage(mount: Mount): CloudStorage {
+  return {
+    id: mount.id,
+    mountPath: mount.mountPath ?? '/',
+    driver: mount.storage?.driver ?? PROVIDER_DRIVER[mount.provider],
+    status: mount.status,
+    order: 0,
+    remark: mount.name,
+    disabled: Boolean(mount.disabled),
+    totalSpace: 0,
+    usedSpace: 0,
+    error: mount.error ?? null,
+    raw: {},
   }
 }
 
@@ -256,11 +474,16 @@ export function CloudDrive() {
   const [query, setQuery] = useState('')
   const [webdavOn, setWebdavOn] = useState(true)
   const [addOpen, setAddOpen] = useState(false)
-  const [newType, setNewType] = useState<string>(() => (realMode ? '本地目录' : '阿里云盘'))
-  const [newName, setNewName] = useState(() => (realMode ? '我的本地目录' : '我的阿里云盘'))
-  const [newPath, setNewPath] = useState(() => (realMode ? '/本地目录' : '/'))
-  const [newLocalPath, setNewLocalPath] = useState('')
-  const [readOnly, setReadOnly] = useState(true)
+  const [editingMount, setEditingMount] = useState<Mount | null>(null)
+  const [drivers, setDrivers] = useState<OpenListDriverInfo[]>([])
+  const [driversLoading, setDriversLoading] = useState(false)
+  const [driversError, setDriversError] = useState<string | null>(null)
+  const [driverQuery, setDriverQuery] = useState('')
+  const [selectedDriver, setSelectedDriver] = useState('')
+  const [fieldValues, setFieldValues] = useState<Record<string, DriverFormValue>>({})
+  const [mountDisabled, setMountDisabled] = useState(false)
+  const [formBusy, setFormBusy] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
   const [cloudState, setCloudState] = useState<CloudDriveState | null>(null)
   const [serverBusy, setServerBusy] = useState(false)
   const [realPath, setRealPath] = useState('')
@@ -274,6 +497,38 @@ export function CloudDrive() {
   const mounts = realMode ? realMounts : demoMounts
 
   const activeMount = mounts.find((m) => m.id === activeId) ?? mounts[0]
+
+  const selectedInfo = useMemo(
+    () => drivers.find((driver) => driver.driver === selectedDriver),
+    [drivers, selectedDriver],
+  )
+
+  const filteredDrivers = useMemo(() => {
+    const keyword = driverQuery.trim().toLowerCase()
+    if (!keyword) return drivers
+    return drivers.filter((driver) =>
+      `${driver.driver} ${driver.name} ${driver.description}`.toLowerCase().includes(keyword),
+    )
+  }, [drivers, driverQuery])
+
+  const driverCoreFields = useMemo(
+    () =>
+      selectedInfo?.fields.filter(
+        (field) => field.group === 'common' && ['mount_path', 'order', 'remark'].includes(field.name),
+      ) ?? [],
+    [selectedInfo],
+  )
+  const driverAdditionalFields = useMemo(
+    () => selectedInfo?.fields.filter((field) => field.group === 'additional') ?? [],
+    [selectedInfo],
+  )
+  const driverAdvancedFields = useMemo(
+    () =>
+      selectedInfo?.fields.filter(
+        (field) => field.group === 'common' && !['mount_path', 'order', 'remark'].includes(field.name),
+      ) ?? [],
+    [selectedInfo],
+  )
 
   const applyMounts = useCallback((list: CloudStorage[]) => {
     const mapped = list.map(mapCloudStorage)
@@ -326,6 +581,16 @@ export function CloudDrive() {
     }
     setRealPath(activeMount.mountPath ?? '')
   }, [realMode, activeId, activeMount?.mountPath])
+
+  // 驱动列表到位后按 schema 回填默认值；编辑时从 storage.raw/addition 回填。
+  useEffect(() => {
+    if (!addOpen || !selectedDriver) return
+    const info = drivers.find((driver) => driver.driver === selectedDriver)
+    if (!info) return
+    const shortcut = DRIVER_SHORTCUTS.find((item) => item.driver === selectedDriver)
+    const storage = editingMount ? editingMount.storage ?? mountAsStorage(editingMount) : undefined
+    setFieldValues(buildDriverFormValues(info, storage, shortcut?.label))
+  }, [addOpen, drivers, selectedDriver, editingMount])
 
   const loadRealDir = useCallback(
     async (path: string, refresh = false): Promise<boolean> => {
@@ -415,7 +680,7 @@ export function CloudDrive() {
         })),
       ]
 
-  const webdavActive = realMode ? Boolean(cloudState?.webdavEnabled) : webdavOn
+  const webdavActive = realMode ? Boolean(cloudState?.running && cloudState?.webdavEnabled) : webdavOn
   const webdavAddress = realMode ? cloudState?.webdavUrl || cloudState?.listenUrl || WEBDAV_ADDRESS : WEBDAV_ADDRESS
   const webdavPort = realMode ? cloudState?.port ?? 5244 : 5244
 
@@ -513,78 +778,315 @@ export function CloudDrive() {
     }
   }
 
-  const pickLocalPath = () => {
-    void bridge.app
-      .pickDirectory(newLocalPath || undefined)
+  const loadDrivers = useCallback(async () => {
+    setDriversLoading(true)
+    setDriversError(null)
+    try {
+      setDrivers(await bridge.cloud.driverList())
+    } catch (err) {
+      setDrivers([])
+      setDriversError(String(err))
+    } finally {
+      setDriversLoading(false)
+    }
+  }, [])
+
+  const openAddDialog = () => {
+    setEditingMount(null)
+    setSelectedDriver('')
+    setFieldValues({})
+    setDriverQuery('')
+    setFormError(null)
+    setMountDisabled(false)
+    setAddOpen(true)
+    void loadDrivers()
+  }
+
+  const openEditDialog = (mount: Mount) => {
+    setEditingMount(mount)
+    setSelectedDriver(mount.storage?.driver ?? PROVIDER_DRIVER[mount.provider])
+    setFieldValues({})
+    setDriverQuery('')
+    setFormError(null)
+    setMountDisabled(Boolean(mount.disabled))
+    setAddOpen(true)
+    void loadDrivers()
+  }
+
+  const chooseDriver = (info: OpenListDriverInfo) => {
+    setSelectedDriver(info.driver)
+    setDriverQuery('')
+    setFormError(null)
+  }
+
+  const chooseShortcut = (shortcut: DriverShortcut) => {
+    setSelectedDriver(shortcut.driver)
+    setDriverQuery('')
+    setFormError(null)
+  }
+
+  const setDriverFieldValue = (field: OpenListDriverField, value: DriverFormValue) => {
+    const key = driverFieldKey(field)
+    setFieldValues((previous) => ({ ...previous, [key]: value }))
+  }
+
+  const pickDriverFieldPath = (field: OpenListDriverField) => {
+    const key = driverFieldKey(field)
+    const current = String(fieldValues[key] ?? '')
+    const picker =
+      field.type === 'folder'
+        ? bridge.app.pickDirectory(current || undefined)
+        : bridge.app
+            .pickFiles({ multiple: false, defaultPath: current || undefined })
+            .then((files) => files[0] ?? null)
+    void picker
       .then((picked) => {
-        if (picked) setNewLocalPath(picked)
+        if (picked) setDriverFieldValue(field, picked)
       })
       .catch(() => undefined)
   }
 
-  const handleAddMount = () => {
-    const name = newName.trim()
-    if (!name) {
-      toast('请先填写挂载名称', 'warning')
+  const handleDialogSubmit = async () => {
+    if (!selectedInfo) {
+      setFormError('请先选择一个 OpenList 驱动')
       return
     }
-    if (realMode) {
-      if (!newLocalPath.trim()) {
-        toast('请先选择本地目录', 'warning')
+    for (const field of selectedInfo.fields) {
+      if (!field.required || field.type === 'boolean') continue
+      const value = fieldValues[driverFieldKey(field)]
+      if (String(value ?? '').trim() === '') {
+        setFormError(`请填写「${driverFieldLabel(field)}」`)
         return
       }
-      if (!newPath.trim()) {
-        toast('请填写挂载路径', 'warning')
-        return
+    }
+    const mountPathField = selectedInfo.fields.find((field) => field.name === 'mount_path')
+    const mountPath = mountPathField
+      ? String(fieldValues[driverFieldKey(mountPathField)] ?? '').trim()
+      : (editingMount?.mountPath ?? '').trim()
+    if (!mountPath) {
+      setFormError('请填写「挂载路径」')
+      return
+    }
+    setFormBusy(true)
+    setFormError(null)
+    try {
+      const payload = buildStoragePayload(
+        selectedInfo,
+        fieldValues,
+        mountDisabled,
+        editingMount?.storage,
+      )
+      if (realMode) {
+        const created = editingMount
+          ? await bridge.cloud.storageUpdate(editingMount.id, payload)
+          : await bridge.cloud.storageCreate(payload)
+        await reloadMounts()
+        if (!editingMount) {
+          const createdId =
+            created && (typeof created.id === 'string' || typeof created.id === 'number')
+              ? String(created.id)
+              : ''
+          if (createdId) {
+            setActiveId(createdId)
+            setRealPath(String(payload.mount_path ?? mountPath))
+          }
+        }
+        toast(
+          editingMount ? `已更新挂载「${editingMount.name}」` : `已添加挂载「${driverDisplayName(selectedInfo)}」`,
+          'success',
+        )
+      } else {
+        const name = String(payload.remark || payload.mount_path || driverDisplayName(selectedInfo))
+        if (editingMount) {
+          setDemoMounts((previous) =>
+            previous.map((mount) =>
+              mount.id === editingMount.id
+                ? {
+                    ...mount,
+                    name,
+                    kind: driverDisplayName(selectedInfo),
+                    provider: inferProvider(selectedInfo.driver),
+                    status: mountDisabled ? 'offline' : 'online',
+                    mountPath: String(payload.mount_path),
+                    disabled: mountDisabled,
+                    error: null,
+                  }
+                : mount,
+            ),
+          )
+          toast(`已更新挂载「${name}」`, 'success')
+        } else {
+          const id = `custom-${Date.now()}`
+          setDemoMounts((previous) => [
+            ...previous,
+            {
+              id,
+              name,
+              kind: driverDisplayName(selectedInfo),
+              provider: inferProvider(selectedInfo.driver),
+              status: mountDisabled ? 'offline' : 'online',
+              usedGB: 0,
+              totalGB: 0,
+              mountPath: String(payload.mount_path),
+              disabled: mountDisabled,
+              error: null,
+            },
+          ])
+          setActiveId(id)
+          setTrail([])
+          setQuery('')
+          toast(`已添加挂载「${name}」`, 'success')
+        }
       }
-      void bridge.cloud
-        .addLocalMount({
-          name,
-          mountPath: newPath.trim(),
-          localPath: newLocalPath.trim(),
-          readOnly,
-        })
-        .then((storage) => {
-          toast(`已添加本地挂载「${name}」`, 'success')
-          setAddOpen(false)
-          setNewName('')
-          setNewPath(realMode ? '/本地目录' : '/')
-          setNewLocalPath('')
-          void reloadMounts()
-            .then(() => {
-              setActiveId(storage.id)
-              setRealPath(storage.mountPath)
-            })
-            .catch(() => undefined)
-        })
-        .catch((err: unknown) => toast(`添加挂载失败：${String(err)}`, 'error'))
-      return
+      setAddOpen(false)
+    } catch (err) {
+      setFormError(String(err))
+      toast(`保存挂载失败：${String(err)}`, 'error')
+    } finally {
+      setFormBusy(false)
     }
-    if (mounts.some((m) => m.name === name)) {
-      toast(`已存在同名挂载「${name}」，请换一个名称`, 'warning')
-      return
+  }
+
+  const toggleMountEnabled = async (mount: Mount) => {
+    const enabled = Boolean(mount.disabled)
+    try {
+      if (realMode) {
+        await bridge.cloud.storageSetEnabled(mount.id, enabled)
+        await reloadMounts()
+      } else {
+        setDemoMounts((previous) =>
+          previous.map((item) =>
+            item.id === mount.id
+              ? { ...item, disabled: !enabled, status: enabled ? 'online' : 'offline', error: null }
+              : item,
+          ),
+        )
+      }
+      toast(enabled ? `已启用挂载「${mount.name}」` : `已禁用挂载「${mount.name}」`, 'success')
+    } catch (err) {
+      toast(`切换挂载状态失败：${String(err)}`, 'error')
     }
-    const id = `custom-${Date.now()}`
-    const provider = PROVIDER_BY_TYPE[newType] ?? 'local'
-    setDemoMounts((prev) => [
-      ...prev,
-      {
-        id,
-        name,
-        kind: `${newType} · 手动添加${readOnly ? ' · 只读' : ''}`,
-        provider,
-        status: 'online',
-        usedGB: 0,
-        totalGB: CAPACITY_BY_TYPE[newType] ?? 1024,
-      },
-    ])
-    setActiveId(id)
-    setTrail([])
-    setQuery('')
-    setAddOpen(false)
-    setNewName('')
-    setNewPath('/')
-    toast(`已添加挂载「${name}」 · 正在后台建立索引`, 'success')
+  }
+
+  const removeMount = async (mount: Mount) => {
+    if (!window.confirm(`确定删除挂载「${mount.name}」？此操作不可恢复。`)) return
+    try {
+      if (realMode) {
+        await bridge.cloud.storageDelete(mount.id)
+        await reloadMounts()
+      } else {
+        setDemoMounts((previous) => previous.filter((item) => item.id !== mount.id))
+        setActiveId((previous) => (previous === mount.id ? '' : previous))
+      }
+      toast(`已删除挂载「${mount.name}」`, 'success')
+    } catch (err) {
+      toast(`删除挂载失败：${String(err)}`, 'error')
+    }
+  }
+
+  const openConsole = () => {
+    void bridge.cloud
+      .openConsole()
+      .then(() => toast('已在浏览器打开 OpenList 本地控制台', 'success'))
+      .catch((err: unknown) => toast(`打开 OpenList 控制台失败：${String(err)}`, 'error'))
+  }
+
+  const renderDriverField = (field: OpenListDriverField) => {
+    const key = driverFieldKey(field)
+    const value = fieldValues[key]
+    const label = driverFieldLabel(field)
+    const hint = field.help || undefined
+    const inputId = `driver-field-${key.replace(/[:.]/g, '-')}`
+    if (field.type === 'boolean') {
+      return (
+        <div
+          key={key}
+          className="flex items-center justify-between gap-4 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2.5"
+        >
+          <div className="min-w-0">
+            <div className="text-[13px] text-ink">{label}</div>
+            {hint && <div className="text-[11.5px] text-muted-soft">{hint}</div>}
+          </div>
+          <Switch checked={Boolean(value)} onChange={(checked) => setDriverFieldValue(field, checked)} label={label} />
+        </div>
+      )
+    }
+    if (field.type === 'select') {
+      const options = driverSelectOptions(field)
+      const currentValue = String(value ?? '')
+      const displayOptions =
+        currentValue && !options.includes(currentValue) ? [currentValue, ...options] : options
+      return (
+        <Field key={key} label={label} hint={hint} htmlFor={inputId}>
+          <Select
+            id={inputId}
+            value={currentValue}
+            onChange={(event) => setDriverFieldValue(field, event.target.value)}
+          >
+            {!field.required && <option value="">不设置</option>}
+            {displayOptions.map((option) => (
+              <option key={option} value={option}>
+                {option}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )
+    }
+    if (field.type === 'textarea') {
+      return (
+        <Field key={key} label={label} hint={hint} htmlFor={inputId}>
+          <Textarea
+            id={inputId}
+            rows={3}
+            value={String(value ?? '')}
+            onChange={(event) => setDriverFieldValue(field, event.target.value)}
+          />
+        </Field>
+      )
+    }
+    if (field.type === 'folder' || field.type === 'file') {
+      return (
+        <Field key={key} label={label} hint={hint} htmlFor={inputId}>
+          <div className="flex items-center gap-2">
+            <Input
+              id={inputId}
+              value={String(value ?? '')}
+              onChange={(event) => setDriverFieldValue(field, event.target.value)}
+              placeholder={field.type === 'folder' ? '例如：D:\\Media' : '选择或填写文件路径'}
+              className="font-mono text-[13px]"
+            />
+            <Button variant="secondary" size="sm" onClick={() => pickDriverFieldPath(field)}>
+              {field.type === 'folder' ? '选择目录' : '选择文件'}
+            </Button>
+          </div>
+        </Field>
+      )
+    }
+    const inputType =
+      field.type === 'number'
+        ? 'number'
+        : ['password', 'secret_access_key', 'access_key_id'].includes(field.name)
+          ? 'password'
+          : 'text'
+    return (
+      <Field key={key} label={label} hint={hint} htmlFor={inputId}>
+        <Input
+          id={inputId}
+          type={inputType}
+          value={String(value ?? '')}
+          onChange={(event) =>
+            setDriverFieldValue(
+              field,
+              field.type === 'number' && event.target.value !== ''
+                ? Number(event.target.value)
+                : event.target.value,
+            )
+          }
+          placeholder={field.default || undefined}
+        />
+      </Field>
+    )
   }
 
   return (
@@ -593,13 +1095,22 @@ export function CloudDrive() {
         eyebrow="文件与效率 · CLOUD DRIVE"
         title="多网盘聚合"
         description="阿里云盘、百度网盘、OneDrive 与本地目录统一挂载、统一浏览，还能开一个本机 WebDAV 服务。"
+        status={
+          <span
+            data-testid="cloud-engine-state"
+            className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+          >
+            <StatusDot color={cloudState?.running ? 'success' : 'muted'} />
+            openlist · {cloudState?.running ? '运行中' : '未运行'}
+          </span>
+        }
         actions={
           <>
-            <EngineSettingsButton engine="openlist" />
-            <Button variant="primary" onClick={() => setAddOpen(true)}>
+            <Button variant="primary" onClick={openAddDialog}>
               <Plus className="h-4 w-4" />
               添加挂载
             </Button>
+            <EngineSettingsButton engine="openlist" />
           </>
         }
       />
@@ -621,12 +1132,29 @@ export function CloudDrive() {
               端口 <span className="ut-tnum text-ink">{cloudState?.port ?? '—'}</span>
               {' · '}
               {cloudState?.listenUrl || '—'}
-              {' · '}WebDAV {cloudState?.webdavEnabled ? '已开启' : '已关闭'}
-              {cloudState?.webdavUrl ? ` · ${cloudState.webdavUrl}` : ''}
+              {' · '}
+              {cloudState?.running
+                ? cloudState.webdavEnabled
+                  ? 'WebDAV 已开启'
+                  : 'WebDAV 已关闭'
+                : 'WebDAV 待启动'}
+              {cloudState?.running && cloudState?.webdavEnabled && cloudState.webdavUrl
+                ? ` · ${cloudState.webdavUrl}`
+                : ''}
             </p>
             {cloudState?.lastError && <p className="mt-0.5 truncate text-[11.5px] text-error">{cloudState.lastError}</p>}
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!cloudState?.running}
+              onClick={openConsole}
+              title="在系统默认浏览器中打开 OpenList 管理界面"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              在浏览器打开 OpenList 本地控制台
+            </Button>
             {!cloudState?.running ? (
               <Button variant="primary" size="sm" disabled={serverBusy} onClick={() => void runServerAction('start')}>
                 <Play className="h-3.5 w-3.5" />
@@ -676,13 +1204,20 @@ export function CloudDrive() {
                 const active = m.id === activeMount?.id
                 const pct = m.totalGB > 0 ? Math.min(100, Math.round((m.usedGB / m.totalGB) * 100)) : 0
                 return (
-                  <button
+                  <div
                     key={m.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     aria-pressed={active}
                     onClick={() => selectMount(m.id)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        selectMount(m.id)
+                      }
+                    }}
                     className={cn(
-                      'w-full rounded-md border p-3 text-left transition-colors',
+                      'w-full cursor-pointer rounded-md border p-3 text-left transition-colors',
                       active ? 'border-primary bg-surface-soft' : 'border-hairline-soft bg-canvas hover:bg-surface-soft',
                     )}
                   >
@@ -700,9 +1235,25 @@ export function CloudDrive() {
                         <span className="block truncate text-[11px] text-muted-soft">{m.kind}</span>
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
-                        <StatusDot color={m.status === 'online' ? 'success' : m.status === 'syncing' ? 'warning' : 'muted'} />
+                        <StatusDot
+                          color={
+                            m.status === 'online'
+                              ? 'success'
+                              : m.status === 'syncing'
+                                ? 'warning'
+                                : m.status === 'error'
+                                  ? 'error'
+                                  : 'muted'
+                          }
+                        />
                         <span className="text-[11px] text-muted">
-                          {m.status === 'online' ? '在线' : m.status === 'syncing' ? '同步中' : '离线'}
+                          {m.status === 'online'
+                            ? '在线'
+                            : m.status === 'syncing'
+                              ? '同步中'
+                              : m.status === 'error'
+                                ? '异常'
+                                : '离线'}
                         </span>
                       </span>
                     </span>
@@ -715,12 +1266,55 @@ export function CloudDrive() {
                       </span>
                       <Progress value={pct} className="mt-1" height={4} />
                     </span>
-                  </button>
+                    {m.error && (
+                      <span className="mt-1 block truncate text-[10.5px] text-error" title={m.error}>
+                        {m.error}
+                      </span>
+                    )}
+                    <span className="mt-2 flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        title={m.disabled ? '启用挂载' : '禁用挂载'}
+                        aria-label={m.disabled ? '启用挂载' : '禁用挂载'}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          void toggleMountEnabled(m)
+                        }}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-soft hover:text-ink"
+                      >
+                        <Power className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="编辑挂载"
+                        aria-label="编辑挂载"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          openEditDialog(m)
+                        }}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-soft hover:text-ink"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="删除挂载"
+                        aria-label="删除挂载"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          void removeMount(m)
+                        }}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-soft hover:text-error"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </span>
+                  </div>
                 )
               })}
             </div>
 
-            <Button variant="secondary" size="sm" className="mt-3 w-full border-dashed" onClick={() => setAddOpen(true)}>
+            <Button variant="secondary" size="sm" className="mt-3 w-full border-dashed" onClick={openAddDialog}>
               <Plus className="h-3.5 w-3.5" />
               添加挂载
             </Button>
@@ -969,87 +1563,174 @@ export function CloudDrive() {
 
       <Modal
         open={addOpen}
-        onClose={() => setAddOpen(false)}
-        title={realMode ? '添加本地挂载' : '添加挂载'}
+        onClose={() => {
+          if (!formBusy) setAddOpen(false)
+        }}
+        title={editingMount ? '编辑挂载' : '添加挂载'}
         description={
-          realMode
-            ? '把本机目录接入 OpenList，统一出现在文件浏览器与 WebDAV 网关中。'
-            : '接入一个新的存储源，统一挂载到文件浏览器与 WebDAV 网关。'
+          editingMount
+            ? '修改 OpenList 存储配置，保存后立即生效。'
+            : '选择常用网盘或搜索 OpenList 全量驱动，按驱动 schema 填写参数。'
         }
-        width={520}
+        width={760}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setAddOpen(false)}>
+            <Button variant="secondary" disabled={formBusy} onClick={() => setAddOpen(false)}>
               取消
             </Button>
-            <Button variant="primary" onClick={handleAddMount}>
+            <Button
+              variant="primary"
+              disabled={formBusy || !selectedInfo}
+              onClick={() => void handleDialogSubmit()}
+            >
               <Plus className="h-4 w-4" />
-              添加挂载
+              {formBusy ? '保存中…' : editingMount ? '保存修改' : '添加挂载'}
             </Button>
           </>
         }
       >
         <div className="space-y-4">
-          {realMode ? (
-            <Field label="挂载类型" htmlFor="mount-type">
-              <div id="mount-type" className="flex h-10 items-center rounded-md border border-hairline-soft bg-surface-soft px-3 text-[13px] text-ink">
-                本地目录 · OpenList Local 驱动
-              </div>
-            </Field>
-          ) : (
-            <Field label="挂载类型" htmlFor="mount-type">
-              <Select
-                id="mount-type"
-                value={newType}
-                onChange={(e) => setNewType(e.target.value)}
-              >
-                {MOUNT_TYPE_OPTIONS.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          )}
-          <Field label="显示名称" htmlFor="mount-name">
-            <Input
-              id="mount-name"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder={realMode ? '例如：我的本地目录' : '例如：我的阿里云盘'}
-            />
-          </Field>
-          <Field label="挂载路径" htmlFor="mount-path" hint="挂载后出现在根目录的位置，默认 /。">
-            <Input
-              id="mount-path"
-              value={newPath}
-              onChange={(e) => setNewPath(e.target.value)}
-              className="font-mono text-[13px]"
-            />
-          </Field>
-          {realMode && (
-            <Field label="本地目录" htmlFor="mount-local-path" hint="该目录会以只读或读写方式挂载到 OpenList。">
-              <div className="flex items-center gap-2">
-                <Input
-                  id="mount-local-path"
-                  value={newLocalPath}
-                  onChange={(e) => setNewLocalPath(e.target.value)}
-                  placeholder="例如：D:\Media"
-                  className="font-mono text-[13px]"
-                />
-                <Button variant="secondary" size="sm" onClick={pickLocalPath}>
-                  选择目录
-                </Button>
-              </div>
-            </Field>
-          )}
-          <div className="flex items-center justify-between rounded-md border border-hairline-soft bg-surface-soft px-3 py-2.5">
-            <div>
-              <div className="text-[13px] text-ink">只读挂载</div>
-              <div className="text-[11.5px] text-muted-soft">开启后禁止写入、重命名与删除。</div>
+          {realMode && cloudState && !cloudState.running && (
+            <div className="rounded-md border border-hairline bg-surface-soft px-3 py-2 text-[12px] text-muted">
+              OpenList 未运行，请先启动服务后再添加或编辑挂载。
             </div>
-            <Switch checked={readOnly} onChange={setReadOnly} label="只读挂载" />
-          </div>
+          )}
+
+          {!editingMount && (
+            <>
+              <div>
+                <div className="type-caption-upper text-muted">常用网盘</div>
+                <div className="mt-2 grid grid-cols-4 gap-2">
+                  {DRIVER_SHORTCUTS.map((shortcut) => (
+                    <button
+                      key={shortcut.key}
+                      type="button"
+                      onClick={() => chooseShortcut(shortcut)}
+                      className={cn(
+                        'rounded-md border px-3 py-2 text-left transition-colors',
+                        selectedDriver === shortcut.driver
+                          ? 'border-primary bg-surface-soft'
+                          : 'border-hairline-soft bg-canvas hover:bg-surface-soft',
+                      )}
+                    >
+                      <span className="block truncate text-[12.5px] font-medium text-ink">
+                        {shortcut.label}
+                      </span>
+                      <span className="block truncate text-[10.5px] text-muted-soft">{shortcut.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <Field
+                  label="全量驱动"
+                  htmlFor="driver-search"
+                  hint="搜索 OpenList 内置驱动，选中后按驱动 schema 动态渲染表单。"
+                >
+                  <Input
+                    id="driver-search"
+                    placeholder="搜索驱动名，例如 WebDav / S3 / AliyundriveOpen…"
+                    value={driverQuery}
+                    onChange={(event) => setDriverQuery(event.target.value)}
+                  />
+                </Field>
+                {driversLoading ? (
+                  <div className="mt-2 text-[12px] text-muted">正在加载驱动列表…</div>
+                ) : driversError ? (
+                  <div className="mt-2 rounded-md border border-hairline bg-surface-soft px-3 py-2 text-[12px] text-error">
+                    {driversError}
+                    <div className="mt-1 text-muted">请确认 OpenList 服务已启动后重试。</div>
+                  </div>
+                ) : (
+                  <div className="mt-2 max-h-44 overflow-auto rounded-md border border-hairline-soft">
+                    {filteredDrivers.length === 0 ? (
+                      <div className="px-3 py-6 text-center text-[12px] text-muted">没有匹配的驱动</div>
+                    ) : (
+                      filteredDrivers.map((info) => (
+                        <button
+                          key={info.driver}
+                          type="button"
+                          onClick={() => chooseDriver(info)}
+                          className={cn(
+                            'flex w-full items-center gap-3 border-b border-hairline-soft px-3 py-2 text-left last:border-b-0 hover:bg-surface-soft',
+                            selectedDriver === info.driver && 'bg-surface-soft',
+                          )}
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-[12.5px] text-ink">
+                              {driverDisplayName(info)}{' '}
+                              <span className="font-mono text-[10.5px] text-muted-soft">{info.driver}</span>
+                            </span>
+                            {info.description && (
+                              <span className="block truncate text-[10.5px] text-muted-soft">
+                                {info.description}
+                              </span>
+                            )}
+                          </span>
+                          {selectedDriver === info.driver && (
+                            <span className="shrink-0 text-[11px] text-primary">已选择</span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {editingMount && selectedInfo && (
+            <div className="flex items-center gap-2 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2 text-[12.5px] text-ink">
+              <span className="text-muted">驱动</span>
+              <span className="font-medium">{driverDisplayName(selectedInfo)}</span>
+              <span className="font-mono text-[10.5px] text-muted-soft">{selectedInfo.driver}</span>
+              <span className="ml-auto text-[11px] text-muted-soft">已有挂载不允许修改驱动类型</span>
+            </div>
+          )}
+
+          {selectedInfo ? (
+            <>
+              {driverCoreFields.length > 0 && (
+                <div className="grid grid-cols-2 gap-3">{driverCoreFields.map(renderDriverField)}</div>
+              )}
+              {driverAdditionalFields.length > 0 && (
+                <div className="space-y-3">
+                  <div className="type-caption-upper text-muted">驱动参数</div>
+                  {driverAdditionalFields.map(renderDriverField)}
+                </div>
+              )}
+              {driverAdvancedFields.length > 0 && (
+                <details className="rounded-md border border-hairline-soft px-3 py-2">
+                  <summary className="cursor-pointer text-[12.5px] text-muted">
+                    高级存储选项（{driverAdvancedFields.length}）
+                  </summary>
+                  <div className="mt-3 space-y-3">{driverAdvancedFields.map(renderDriverField)}</div>
+                </details>
+              )}
+              <div className="flex items-center justify-between rounded-md border border-hairline-soft bg-surface-soft px-3 py-2.5">
+                <div>
+                  <div className="text-[13px] text-ink">禁用挂载</div>
+                  <div className="text-[11.5px] text-muted-soft">
+                    禁用后该挂载不会出现在文件浏览器中，配置保留。
+                  </div>
+                </div>
+                <Switch checked={mountDisabled} onChange={setMountDisabled} label="禁用挂载" />
+              </div>
+            </>
+          ) : (
+            !driversLoading && (
+              <div className="rounded-md border border-dashed border-hairline px-3 py-6 text-center text-[12.5px] text-muted">
+                请选择常用网盘快捷方式，或从上方全量驱动列表中选择一个驱动。
+              </div>
+            )
+          )}
+
+          {formError && (
+            <div className="whitespace-pre-wrap rounded-md border border-hairline bg-surface-soft px-3 py-2 text-[12px] text-error">
+              {formError}
+            </div>
+          )}
         </div>
       </Modal>
     </>

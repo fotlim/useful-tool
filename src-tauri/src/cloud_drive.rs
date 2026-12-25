@@ -23,6 +23,7 @@ use crate::sidecar::SidecarManager;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -91,7 +92,7 @@ impl Default for CloudDriveState {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudStorage {
     pub id: String,
@@ -103,6 +104,39 @@ pub struct CloudStorage {
     pub disabled: bool,
     pub total_space: u64,
     pub used_space: u64,
+    /// OpenList `status` 字段在初始化失败时会直接写入错误文本，这里单独派生一份。
+    #[serde(default)]
+    pub error: Option<String>,
+    /// 原始 storage 对象：编辑挂载时用于回填 schema 未覆盖的 common 字段。
+    /// 注意：其中的 `addition` 可能包含网盘凭据，只在本机前端展示，不写日志。
+    #[serde(default)]
+    pub raw: Value,
+}
+
+/// `/api/admin/driver/list` 归一化后的单个驱动字段（common / additional 合并）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenListDriverField {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub field_type: String,
+    pub default: String,
+    pub options: String,
+    pub required: bool,
+    pub help: String,
+    /// `common`（存储级字段）或 `additional`（驱动凭据字段）。
+    pub group: String,
+}
+
+/// `/api/admin/driver/list` 归一化后的驱动描述。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenListDriverInfo {
+    pub name: String,
+    pub driver: String,
+    pub description: String,
+    pub config: Option<Value>,
+    pub fields: Vec<OpenListDriverField>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -277,6 +311,29 @@ pub fn parse_storage(value: &Value) -> CloudStorage {
         .max(json_u64(value.get("total_space")));
     let used_space =
         json_u64(details.and_then(|d| d.get("used_space"))).max(json_u64(value.get("used_space")));
+    let status = value
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let error = value
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let trimmed = status.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("work")
+                || trimmed.eq_ignore_ascii_case("disabled")
+                || trimmed.eq_ignore_ascii_case("online")
+            {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
     CloudStorage {
         id,
         mount_path: value
@@ -289,11 +346,7 @@ pub fn parse_storage(value: &Value) -> CloudStorage {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        status: value
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        status,
         order: json_u64(value.get("order")).min(u32::MAX as u64) as u32,
         remark: value
             .get("remark")
@@ -306,7 +359,265 @@ pub fn parse_storage(value: &Value) -> CloudStorage {
             .unwrap_or(false),
         total_space,
         used_space,
+        error,
+        raw: value.clone(),
     }
+}
+
+fn value_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// OpenList driver Item.type → 前端可渲染类型：string→text、text→textarea、bool→boolean。
+fn normalize_driver_field_type(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "string" => "text".to_string(),
+        "text" | "textarea" | "longtext" | "multiline" => "textarea".to_string(),
+        "bool" | "boolean" | "switch" => "boolean".to_string(),
+        "number" | "int" | "integer" | "float" => "number".to_string(),
+        "select" | "enum" => "select".to_string(),
+        "file" => "file".to_string(),
+        "folder" | "dir" | "directory" => "folder".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_driver_fields(value: Option<&Value>, group: &str) -> Vec<OpenListDriverField> {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut fields = Vec::new();
+    for item in items {
+        let Some(name) = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let raw_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+        fields.push(OpenListDriverField {
+            name: name.to_string(),
+            field_type: normalize_driver_field_type(raw_type),
+            default: value_text(item.get("default")),
+            options: value_text(item.get("options")),
+            required: item
+                .get("required")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            help: value_text(item.get("help")),
+            group: group.to_string(),
+        });
+    }
+    fields
+}
+
+fn push_unique_fields(target: &mut Vec<OpenListDriverField>, source: Vec<OpenListDriverField>) {
+    for field in source {
+        if !target.iter().any(|existing| existing.name == field.name) {
+            target.push(field);
+        }
+    }
+}
+
+/// 收集驱动 schema：兼容 v4 的 `{common, additional, config}` 以及部分 fork 的 `fields/items`。
+fn collect_driver_fields(entry: &Value) -> Vec<OpenListDriverField> {
+    let mut fields = Vec::new();
+    push_unique_fields(
+        &mut fields,
+        parse_driver_fields(entry.get("common"), "common"),
+    );
+    push_unique_fields(
+        &mut fields,
+        parse_driver_fields(entry.get("additional"), "additional"),
+    );
+    push_unique_fields(
+        &mut fields,
+        parse_driver_fields(entry.get("fields"), "common"),
+    );
+    push_unique_fields(
+        &mut fields,
+        parse_driver_fields(entry.get("items"), "common"),
+    );
+    // 少数 v4 fork 把 schema 直接放在 config 数组里。
+    push_unique_fields(
+        &mut fields,
+        parse_driver_fields(entry.get("config"), "common"),
+    );
+    if let Some(config) = entry.get("config") {
+        push_unique_fields(
+            &mut fields,
+            parse_driver_fields(config.get("common"), "common"),
+        );
+        push_unique_fields(
+            &mut fields,
+            parse_driver_fields(config.get("additional"), "additional"),
+        );
+        push_unique_fields(
+            &mut fields,
+            parse_driver_fields(config.get("fields"), "common"),
+        );
+        push_unique_fields(
+            &mut fields,
+            parse_driver_fields(config.get("items"), "common"),
+        );
+    }
+    fields
+}
+
+/// 归一化单个驱动项。`name_hint` 是 v4 map 形态里的 key（驱动 ID）。
+pub fn parse_driver_info(name_hint: &str, value: &Value) -> OpenListDriverInfo {
+    let config = value.get("config").filter(|config| config.is_object());
+    let driver = value
+        .get("driver")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|driver| !driver.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            value
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| name_hint.to_string());
+    let name = value
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            config
+                .and_then(|config| config.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| driver.clone());
+    let description = value
+        .get("description")
+        .or_else(|| value.get("desc"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            config
+                .and_then(|config| config.get("alert").or_else(|| config.get("description")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    OpenListDriverInfo {
+        name,
+        driver,
+        description,
+        config: config.cloned(),
+        fields: collect_driver_fields(value),
+    }
+}
+
+/// 解析 `/api/admin/driver/list` 的 data：兼容 v4 的 map 形态和数组形态。
+pub fn parse_driver_list(data: &Value) -> Vec<OpenListDriverInfo> {
+    let mut drivers = match data {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                let hint = item
+                    .get("driver")
+                    .and_then(Value::as_str)
+                    .or_else(|| item.get("name").and_then(Value::as_str))
+                    .unwrap_or("");
+                parse_driver_info(hint, item)
+            })
+            .collect::<Vec<_>>(),
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, item)| parse_driver_info(key, item))
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    drivers.sort_by(|left, right| {
+        left.driver
+            .to_ascii_lowercase()
+            .cmp(&right.driver.to_ascii_lowercase())
+    });
+    drivers
+}
+
+fn parse_storage_id(id: &str) -> Result<u64, String> {
+    id.trim()
+        .parse::<u64>()
+        .map_err(|_| format!("E_INVALID_ARG: 存储 id 必须是数字（收到 {id:?}）"))
+}
+
+/// 把前端提交的 payload 归一化为 OpenList v4 `model.Storage`：
+/// - `addition` 允许对象或字符串，最终统一为 JSON 字符串；
+/// - 补齐 v4 常用默认值，避免 update 时把未提交字段清零；
+/// - `mount_path` 统一以 `/` 开头。
+pub fn normalize_storage_payload(payload: &Value) -> Result<Value, String> {
+    let source = payload
+        .as_object()
+        .ok_or_else(|| "E_INVALID_ARG: 存储配置必须是 JSON 对象".to_string())?;
+    let driver = source
+        .get("driver")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|driver| !driver.is_empty())
+        .ok_or_else(|| "E_INVALID_ARG: driver 不能为空".to_string())?;
+    let mount_path = source
+        .get("mount_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| "E_INVALID_ARG: mount_path 不能为空".to_string())?;
+    let mut body = source.clone();
+    body.insert("driver".to_string(), json!(driver));
+    body.insert("mount_path".to_string(), json!(normalize_path(mount_path)));
+    match body.get("addition").cloned() {
+        None | Some(Value::Null) => {
+            body.insert("addition".to_string(), json!("{}"));
+        }
+        Some(Value::String(_)) => {}
+        Some(Value::Object(_)) => {
+            let text = serde_json::to_string(body.get("addition").expect("addition is present"))
+                .map_err(|e| format!("E_INVALID_ARG: addition 序列化失败: {e}"))?;
+            body.insert("addition".to_string(), json!(text));
+        }
+        Some(_) => {
+            return Err("E_INVALID_ARG: addition 必须是 JSON 对象或字符串".to_string());
+        }
+    }
+    let defaults: [(&str, Value); 10] = [
+        ("order", json!(0)),
+        ("cache_expiration", json!(30)),
+        ("status", json!("work")),
+        ("disabled", json!(false)),
+        ("order_by", json!("name")),
+        ("order_direction", json!("asc")),
+        ("extract_folder", json!("")),
+        ("webdav_policy", json!("native_proxy")),
+        ("enable_sign", json!(false)),
+        ("disable_index", json!(false)),
+    ];
+    for (key, value) in defaults {
+        if !body.contains_key(key) {
+            body.insert(key.to_string(), value);
+        }
+    }
+    Ok(Value::Object(body))
 }
 
 pub fn parse_file_item(obj: &Value, parent_path: &str) -> CloudFileItem {
@@ -555,6 +866,18 @@ impl OpenListClient {
                 None,
             )
             .await?;
+        if response_is_unauthorized(status, parsed.as_ref()) {
+            let message = parsed
+                .as_ref()
+                .and_then(|json| json.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            return Err(if message.is_empty() {
+                "E_OPENLIST_LOGIN_UNAUTHORIZED: 管理员登录返回 401".to_string()
+            } else {
+                format!("E_OPENLIST_LOGIN_UNAUTHORIZED: 管理员登录返回 401: {message}")
+            });
+        }
         let data = parse_api_response(status, parsed)?;
         let token = data
             .get("token")
@@ -626,6 +949,65 @@ impl OpenListClient {
             .cloned()
             .unwrap_or_default();
         Ok(content.iter().map(parse_storage).collect())
+    }
+
+    /// 读取 `GET /api/admin/driver/list`，归一化 v4 的 map 形态与数组形态。
+    pub async fn driver_list(&self) -> Result<Vec<OpenListDriverInfo>, String> {
+        let data = self
+            .authorized_request(reqwest::Method::GET, "/api/admin/driver/list", None)
+            .await?;
+        Ok(parse_driver_list(&data))
+    }
+
+    /// 新增存储：`POST /api/admin/storage/create`，payload 为 OpenList v4 model.Storage 字段。
+    pub async fn storage_create(&self, payload: &Value) -> Result<Value, String> {
+        self.authorized_request(
+            reqwest::Method::POST,
+            "/api/admin/storage/create",
+            Some(payload),
+        )
+        .await
+    }
+
+    /// 更新存储：`POST /api/admin/storage/update`，body 必须带数字 id。
+    pub async fn storage_update(&self, id: &str, payload: &Value) -> Result<Value, String> {
+        let id_value = parse_storage_id(id)?;
+        let mut body = payload
+            .as_object()
+            .cloned()
+            .ok_or_else(|| "E_INVALID_ARG: 存储配置必须是 JSON 对象".to_string())?;
+        body.insert("id".to_string(), json!(id_value));
+        self.authorized_request(
+            reqwest::Method::POST,
+            "/api/admin/storage/update",
+            Some(&Value::Object(body)),
+        )
+        .await
+    }
+
+    /// 启用/禁用存储：v4.2.10 使用 query 参数 `?id=<数字>`，不是 JSON body。
+    pub async fn storage_enable(&self, id: &str, enabled: bool) -> Result<(), String> {
+        let id_value = parse_storage_id(id)?;
+        let action = if enabled { "enable" } else { "disable" };
+        self.authorized_request(
+            reqwest::Method::POST,
+            &format!("/api/admin/storage/{action}?id={id_value}"),
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// 删除存储：v4.2.10 使用 query 参数 `?id=<数字>`。
+    pub async fn storage_delete(&self, id: &str) -> Result<(), String> {
+        let id_value = parse_storage_id(id)?;
+        self.authorized_request(
+            reqwest::Method::POST,
+            &format!("/api/admin/storage/delete?id={id_value}"),
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// 列出目录：`POST /api/fs/list`。
@@ -779,6 +1161,8 @@ impl OpenListClient {
             disabled: false,
             total_space: 0,
             used_space: 0,
+            error: None,
+            raw: json!({}),
         })
     }
 
@@ -1043,11 +1427,86 @@ pub fn read_admin_password(data_dir: &Path) -> Result<String, String> {
     Ok(password)
 }
 
+/// 清洗 admin set 输出：OpenList CLI 会把密码明文打印到 stdout，任何日志/错误都不得包含它。
+fn sanitize_admin_output(text: &str, password: &str) -> String {
+    let mut kept = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("password:") || (!password.is_empty() && trimmed.contains(password)) {
+            continue;
+        }
+        kept.push(trimmed);
+    }
+    let mut joined = kept.join(" | ");
+    if joined.len() > 600 {
+        joined = format!("…{}", &joined[joined.len() - 600..]);
+    }
+    joined
+}
+
+fn admin_output_suffix(label: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        String::new()
+    } else {
+        format!("（{label}: {detail}）")
+    }
+}
+
+/// 严格判定 `admin set` 是否真的成功：退出码 0、stderr 无错误关键字、stdout 出现成功标记。
+/// OpenList v4 的 `setAdminPassword` 会吞掉内部错误并仍以 0 退出，因此不能只看退出码。
+fn evaluate_admin_set_output(
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    password: &str,
+) -> Result<(), String> {
+    let safe_stderr = sanitize_admin_output(stderr, password);
+    let safe_stdout = sanitize_admin_output(stdout, password);
+    if exit_code != Some(0) {
+        return Err(format!(
+            "E_OPENLIST_ADMIN_SET: admin set 退出码 {exit_code:?}{}",
+            admin_output_suffix("stderr", &safe_stderr)
+        ));
+    }
+    let stderr_lower = stderr.to_ascii_lowercase();
+    if ["failed", "error", "fatal", "panic"]
+        .iter()
+        .any(|needle| stderr_lower.contains(needle))
+    {
+        return Err(format!(
+            "E_OPENLIST_ADMIN_SET: admin set stderr 报告失败{}",
+            admin_output_suffix("stderr", &safe_stderr)
+        ));
+    }
+    let stdout_lower = stdout.to_ascii_lowercase();
+    if stdout_lower.contains("failed get admin user")
+        || stdout_lower.contains("failed update admin user")
+    {
+        return Err(format!(
+            "E_OPENLIST_ADMIN_SET: admin set 未能更新管理员密码{}",
+            admin_output_suffix("stdout", &safe_stdout)
+        ));
+    }
+    if !stdout_lower.contains("admin user has been updated") {
+        return Err(format!(
+            "E_OPENLIST_ADMIN_SET: admin set 未返回成功标记{}",
+            admin_output_suffix("stdout", &safe_stdout)
+        ));
+    }
+    Ok(())
+}
+
 /// 运行 `<binary> --data <dataDir>/openlist admin set <pwd>`：无 shell、CREATE_NO_WINDOW，最多 15 秒。
-/// stdout/stderr 直接丢弃（OpenList CLI 会把密码打印到 stdout，绝不能进日志）。
+/// 与 server 使用完全相同的绝对 `--data <dataDir>/openlist`，并把 cwd 固定到该目录。
+/// stdout/stderr 由后台线程读取后做严格判定；密码本身绝不进入日志或错误消息。
 fn run_admin_set(binary: &Path, data_dir: &Path, password: &str) -> Result<(), String> {
     let openlist_dir = openlist_data_dir(data_dir);
-    fs::create_dir_all(&openlist_dir).map_err(|e| format!("创建 OpenList 数据目录失败: {e}"))?;
+    fs::create_dir_all(&openlist_dir)
+        .map_err(|e| format!("E_OPENLIST_ADMIN_SET: 创建 OpenList 数据目录失败: {e}"))?;
     let mut command = Command::new(binary);
     command
         .current_dir(&openlist_dir)
@@ -1057,8 +1516,8 @@ fn run_admin_set(binary: &Path, data_dir: &Path, password: &str) -> Result<(), S
         .arg("set")
         .arg(password)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1067,23 +1526,45 @@ fn run_admin_set(binary: &Path, data_dir: &Path, password: &str) -> Result<(), S
     }
     let mut child = command
         .spawn()
-        .map_err(|e| format!("启动 admin set 失败: {e}"))?;
+        .map_err(|e| format!("E_OPENLIST_ADMIN_SET: 启动 admin set 失败: {e}"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let mut stdout_reader = stdout_pipe.map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = pipe.read_to_string(&mut text);
+            text
+        })
+    });
+    let mut stderr_reader = stderr_pipe.map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = pipe.read_to_string(&mut text);
+            text
+        })
+    });
+    let mut read_outputs = || {
+        let stdout = stdout_reader
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        let stderr = stderr_reader
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        (stdout, stderr)
+    };
     let deadline = Instant::now() + Duration::from_secs(OPENLIST_ADMIN_SET_TIMEOUT_SECS);
-    loop {
+    let exit_code = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(format!("admin set 退出码 {:?}", status.code()))
-                };
-            }
+            Ok(Some(status)) => break status.code(),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = read_outputs();
                     return Err(format!(
-                        "admin set 超时（{} 秒）",
+                        "E_OPENLIST_ADMIN_SET: admin set 超时（{} 秒）",
                         OPENLIST_ADMIN_SET_TIMEOUT_SECS
                     ));
                 }
@@ -1092,16 +1573,20 @@ fn run_admin_set(binary: &Path, data_dir: &Path, password: &str) -> Result<(), S
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("等待 admin set 失败: {e}"));
+                let _ = read_outputs();
+                return Err(format!("E_OPENLIST_ADMIN_SET: 等待 admin set 失败: {e}"));
             }
         }
-    }
+    };
+    let (stdout, stderr) = read_outputs();
+    evaluate_admin_set_output(exit_code, &stdout, &stderr, password)
 }
 
 /// 读取（或首次生成并保存）OpenList 管理员密码。
 ///
 /// - 密文已存在：DPAPI 解密后返回，不调用 CLI；
-/// - 密文不存在：生成高熵随机密码 → 尝试 `<binary> admin set <pwd>`（失败只记日志）→
+/// - 密文不存在：生成高熵随机密码 → `<binary> admin set <pwd>`（失败返回
+///   E_OPENLIST_ADMIN_SET，绝不保存一个从未在 OpenList 中生效的密码）→
 ///   DPAPI 加密写入 `<dataDir>/secrets/openlist.dpapi` → 返回明文（仅内存使用）。
 pub fn ensure_admin_password(data_dir: &Path, binary: &Path) -> Result<String, String> {
     let path = admin_secret_path(data_dir);
@@ -1109,13 +1594,8 @@ pub fn ensure_admin_password(data_dir: &Path, binary: &Path) -> Result<String, S
         return read_admin_password(data_dir);
     }
     let password = generate_admin_password();
-    match run_admin_set(binary, data_dir, &password) {
-        Ok(()) => crate::logger::log_info(CLOUD_LOG_MODULE, "OpenList 管理员密码已通过 CLI 初始化"),
-        Err(e) => crate::logger::log_warn(
-            CLOUD_LOG_MODULE,
-            &format!("OpenList 管理员密码 CLI 初始化失败（密码仍加密保存）: {e}"),
-        ),
-    }
+    run_admin_set(binary, data_dir, &password)?;
+    crate::logger::log_info(CLOUD_LOG_MODULE, "OpenList 管理员密码已通过 CLI 初始化");
     save_admin_password(data_dir, &password)?;
     Ok(password)
 }
@@ -1307,6 +1787,56 @@ async fn wait_for_openlist_ready(client: &OpenListClient, timeout: Duration) -> 
     }
 }
 
+fn is_login_unauthorized(message: &str) -> bool {
+    message.starts_with("E_OPENLIST_LOGIN_UNAUTHORIZED")
+}
+
+/// 首次登录：成功直接返回；遇到 401 时执行一次 `heal`（停进程 → admin set → 重启），
+/// 等待服务重新就绪后再登录一次。返回自愈后新的 sidecar 状态（未自愈则为 None）。
+async fn login_with_optional_heal<F, Fut>(
+    app: Option<&AppHandle>,
+    client: &OpenListClient,
+    password: &str,
+    heal: F,
+) -> Result<Option<crate::sidecar::SidecarStatus>, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<crate::sidecar::SidecarStatus, String>>,
+{
+    match client.login(OPENLIST_USERNAME, password).await {
+        Ok(_) => return Ok(None),
+        Err(e) if !is_login_unauthorized(&e) => {
+            return Err(format!(
+                "E_OPENLIST_LOGIN: OpenList 已就绪但管理员登录验证失败: {e}"
+            ));
+        }
+        Err(_) => {}
+    }
+    log_cloud(
+        app,
+        "WARN",
+        "OpenList 首次登录返回 401，开始自动自愈：停止进程 → 重新 admin set → 重启服务",
+    );
+    let status = heal()
+        .await
+        .map_err(|e| format!("E_OPENLIST_LOGIN_SYNC: 首次登录 401，自愈失败: {e}"))?;
+    if !wait_for_openlist_ready(client, Duration::from_millis(OPENLIST_READY_TIMEOUT_MS)).await {
+        return Err(format!(
+            "E_OPENLIST_LOGIN_SYNC: 首次登录 401，重新 admin set 后 OpenList 在 {} 秒内未重新就绪",
+            OPENLIST_READY_TIMEOUT_MS / 1000
+        ));
+    }
+    match client.login(OPENLIST_USERNAME, password).await {
+        Ok(_) => {
+            log_cloud(app, "INFO", "OpenList 401 自愈成功：管理员密码已重新同步");
+            Ok(Some(status))
+        }
+        Err(e) => Err(format!(
+            "E_OPENLIST_LOGIN_SYNC: 首次登录 401，重新 admin set 并重启后仍登录失败: {e}"
+        )),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 8) 启动 / 停止 / 重启 内部实现
 // ---------------------------------------------------------------------------
@@ -1451,7 +1981,7 @@ async fn start_inner(
         ),
         None => sm.spawn(OPENLIST_SIDECAR_NAME, &binary, &args, Some(port)),
     };
-    let status = match spawn_result {
+    let mut status = match spawn_result {
         Ok(status) => status,
         Err(e) => {
             let message = format!("E_SIDECAR_START: 启动 OpenList 失败: {e}");
@@ -1482,11 +2012,51 @@ async fn start_inner(
         return Err(message);
     }
 
-    if let Err(e) = client.login(OPENLIST_USERNAME, &admin_password).await {
-        let _ = sm.stop(OPENLIST_SIDECAR_NAME);
-        let message = format!("E_OPENLIST_LOGIN: OpenList 已就绪但管理员登录验证失败: {e}");
-        record_start_error(app, config, base_dir, &resolved, &message);
-        return Err(message);
+    let heal_result = login_with_optional_heal(app, &client, &admin_password, || async {
+        // 1) 停掉旧 sidecar（404 / not running 视为已停止）
+        if let Err(e) = sm.stop(OPENLIST_SIDECAR_NAME) {
+            if !e.contains("not running") {
+                return Err(format!("停止旧 OpenList 进程失败: {e}"));
+            }
+        }
+        // 给 Windows 一点时间释放端口与数据库文件句柄。
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // 2) 用 DPAPI 中保存的同一密码重新执行 admin set（与 server 相同的 --data 目录 / cwd）。
+        let admin_data_dir = base_dir.to_path_buf();
+        let admin_binary = binary.clone();
+        let admin_password = admin_password.clone();
+        match tokio::task::spawn_blocking(move || {
+            run_admin_set(&admin_binary, &admin_data_dir, &admin_password)
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(format!("重新执行 admin set 失败: {e}")),
+            Err(e) => return Err(format!("重新执行 admin set 任务失败: {e}")),
+        }
+        // 3) 用完全相同的数据目录参数重启 server。
+        let restarted = match app {
+            Some(handle) => sm.spawn_with_logging(
+                OPENLIST_SIDECAR_NAME,
+                &binary,
+                &args,
+                Some(port),
+                handle.clone(),
+                CLOUD_LOG_MODULE,
+            ),
+            None => sm.spawn(OPENLIST_SIDECAR_NAME, &binary, &args, Some(port)),
+        };
+        restarted.map_err(|e| format!("重启 OpenList 失败: {e}"))
+    })
+    .await;
+    match heal_result {
+        Ok(Some(healed_status)) => status = healed_status,
+        Ok(None) => {}
+        Err(message) => {
+            let _ = sm.stop(OPENLIST_SIDECAR_NAME);
+            record_start_error(app, config, base_dir, &resolved, &message);
+            return Err(message);
+        }
     }
     drop(admin_password);
 
@@ -1890,6 +2460,118 @@ pub fn cloud_drive_webdav_status(state: State<'_, AppState>) -> WebDavStatus {
     webdav_status_from(&config, &runtime)
 }
 
+#[tauri::command]
+pub async fn cloud_drive_driver_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<OpenListDriverInfo>, String> {
+    let _ = &state;
+    running_client()?.driver_list().await
+}
+
+#[tauri::command]
+pub async fn cloud_drive_storage_create(
+    state: State<'_, AppState>,
+    payload: Value,
+) -> Result<Value, String> {
+    let _ = &state;
+    let body = normalize_storage_payload(&payload)?;
+    running_client()?.storage_create(&body).await
+}
+
+#[tauri::command]
+pub async fn cloud_drive_storage_update(
+    state: State<'_, AppState>,
+    id: String,
+    payload: Value,
+) -> Result<Value, String> {
+    let _ = &state;
+    let body = normalize_storage_payload(&payload)?;
+    running_client()?.storage_update(&id, &body).await
+}
+
+#[tauri::command]
+pub async fn cloud_drive_storage_set_enabled(
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<bool, String> {
+    let _ = &state;
+    running_client()?.storage_enable(&id, enabled).await?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn cloud_drive_storage_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, String> {
+    let _ = &state;
+    running_client()?.storage_delete(&id).await?;
+    Ok(true)
+}
+
+fn openlist_console_url(config: &AppConfig, runtime: &CloudRuntime) -> String {
+    let port = if runtime.state.running {
+        runtime.state.port
+    } else {
+        config.engine_settings.openlist.listen_port
+    };
+    format!("http://127.0.0.1:{port}")
+}
+
+#[cfg(windows)]
+fn launch_url_external(url: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let operation: Vec<u16> = "open\0".encode_utf16().collect();
+    let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result as isize;
+    if code <= 32 {
+        Err(format!(
+            "E_OPEN_FAILED: ShellExecuteW 打开 OpenList 控制台失败（code {code}）"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn launch_url_external(url: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("E_OPEN_FAILED: 打开 OpenList 控制台失败: {e}"))
+}
+
+#[tauri::command]
+pub fn cloud_drive_open_console(state: State<'_, AppState>) -> Result<bool, String> {
+    let config = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let runtime = runtime_lock();
+    let url = openlist_console_url(&config, &runtime);
+    drop(runtime);
+    launch_url_external(&url)?;
+    crate::logger::log_info(
+        CLOUD_LOG_MODULE,
+        &format!("已在浏览器打开 OpenList 本地控制台 {url}"),
+    );
+    Ok(true)
+}
+
 // ---------------------------------------------------------------------------
 // 11) 单元测试（全部基于临时目录 / loopback mock，不真实启动 OpenList）
 // ---------------------------------------------------------------------------
@@ -2187,11 +2869,15 @@ mod tests {
             disabled: false,
             total_space: 1024,
             used_space: 256,
+            error: None,
+            raw: json!({"id": 3, "mount_path": "/local", "driver": "Local"}),
         };
         let storage_json = serde_json::to_value(&storage).unwrap();
         assert_eq!(storage_json["mountPath"], "/local");
         assert_eq!(storage_json["totalSpace"], 1024);
         assert_eq!(storage_json["usedSpace"], 256);
+        assert!(storage_json["error"].is_null());
+        assert_eq!(storage_json["raw"]["driver"], "Local");
         assert!(storage_json.get("mount_path").is_none());
 
         let link = CloudLinkResult {
@@ -2258,6 +2944,19 @@ mod tests {
         assert!(!storage.disabled);
         assert_eq!(storage.total_space, 1000);
         assert_eq!(storage.used_space, 400);
+        assert!(storage.error.is_none());
+        assert_eq!(storage.raw["mount_path"], "/local");
+
+        let failed = parse_storage(&json!({
+            "id": 9,
+            "mount_path": "/broken",
+            "driver": "AliyundriveOpen",
+            "status": "failed to init: token expired"
+        }));
+        assert_eq!(
+            failed.error.as_deref(),
+            Some("failed to init: token expired")
+        );
 
         let list = parse_list_result(
             &json!({
@@ -2425,10 +3124,17 @@ mod tests {
     fn admin_password_dpapi_roundtrip_keeps_plaintext_off_disk() {
         let base = temp_dir("dpapi");
         let fake_binary = base.join("missing-openlist.exe");
-        let first = ensure_admin_password(&base, &fake_binary).expect("first call");
+        // 首次初始化时 admin set 失败必须返回明确错误，且不能保存未生效的密码。
+        let failed = ensure_admin_password(&base, &fake_binary).unwrap_err();
+        assert!(failed.starts_with("E_OPENLIST_ADMIN_SET"));
+        assert!(!admin_secret_path(&base).exists());
+
+        // 模拟已成功执行过 admin set 后写入 DPAPI 密文。
+        let first = generate_admin_password();
         assert_eq!(first.len(), 64);
         assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
         let secret_path = admin_secret_path(&base);
+        save_admin_password(&base, &first).unwrap();
         assert!(secret_path.is_file());
         let raw = fs::read(&secret_path).unwrap();
         assert!(!raw.is_empty());
@@ -2604,7 +3310,7 @@ mod tests {
         );
         assert_eq!(
             client.login("admin", "wrong").await.unwrap_err(),
-            "E_OPENLIST_API: 401 Invalid username or password"
+            "E_OPENLIST_LOGIN_UNAUTHORIZED: 管理员登录返回 401: Invalid username or password"
         );
         assert!(!client.has_token());
 
@@ -2614,20 +3320,16 @@ mod tests {
 
         let storages = client.list_storages().await.unwrap();
         assert_eq!(storages.len(), 2);
-        assert_eq!(
-            storages[0],
-            CloudStorage {
-                id: "1".into(),
-                mount_path: "/local".into(),
-                driver: "Local".into(),
-                status: "work".into(),
-                order: 0,
-                remark: "本机目录".into(),
-                disabled: false,
-                total_space: 2048,
-                used_space: 512,
-            }
-        );
+        assert_eq!(storages[0].id, "1");
+        assert_eq!(storages[0].mount_path, "/local");
+        assert_eq!(storages[0].driver, "Local");
+        assert_eq!(storages[0].status, "work");
+        assert_eq!(storages[0].order, 0);
+        assert_eq!(storages[0].remark, "本机目录");
+        assert!(!storages[0].disabled);
+        assert_eq!(storages[0].total_space, 2048);
+        assert_eq!(storages[0].used_space, 512);
+        assert!(storages[0].error.is_none());
         assert_eq!(storages[1].id, "7");
         assert_eq!(storages[1].driver, "AliyundriveOpen");
         assert_eq!(storages[1].status, "error");
@@ -2957,6 +3659,8 @@ mod tests {
                 disabled: false,
                 total_space: 0,
                 used_space: 0,
+                error: None,
+                raw: json!({}),
             }
         );
 
@@ -3009,7 +3713,7 @@ mod tests {
         let unauth = server.client();
         assert_eq!(
             unauth.login("admin", "bad").await.unwrap_err(),
-            "E_OPENLIST_API: 401 Invalid username or password"
+            "E_OPENLIST_LOGIN_UNAUTHORIZED: 管理员登录返回 401: Invalid username or password"
         );
         assert!(unauth.login("admin", "good-password").await.is_ok());
         assert_eq!(
@@ -3105,5 +3809,337 @@ mod tests {
         assert_eq!(storages.len(), 1);
         assert_eq!(storages[0].remark, "直连");
         assert_eq!(server.requests().len(), 3);
+    }
+
+    // -------- 9) 驱动列表：兼容 v4 map 形态与数组形态 --------
+
+    #[test]
+    fn parse_driver_list_supports_v4_map_and_array_shapes() {
+        let map_payload = json!({
+            "Local": {
+                "common": [
+                    {"name": "mount_path", "type": "string", "default": "", "required": true, "help": "挂载路径"},
+                    {"name": "order", "type": "number", "default": "0", "required": false, "help": ""}
+                ],
+                "additional": [
+                    {"name": "root_folder_path", "type": "folder", "default": "", "required": true, "help": "本地目录"}
+                ],
+                "config": {"name": "Local", "local_sort": true, "only_proxy": false}
+            },
+            "WebDav": {
+                "common": [{"name": "mount_path", "type": "string", "required": true}],
+                "additional": [
+                    {"name": "vendor", "type": "select", "options": "other,sharepoint", "default": "other"}
+                ],
+                "config": {"name": "WebDav"}
+            }
+        });
+        let drivers = parse_driver_list(&map_payload);
+        assert_eq!(drivers.len(), 2);
+        let local = drivers
+            .iter()
+            .find(|driver| driver.driver == "Local")
+            .expect("Local driver");
+        assert_eq!(local.name, "Local");
+        assert_eq!(local.config.as_ref().unwrap()["local_sort"], true);
+        assert_eq!(local.fields.len(), 3);
+        let root = local
+            .fields
+            .iter()
+            .find(|field| field.name == "root_folder_path")
+            .expect("root_folder_path");
+        assert_eq!(root.field_type, "folder");
+        assert_eq!(root.group, "additional");
+        let order = local
+            .fields
+            .iter()
+            .find(|field| field.name == "order")
+            .unwrap();
+        assert_eq!(order.field_type, "number");
+        let webdav = drivers
+            .iter()
+            .find(|driver| driver.driver == "WebDav")
+            .expect("WebDav driver");
+        assert_eq!(webdav.fields[0].field_type, "text");
+        assert_eq!(
+            webdav
+                .fields
+                .iter()
+                .find(|field| field.name == "vendor")
+                .unwrap()
+                .field_type,
+            "select"
+        );
+
+        // 数组形态：{name, driver, description, config?}，config 内也可携带 common/additional。
+        let array_payload = json!([{
+            "name": "本地存储",
+            "driver": "Local",
+            "description": "本机磁盘",
+            "config": {
+                "common": [{"name": "mount_path", "type": "string", "required": true}],
+                "additional": [{"name": "root_folder_path", "type": "folder"}]
+            }
+        }]);
+        let drivers = parse_driver_list(&array_payload);
+        assert_eq!(drivers.len(), 1);
+        assert_eq!(drivers[0].name, "本地存储");
+        assert_eq!(drivers[0].driver, "Local");
+        assert_eq!(drivers[0].description, "本机磁盘");
+        assert_eq!(drivers[0].fields.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn client_driver_list_reads_v4_map_and_normalizes_fields() {
+        let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/auth/login") => login_success_handler(req, "tok-driver"),
+            ("GET", "/api/admin/driver/list") => {
+                if req.header("authorization") != Some("tok-driver") {
+                    return MockResponse::raw(401, "{\"code\":401,\"message\":\"unauthorized\"}");
+                }
+                MockResponse::ok_json(json!({
+                    "code": 200,
+                    "message": "success",
+                    "data": {
+                        "Local": {
+                            "common": [
+                                {"name": "mount_path", "type": "string", "required": true, "help": "挂载路径"},
+                                {"name": "order", "type": "number", "default": "0"}
+                            ],
+                            "additional": [
+                                {"name": "root_folder_path", "type": "folder", "default": "", "required": true, "help": "本地目录"}
+                            ],
+                            "config": {"name": "Local", "local_sort": true}
+                        }
+                    }
+                }))
+            }
+            _ => MockResponse::raw(404, "{\"code\":404,\"message\":\"not found\"}"),
+        });
+        let client = server.client();
+        client.login("admin", "good-password").await.unwrap();
+        let drivers = client.driver_list().await.unwrap();
+        assert_eq!(drivers.len(), 1);
+        assert_eq!(drivers[0].driver, "Local");
+        assert_eq!(drivers[0].fields.len(), 3);
+        assert_eq!(
+            drivers[0]
+                .fields
+                .iter()
+                .find(|field| field.name == "root_folder_path")
+                .unwrap()
+                .group,
+            "additional"
+        );
+    }
+
+    // -------- 10) 存储 CRUD：v4 真实路径（enable/disable/delete 使用 ?id=） --------
+
+    #[tokio::test]
+    async fn client_storage_crud_uses_v4_endpoints_and_query_ids() {
+        let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/auth/login") => login_success_handler(req, "tok-crud"),
+            ("POST", "/api/admin/storage/create") => MockResponse::ok_json(json!({
+                "code": 200, "message": "success", "data": {"id": 42}
+            })),
+            ("POST", "/api/admin/storage/update") => {
+                MockResponse::ok_json(json!({"code": 200, "message": "success", "data": null}))
+            }
+            ("POST", path) if path.starts_with("/api/admin/storage/enable?id=") => {
+                MockResponse::ok_json(json!({"code": 200, "message": "success", "data": null}))
+            }
+            ("POST", path) if path.starts_with("/api/admin/storage/disable?id=") => {
+                MockResponse::ok_json(json!({"code": 200, "message": "success", "data": null}))
+            }
+            ("POST", path) if path.starts_with("/api/admin/storage/delete?id=") => {
+                MockResponse::ok_json(json!({"code": 200, "message": "success", "data": null}))
+            }
+            _ => MockResponse::raw(404, "{\"code\":404,\"message\":\"not found\"}"),
+        });
+        let client = server.client();
+        client.login("admin", "good-password").await.unwrap();
+        let payload = normalize_storage_payload(&json!({
+            "driver": "Local",
+            "mount_path": "mnt/data",
+            "addition": {"root_folder_path": "D:\\Files", "mkdir_perm": "777"},
+            "remark": "资料"
+        }))
+        .unwrap();
+        let created = client.storage_create(&payload).await.unwrap();
+        assert_eq!(created["id"], 42);
+        client.storage_update("42", &payload).await.unwrap();
+        client.storage_enable("42", true).await.unwrap();
+        client.storage_enable("42", false).await.unwrap();
+        client.storage_delete("42").await.unwrap();
+        assert!(client
+            .storage_update("not-a-number", &payload)
+            .await
+            .is_err());
+
+        let creates = server.requests_for("/api/admin/storage/create");
+        assert_eq!(creates.len(), 1);
+        let create_body = creates[0].json();
+        assert_eq!(create_body["driver"], "Local");
+        assert_eq!(create_body["mount_path"], "/mnt/data");
+        assert_eq!(
+            create_body["addition"]
+                .as_str()
+                .unwrap()
+                .contains("root_folder_path"),
+            true
+        );
+        assert_eq!(create_body["cache_expiration"], 30);
+
+        let updates = server.requests_for("/api/admin/storage/update");
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].json()["id"], 42);
+
+        assert_eq!(
+            server
+                .requests_for("/api/admin/storage/enable?id=42")
+                .first()
+                .map(|request| request.method.as_str()),
+            Some("POST")
+        );
+        assert_eq!(
+            server
+                .requests_for("/api/admin/storage/disable?id=42")
+                .first()
+                .map(|request| request.method.as_str()),
+            Some("POST")
+        );
+        assert_eq!(
+            server
+                .requests_for("/api/admin/storage/delete?id=42")
+                .first()
+                .map(|request| request.method.as_str()),
+            Some("POST")
+        );
+    }
+
+    #[test]
+    fn normalize_storage_payload_serializes_addition_and_defaults() {
+        let body = normalize_storage_payload(&json!({
+            "driver": "Local",
+            "mount_path": "mnt/data",
+            "addition": {"root_folder_path": "D:\\Files"}
+        }))
+        .unwrap();
+        assert_eq!(body["mount_path"], "/mnt/data");
+        assert!(body["addition"]
+            .as_str()
+            .unwrap()
+            .contains("root_folder_path"));
+        assert_eq!(body["cache_expiration"], 30);
+        assert_eq!(body["status"], "work");
+        assert_eq!(body["disabled"], false);
+        assert!(normalize_storage_payload(&json!({"driver": "", "mount_path": "/"})).is_err());
+        assert!(normalize_storage_payload(&json!({"driver": "Local", "mount_path": " "})).is_err());
+        assert!(normalize_storage_payload(&json!({
+            "driver": "Local", "mount_path": "/", "addition": [1, 2]
+        }))
+        .is_err());
+    }
+
+    // -------- 11) 401 自愈：第一次登录 401 → admin set 成功 → 第二次 200 --------
+
+    #[tokio::test]
+    async fn client_login_401_self_heals_once_and_retries_login() {
+        let login_attempts = Arc::new(AtomicUsize::new(0));
+        let login_attempts_handler = login_attempts.clone();
+        let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/ping") => MockResponse {
+                status: 200,
+                body: "pong".into(),
+                content_type: "text/plain",
+            },
+            ("POST", "/api/auth/login") => {
+                let attempt = login_attempts_handler.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    MockResponse::raw(
+                        401,
+                        "{\"code\":401,\"message\":\"Invalid username or password\"}",
+                    )
+                } else {
+                    login_success_handler(req, "tok-healed")
+                }
+            }
+            _ => MockResponse::raw(404, "{\"code\":404,\"message\":\"not found\"}"),
+        });
+        let client = server.client();
+        let heal_calls = Arc::new(AtomicUsize::new(0));
+        let heal_calls_closure = heal_calls.clone();
+        let healed_status = login_with_optional_heal(None, &client, "good-password", move || {
+            let heal_calls = heal_calls_closure.clone();
+            async move {
+                heal_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(crate::sidecar::SidecarStatus {
+                    name: OPENLIST_SIDECAR_NAME.to_string(),
+                    pid: Some(1234),
+                    running: true,
+                    port: Some(5244),
+                    started_at: 0,
+                })
+            }
+        })
+        .await
+        .expect("self-heal should succeed");
+        assert_eq!(heal_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(login_attempts.load(Ordering::SeqCst), 2);
+        assert!(healed_status.is_some());
+        assert!(client.has_token());
+    }
+
+    #[tokio::test]
+    async fn login_self_heal_failure_returns_e_openlist_login_sync() {
+        let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/ping") => MockResponse {
+                status: 200,
+                body: "pong".into(),
+                content_type: "text/plain",
+            },
+            ("POST", "/api/auth/login") => MockResponse::raw(
+                401,
+                "{\"code\":401,\"message\":\"Invalid username or password\"}",
+            ),
+            _ => MockResponse::raw(404, "{\"code\":404,\"message\":\"not found\"}"),
+        });
+        let client = server.client();
+        let error = login_with_optional_heal(None, &client, "good-password", || async {
+            Err("重新执行 admin set 失败: E_OPENLIST_ADMIN_SET: 模拟失败".to_string())
+        })
+        .await
+        .expect_err("must fail");
+        assert!(error.starts_with("E_OPENLIST_LOGIN_SYNC"));
+        assert!(error.contains("E_OPENLIST_ADMIN_SET"));
+    }
+
+    #[test]
+    fn admin_set_output_requires_success_marker_and_never_leaks_password() {
+        let password = "super-secret-password";
+        assert!(evaluate_admin_set_output(
+            Some(0),
+            "admin user has been updated:\nusername: admin\npassword: super-secret-password\n",
+            "time=\"2026-01-01\" level=info msg=\"admin user has been update from CLI\"",
+            password
+        )
+        .is_ok());
+        let err = evaluate_admin_set_output(
+            Some(0),
+            "admin user has been updated:\npassword: super-secret-password",
+            "level=error msg=\"failed get admin user: db locked\"",
+            password,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("E_OPENLIST_ADMIN_SET"));
+        assert!(!err.contains(password), "error text leaked password: {err}");
+        assert!(evaluate_admin_set_output(Some(1), "", "", password)
+            .unwrap_err()
+            .starts_with("E_OPENLIST_ADMIN_SET"));
+        assert!(
+            evaluate_admin_set_output(Some(0), "no success marker", "", password)
+                .unwrap_err()
+                .contains("成功标记")
+        );
     }
 }

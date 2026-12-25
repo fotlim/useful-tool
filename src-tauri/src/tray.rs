@@ -4,7 +4,9 @@
 //! stay inline; the rest fold into the `更多插件操作` submenu.
 
 use std::cmp::Ordering;
+use std::sync::Mutex;
 
+use once_cell::sync::Lazy;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Emitter, Manager, Runtime};
@@ -18,6 +20,10 @@ pub const TRAY_ID: &str = "useful-tool-tray";
 pub const TRAY_PLUGIN_ITEM_LIMIT: usize = 4;
 pub const TRAY_MORE_LABEL: &str = "更多插件操作";
 pub const TRAY_PLUGIN_ID_PREFIX: &str = "tray-plugin:";
+
+/// 最近一次真正应用到托盘菜单的签名；内容相同则跳过 `set_menu`，避免 Windows
+/// 在右键菜单展开期间重建 HMENU 导致菜单自动收起。
+static LAST_MENU_SIGNATURE: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
 
 /// One visible, validated plugin-contributed tray item after config overrides.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,12 +278,39 @@ pub fn tray_entry_checked(config: &AppConfig, entry: &TrayEntry) -> bool {
     true
 }
 
+fn tray_menu_signature<R: Runtime>(app: &AppHandle<R>) -> String {
+    let entries = current_tray_entries(app);
+    let proxy = crate::proxy::proxy_state_snapshot();
+    let memory = crate::memory::sample_memory_telemetry();
+    let config = app.state::<crate::app_state::AppState>().snapshot().config;
+    format!(
+        "{:?}|proxy={}|mem={:.0}|webdav={}|campus={}",
+        entries,
+        proxy.system_proxy_enabled,
+        memory.usage_percent,
+        config.engine_settings.openlist.webdav_enabled,
+        crate::campus_auth::status_label()
+    )
+}
+
 /// Rebuild tray menu from current AppConfig (called after plugin state changes).
 pub fn refresh_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    let signature = tray_menu_signature(app);
+    {
+        let guard = LAST_MENU_SIGNATURE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.as_deref() == Some(signature.as_str()) {
+            return Ok(());
+        }
+    }
     let menu = build_tray_menu(app)?;
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         tray.set_menu(Some(menu))?;
     }
+    *LAST_MENU_SIGNATURE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(signature);
     Ok(())
 }
 
@@ -288,8 +321,10 @@ pub fn tray_refresh(app: AppHandle) -> Result<(), String> {
 
 pub fn setup_tray(app: &App) -> tauri::Result<()> {
     let menu = build_tray_menu(app.handle())?;
+    let signature = tray_menu_signature(app.handle());
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Useful Tool")
+        .icon(embedded_tray_icon())
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| handle_menu_event(app, event.id.as_ref()))
@@ -304,7 +339,19 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    *LAST_MENU_SIGNATURE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(signature);
     Ok(())
+}
+
+/// 编译期静态内嵌 32×32 托盘图标，保证 Release 在任意工作目录都有非空图标。
+fn embedded_tray_icon() -> tauri::image::Image<'static> {
+    let image = image::load_from_memory(include_bytes!("../icons/32x32.png"))
+        .expect("embedded 32x32 tray icon must be a valid PNG")
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    tauri::image::Image::new_owned(image.into_raw(), width, height)
 }
 
 fn handle_menu_event(app: &AppHandle, menu_id: &str) {
@@ -312,24 +359,29 @@ fn handle_menu_event(app: &AppHandle, menu_id: &str) {
         "tray-show" => show_main_window(app),
         "tray-toggle-proxy" => {
             let enabled = !crate::proxy::proxy_state_snapshot().system_proxy_enabled;
-            match crate::proxy::proxy_set_system_proxy(
-                app.clone(),
-                app.state::<crate::app_state::AppState>(),
-                enabled,
-            ) {
-                Ok(_) => {
-                    let _ = refresh_tray_menu(app);
-                    emit_action(app, "toggle-proxy");
+            let app2 = app.clone();
+            tauri::async_runtime::spawn(async move {
+                match crate::proxy::proxy_set_system_proxy(
+                    app2.clone(),
+                    app2.state::<crate::app_state::AppState>(),
+                    enabled,
+                )
+                .await
+                {
+                    Ok(_) => {
+                        let _ = refresh_tray_menu(&app2);
+                        emit_action(&app2, "toggle-proxy");
+                    }
+                    Err(err) => {
+                        crate::logger::log_with_app(
+                            &app2,
+                            "WARN",
+                            "tray",
+                            &format!("托盘切换系统代理失败：{err}"),
+                        );
+                    }
                 }
-                Err(err) => {
-                    crate::logger::log_with_app(
-                        app,
-                        "WARN",
-                        "tray",
-                        &format!("托盘切换系统代理失败：{err}"),
-                    );
-                }
-            }
+            });
         }
         "tray-release-memory" => {
             let app2 = app.clone();
@@ -713,5 +765,28 @@ mod tests {
         assert_eq!(menu_id, "tray-plugin:useful.campus-auth:campus-reconnect");
         assert_eq!(tray_plugin_key_from_menu_id(&menu_id), Some(key));
         assert_eq!(tray_plugin_key_from_menu_id("tray-show"), None);
+    }
+
+    #[test]
+    fn embedded_tray_icon_has_real_pixels() {
+        let icon = embedded_tray_icon();
+        assert!(icon.width() > 0);
+        assert!(icon.height() > 0);
+        assert!(icon.rgba().iter().any(|byte| *byte != 0));
+    }
+
+    #[test]
+    fn webdav_toggle_checked_reflects_config() {
+        let plugins = builtin_plugins();
+        let mut config = AppConfig::default();
+        let entries = collect_visible_plugin_tray_items(&config, &plugins);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.action_id.as_deref() == Some("toggle-webdav"))
+            .expect("webdav toggle entry");
+        config.engine_settings.openlist.webdav_enabled = true;
+        assert!(tray_entry_checked(&config, entry));
+        config.engine_settings.openlist.webdav_enabled = false;
+        assert!(!tray_entry_checked(&config, entry));
     }
 }

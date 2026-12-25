@@ -25,6 +25,9 @@ pub const CONVERTER_PLUGIN_ID: &str = "useful.file-converter";
 pub const CONVERTER_TASK_EVENT: &str = "useful-tool://converter-task";
 pub const CONVERTER_QUEUE_EVENT: &str = "useful-tool://converter-queue";
 pub const E_PDF_UNSUPPORTED: &str = "E_UNSUPPORTED: PDF 输出需要 LaTeX 引擎，本版本未内置";
+pub const E_PDF_NO_TEXT_LAYER: &str =
+    "E_PDF_NO_TEXT_LAYER: 未检测到可编辑文字层，该 PDF 可能是扫描件，暂不支持 OCR";
+pub const E_PDF_ENCRYPTED: &str = "E_PDF_ENCRYPTED: PDF 已加密或受密码保护，无法提取文字";
 
 const STATUS_PENDING: &str = "pending";
 const STATUS_CONVERTING: &str = "converting";
@@ -176,15 +179,122 @@ pub fn kind_for_extension(ext: &str) -> &'static str {
     }
 }
 
+/// 统一能力映射使用的规范化目标 token（小写、无点）。
+const IMAGE_TARGET_TOKENS: &[&str] = &["png", "jpg", "webp", "bmp", "ico", "gif", "tiff"];
+const AUDIO_TARGET_TOKENS: &[&str] = &["mp3", "wav", "flac", "aac", "ogg"];
+const VIDEO_TARGET_TOKENS: &[&str] = &["mp4", "mkv", "webm", "gif"];
+const DOC_TARGET_TOKENS: &[&str] = &["html", "txt", "docx", "epub", "md"];
+const DATA_TARGET_TOKENS: &[&str] = &["json", "yaml", "toml", "csv"];
+const PDF_TARGET_TOKENS: &[&str] = &["txt", "md"];
+
+/// `converter_get_formats` 暴露给前端的全部输入扩展名。
+const SUPPORTED_INPUT_EXTENSIONS: &[&str] = &[
+    "pdf", "docx", "md", "markdown", "html", "htm", "txt", "epub", "doc", "odt", "rtf", "tex",
+    "latex", "rst", "org", "png", "jpg", "jpeg", "webp", "bmp", "ico", "gif", "tif", "tiff", "mp3",
+    "wav", "flac", "aac", "ogg", "m4a", "opus", "wma", "aif", "aiff", "alac", "mp4", "mkv", "webm",
+    "mov", "avi", "wmv", "flv", "m4v", "ts", "mpeg", "mpg", "3gp", "ogv", "json", "yaml", "yml",
+    "toml", "csv",
+];
+
+/// 源扩展名归一化：用于「排除自身」判断（jpeg/jpg、markdown/md 等同族）。
+fn canonical_format_key(ext: &str) -> String {
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    match lower.as_str() {
+        "jpeg" => "jpg".to_string(),
+        "markdown" => "md".to_string(),
+        "htm" => "html".to_string(),
+        "tif" => "tiff".to_string(),
+        "yml" => "yaml".to_string(),
+        "latex" => "tex".to_string(),
+        _ => lower,
+    }
+}
+
+fn is_doc_input_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "pdf"
+            | "docx"
+            | "md"
+            | "markdown"
+            | "html"
+            | "htm"
+            | "txt"
+            | "epub"
+            | "doc"
+            | "odt"
+            | "rtf"
+            | "tex"
+            | "latex"
+            | "rst"
+            | "org"
+    )
+}
+
+fn display_target_label(token: &str) -> String {
+    match token {
+        "md" => "Markdown".to_string(),
+        "jpg" => "JPG".to_string(),
+        "webp" => "WebP".to_string(),
+        "webm" => "WebM".to_string(),
+        "tiff" => "TIFF".to_string(),
+        "html" => "HTML".to_string(),
+        "png" => "PNG".to_string(),
+        "bmp" => "BMP".to_string(),
+        "ico" => "ICO".to_string(),
+        "gif" => "GIF".to_string(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
 pub fn suggested_targets_for_kind(kind: &str) -> Vec<String> {
     let targets: &[&str] = match kind {
-        "image" => &["PNG", "JPG", "WebP", "BMP", "ICO", "GIF", "TIFF"],
-        "audio" => &["MP3", "WAV", "FLAC", "AAC", "OGG"],
-        "video" => &["MP4", "MKV", "WebM", "GIF"],
-        "doc" => &["HTML", "TXT", "DOCX", "EPUB", "Markdown"],
-        _ => &["JSON", "YAML", "TOML", "CSV"],
+        "image" => IMAGE_TARGET_TOKENS,
+        "audio" => AUDIO_TARGET_TOKENS,
+        "video" => VIDEO_TARGET_TOKENS,
+        "doc" => DOC_TARGET_TOKENS,
+        _ => DATA_TARGET_TOKENS,
     };
-    targets.iter().map(|s| s.to_string()).collect()
+    targets
+        .iter()
+        .map(|token| display_target_label(token))
+        .collect()
+}
+
+/// 统一能力映射：给定输入扩展名，返回规范化目标 token 列表。
+///
+/// 规则与前端 `src/lib/converter-formats.ts` 的 `CONVERTER_TARGETS` 同源：
+/// - PDF 输入只允许纯本地文字提取到 TXT / Markdown（不含 OCR，也不允许 PDF 输出）；
+/// - 文档子集（docx/md/html/txt/epub 等）不输出 PDF；
+/// - 同一格式排除自身（jpeg≡jpg、markdown≡md、yml≡yaml、tif≡tiff、htm≡html）；
+/// - CSV → TOML 属于现有能力明确不支持的方向，不展示。
+pub fn allowed_targets_for_extension(ext: &str) -> Vec<&'static str> {
+    let raw = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    if raw == "pdf" {
+        return PDF_TARGET_TOKENS.to_vec();
+    }
+    let key = canonical_format_key(&raw);
+    let base: &[&str] = if is_image_ext(&raw) {
+        IMAGE_TARGET_TOKENS
+    } else if is_data_ext(&raw) {
+        DATA_TARGET_TOKENS
+    } else if kind_for_extension(&raw) == "audio" {
+        AUDIO_TARGET_TOKENS
+    } else if kind_for_extension(&raw) == "video" {
+        VIDEO_TARGET_TOKENS
+    } else if is_doc_input_ext(&raw) {
+        DOC_TARGET_TOKENS
+    } else {
+        return Vec::new();
+    };
+    let mut targets: Vec<&'static str> = base.iter().copied().filter(|t| *t != key).collect();
+    if key == "csv" {
+        targets.retain(|target| *target != "toml");
+    }
+    targets
 }
 
 fn is_image_ext(ext: &str) -> bool {
@@ -261,7 +371,12 @@ pub fn engine_for_conversion(from_ext: &str, target_format: &str) -> Result<&'st
         return Err(format!("E_UNSUPPORTED: 非法目标格式：{target_format}"));
     }
     if from == "pdf" {
-        return Err("E_UNSUPPORTED: PDF 输入暂不支持直接解析（需要 OCR 或专用 PDF 解析器）".into());
+        if target == "txt" || target == "md" {
+            return Ok("builtin");
+        }
+        return Err(format!(
+            "E_UNSUPPORTED: PDF 输入仅支持提取为 TXT 或 Markdown，当前 {from} → {target}"
+        ));
     }
     let src_kind = kind_for_extension(&from);
     match src_kind {
@@ -1110,6 +1225,110 @@ pub fn markdown_to_html(markdown: &str) -> String {
 }
 
 /* --------------------------------------------------------------------------
+C4. 内置 PDF 文字提取（纯本地文字层，无 OCR）
+-------------------------------------------------------------------------- */
+
+/// PDF 文本整理：统一换行、去掉分页符、压缩过多空行；保留段落空行与原始行结构。
+fn clean_pdf_page_text(raw: &str) -> String {
+    let normalized = raw
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\u{000C}', "\n")
+        .replace('\u{2028}', "\n")
+        .replace('\u{2029}', "\n");
+    let mut lines: Vec<&str> = Vec::new();
+    let mut pending_blank = false;
+    for line in normalized.split('\n') {
+        let trimmed = line.trim_end();
+        if trimmed.trim().is_empty() {
+            if !lines.is_empty() {
+                pending_blank = true;
+            }
+            continue;
+        }
+        if pending_blank {
+            lines.push("");
+            pending_blank = false;
+        }
+        lines.push(trimmed);
+    }
+    lines.join("\n").trim().to_string()
+}
+
+fn has_effective_text(text: &str) -> bool {
+    text.chars()
+        .any(|c| !c.is_whitespace() && !matches!(c, '\u{0000}' | '\u{000C}' | '\u{FFFD}'))
+}
+
+/// 将 pdf-extract 的错误分类为稳定的产品错误码；加密/密码保护不 panic。
+fn classify_pdf_extract_error(err: &pdf_extract::OutputError) -> String {
+    let encrypted = match err {
+        pdf_extract::OutputError::PdfError(inner) => match inner {
+            pdf_extract::Error::AlreadyEncrypted
+            | pdf_extract::Error::InvalidPassword
+            | pdf_extract::Error::Decryption(_)
+            | pdf_extract::Error::UnsupportedSecurityHandler(_) => true,
+            other => {
+                let text = other.to_string().to_ascii_lowercase();
+                text.contains("encrypt") || text.contains("password")
+            }
+        },
+        other => {
+            let text = other.to_string().to_ascii_lowercase();
+            text.contains("encrypt") || text.contains("password")
+        }
+    };
+    if encrypted {
+        E_PDF_ENCRYPTED.to_string()
+    } else {
+        format!("E_PDF_PARSE: 无法解析 PDF：{err}")
+    }
+}
+
+fn extract_pdf_pages(input: &Path) -> Result<Vec<String>, String> {
+    let bytes = std::fs::read(input)
+        .map_err(|e| format!("E_READ_INPUT: 无法读取 PDF {}：{e}", input.display()))?;
+    if bytes.is_empty() {
+        return Err("E_PDF_PARSE: PDF 文件为空".into());
+    }
+    let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pdf_extract::extract_text_from_mem_by_pages(&bytes)
+    }))
+    .map_err(|_| "E_PDF_PARSE: PDF 解析器异常终止（文件可能损坏）".to_string())?;
+    let pages = extracted.map_err(|e| classify_pdf_extract_error(&e))?;
+    Ok(pages
+        .into_iter()
+        .map(|page| clean_pdf_page_text(&page))
+        .collect())
+}
+
+/// PDF → TXT / Markdown。纯本地文字层提取；Markdown 按页使用 `\n\n---\n\n` 分隔。
+pub fn convert_pdf_file(input: &Path, output: &Path, target_format: &str) -> Result<(), String> {
+    let target = normalize_target_format(target_format);
+    if !matches!(target.as_str(), "txt" | "md") {
+        return Err(format!(
+            "E_UNSUPPORTED: PDF 输入仅支持提取为 TXT 或 Markdown，当前目标：{target_format}"
+        ));
+    }
+    let pages = extract_pdf_pages(input)?;
+    let non_empty: Vec<&str> = pages
+        .iter()
+        .map(String::as_str)
+        .filter(|page| has_effective_text(page))
+        .collect();
+    if non_empty.is_empty() {
+        return Err(E_PDF_NO_TEXT_LAYER.to_string());
+    }
+    let mut content = if target == "md" {
+        non_empty.join("\n\n---\n\n")
+    } else {
+        non_empty.join("\n\n")
+    };
+    content.push('\n');
+    write_output_bytes(output, content.as_bytes())
+}
+
+/* --------------------------------------------------------------------------
 B. 内置转换总入口
 -------------------------------------------------------------------------- */
 
@@ -1147,7 +1366,9 @@ pub fn convert_builtin(
             write_output_bytes(output, converted.as_bytes())
         }
         "doc" => {
-            if is_markdown_ext(&from) && target == "html" {
+            if from == "pdf" {
+                convert_pdf_file(input, output, &target)
+            } else if is_markdown_ext(&from) && target == "html" {
                 let content = std::fs::read_to_string(input).map_err(|e| {
                     format!(
                         "E_READ_INPUT: 无法读取输入文件 {}（需 UTF-8）：{e}",
@@ -2267,16 +2488,37 @@ pub fn converter_probe_paths(paths: Vec<String>) -> Vec<ConverterFileInfo> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| trimmed.to_string());
+        let targets = allowed_targets_for_extension(&ext);
+        let suggested_targets = if targets.is_empty() {
+            suggested_targets_for_kind(kind)
+        } else {
+            targets
+                .iter()
+                .map(|token| display_target_label(token))
+                .collect()
+        };
         out.push(ConverterFileInfo {
             path: trimmed.to_string(),
             name,
             ext: ext.clone(),
             kind: kind.to_string(),
             size_bytes: meta.len(),
-            suggested_targets: suggested_targets_for_kind(kind),
+            suggested_targets,
         });
     }
     out
+}
+
+#[tauri::command]
+pub fn converter_get_formats() -> serde_json::Value {
+    let mut formats = serde_json::Map::new();
+    for ext in SUPPORTED_INPUT_EXTENSIONS {
+        formats.insert(
+            (*ext).to_string(),
+            serde_json::json!(allowed_targets_for_extension(ext)),
+        );
+    }
+    serde_json::Value::Object(formats)
 }
 
 #[tauri::command]
@@ -3552,6 +3794,63 @@ mod tests {
         (rgba.width(), rgba.height(), rgba.into_raw())
     }
 
+    /// 构造最小合法文本 PDF（Helvetica + 每页一行 ASCII 文本），用于离线闭环测试。
+    fn build_text_pdf(pages: &[&str]) -> Vec<u8> {
+        let page_count = pages.len().max(1);
+        let font_id = 3 + page_count * 2;
+        let kids: Vec<String> = (0..page_count)
+            .map(|index| format!("{} 0 R", 3 + index * 2))
+            .collect();
+        let mut objects: Vec<String> = Vec::new();
+        objects.push("<< /Type /Catalog /Pages 2 0 R >>".to_string());
+        objects.push(format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            page_count
+        ));
+        for (index, text) in pages.iter().enumerate() {
+            let content_id = 4 + index * 2;
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {content_id} 0 R >>"
+            ));
+            let escaped = text
+                .replace('\\', "\\\\")
+                .replace('(', "\\(")
+                .replace(')', "\\)");
+            let content = format!("BT /F1 24 Tf 72 720 Td ({escaped}) Tj ET");
+            objects.push(format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                content
+            ));
+        }
+        objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string());
+
+        let mut pdf: Vec<u8> = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+        let mut offsets = Vec::with_capacity(objects.len());
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, object).as_bytes());
+        }
+        let xref_start = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+                objects.len() + 1,
+                xref_start
+            )
+            .as_bytes(),
+        );
+        pdf
+    }
+
     #[test]
     fn png_to_webp_lossless_and_webp_to_png_pixels_equal() {
         let dir = temp_dir("webp");
@@ -4127,7 +4426,105 @@ fn main() { println!("<script>alert(1)</script>"); }
         assert_eq!(engine_for_conversion("mp3", "flac").unwrap(), "ffmpeg");
         assert!(engine_for_conversion("png", "mp3").is_err());
         assert!(engine_for_conversion("pdf", "html").is_err());
+        assert_eq!(engine_for_conversion("pdf", "txt").unwrap(), "builtin");
+        assert_eq!(engine_for_conversion("pdf", "markdown").unwrap(), "builtin");
+        assert!(engine_for_conversion("pdf", "docx").is_err());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn allowed_targets_mapping_covers_pdf_and_document_subset() {
+        assert_eq!(allowed_targets_for_extension("pdf"), vec!["txt", "md"]);
+        assert_eq!(allowed_targets_for_extension(".PDF"), vec!["txt", "md"]);
+
+        let docx = allowed_targets_for_extension("docx");
+        assert!(!docx.contains(&"pdf"));
+        assert!(!docx.contains(&"docx"));
+        assert!(docx.contains(&"html"));
+        assert!(docx.contains(&"md"));
+
+        let markdown = allowed_targets_for_extension("markdown");
+        assert!(!markdown.contains(&"pdf"));
+        assert!(!markdown.contains(&"md"));
+        assert!(markdown.contains(&"html"));
+        assert_eq!(
+            allowed_targets_for_extension("jpeg"),
+            allowed_targets_for_extension("jpg")
+        );
+        assert!(!allowed_targets_for_extension("jpg").contains(&"jpg"));
+        assert!(!allowed_targets_for_extension("csv").contains(&"toml"));
+        assert!(!allowed_targets_for_extension("unknown-ext").contains(&"pdf"));
+    }
+
+    #[test]
+    fn converter_formats_command_exposes_pdf_and_documents() {
+        let formats = converter_get_formats();
+        assert_eq!(formats["pdf"], serde_json::json!(["txt", "md"]));
+        let docx = formats["docx"].as_array().unwrap();
+        assert!(!docx.iter().any(|value| value == "pdf"));
+        assert!(!docx.iter().any(|value| value == "docx"));
+        assert!(formats["mp4"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value.as_str() == Some("webm")));
+    }
+
+    #[test]
+    fn pdf_text_layer_extracts_to_txt_and_markdown() {
+        let dir = temp_dir("pdf-text");
+        let pdf = dir.join("sample.pdf");
+        fs::write(&pdf, build_text_pdf(&["Hello PDF", "Second page"])).unwrap();
+
+        let txt = dir.join("sample.txt");
+        convert_builtin(&pdf, &txt, &request(&pdf, "TXT")).unwrap();
+        let txt_text = fs::read_to_string(&txt).unwrap();
+        assert!(txt_text.contains("Hello PDF"));
+        assert!(txt_text.contains("Second page"));
+        assert!(!txt_text.contains("---"));
+
+        let md = dir.join("sample.md");
+        convert_builtin(&pdf, &md, &request(&pdf, "Markdown")).unwrap();
+        let md_text = fs::read_to_string(&md).unwrap();
+        assert!(md_text.contains("Hello PDF"));
+        assert!(md_text.contains("Second page"));
+        assert!(md_text.contains("\n\n---\n\n"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pdf_without_text_layer_is_rejected_without_empty_output() {
+        let dir = temp_dir("pdf-empty");
+        let pdf = dir.join("scan.pdf");
+        fs::write(&pdf, build_text_pdf(&[""])).unwrap();
+        let output = dir.join("scan.txt");
+        let err = convert_builtin(&pdf, &output, &request(&pdf, "txt")).unwrap_err();
+        assert_eq!(err, E_PDF_NO_TEXT_LAYER);
+        assert!(!output.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pdf_encrypted_errors_classify_to_stable_code() {
+        use pdf_extract::{Error as PdfError, OutputError};
+        assert_eq!(
+            classify_pdf_extract_error(&OutputError::PdfError(PdfError::InvalidPassword)),
+            E_PDF_ENCRYPTED
+        );
+        assert_eq!(
+            classify_pdf_extract_error(&OutputError::PdfError(PdfError::AlreadyEncrypted)),
+            E_PDF_ENCRYPTED
+        );
+        assert_eq!(
+            classify_pdf_extract_error(&OutputError::PdfError(
+                PdfError::UnsupportedSecurityHandler(vec![1, 2, 3])
+            )),
+            E_PDF_ENCRYPTED
+        );
+        let parse = classify_pdf_extract_error(&OutputError::PdfError(PdfError::Syntax(
+            "not a pdf".into(),
+        )));
+        assert!(parse.starts_with("E_PDF_PARSE"));
     }
 
     #[test]
@@ -4252,11 +4649,11 @@ fn main() { println!("<script>alert(1)</script>"); }
             assert_eq!(info.size_bytes, 10);
             assert_eq!(info.ext, extension_lower(Path::new(name)));
             let expected = match kind {
-                "image" => vec!["PNG", "JPG", "WebP", "BMP", "ICO", "GIF", "TIFF"],
-                "audio" => vec!["MP3", "WAV", "FLAC", "AAC", "OGG"],
-                "video" => vec!["MP4", "MKV", "WebM", "GIF"],
-                "doc" => vec!["HTML", "TXT", "DOCX", "EPUB", "Markdown"],
-                _ => vec!["JSON", "YAML", "TOML", "CSV"],
+                "image" => vec!["JPG", "WebP", "BMP", "ICO", "GIF", "TIFF"],
+                "audio" => vec!["WAV", "FLAC", "AAC", "OGG"],
+                "video" => vec!["MKV", "WebM", "GIF"],
+                "doc" => vec!["HTML", "TXT", "EPUB", "Markdown"],
+                _ => vec!["YAML", "TOML", "CSV"],
             };
             assert_eq!(info.suggested_targets, expected);
         }
