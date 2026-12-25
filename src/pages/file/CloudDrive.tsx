@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronRight,
   Cloud,
@@ -14,10 +14,13 @@ import {
   FolderOpen,
   HardDrive,
   Link2,
+  Play,
   Plus,
   RefreshCw,
+  RotateCw,
   Search,
   Server,
+  Square,
 } from 'lucide-react'
 import {
   Badge,
@@ -35,9 +38,10 @@ import {
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
 import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
+import { bridge, isTauri, type CloudDriveState, type CloudFileItem, type CloudStorage } from '../../lib/bridge'
 
-type MountProvider = 'aliyun' | 'baidu' | 'onedrive' | 'local' | 'webdav'
-type MountStatus = 'online' | 'syncing'
+type MountProvider = 'aliyun' | 'baidu' | 'onedrive' | 'local' | 'webdav' | 'other'
+type MountStatus = 'online' | 'syncing' | 'offline'
 
 interface Mount {
   id: string
@@ -47,6 +51,7 @@ interface Mount {
   status: MountStatus
   usedGB: number
   totalGB: number
+  mountPath?: string
 }
 
 interface FileNode {
@@ -55,6 +60,7 @@ interface FileNode {
   size: string
   date: string
   children?: FileNode[]
+  path?: string
 }
 
 const INITIAL_MOUNTS: Mount[] = [
@@ -151,11 +157,67 @@ const CAPACITY_BY_TYPE: Record<string, number> = {
 const WEBDAV_ADDRESS = 'http://127.0.0.1:5244'
 
 function fmtCapacity(gb: number): string {
-  if (gb >= 1024) {
-    const v = gb / 1024
-    return `${Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1)} TB`
+  if (!Number.isFinite(gb)) return '—'
+  const value = gb >= 1024 ? gb / 1024 : gb
+  const unit = gb >= 1024 ? 'TB' : 'GB'
+  return `${Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1)} ${unit}`
+}
+
+function fmtBytes(bytes: number): string {
+  if (!bytes) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let index = 0
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024
+    index += 1
   }
-  return `${gb} GB`
+  return `${value >= 100 || index === 0 ? Math.round(value) : value.toFixed(1)} ${units[index]}`
+}
+
+function inferProvider(driver: string): MountProvider {
+  const normalized = driver.toLowerCase()
+  if (normalized.includes('aliyun') || normalized.includes('aliyundrive')) return 'aliyun'
+  if (normalized.includes('baidu')) return 'baidu'
+  if (normalized.includes('onedrive')) return 'onedrive'
+  if (normalized.includes('webdav')) return 'webdav'
+  if (normalized.includes('local')) return 'local'
+  return 'other'
+}
+
+function mapCloudStorage(storage: CloudStorage): Mount {
+  const driver = storage.driver || '未知驱动'
+  const status: MountStatus = storage.disabled
+    ? 'offline'
+    : storage.status === 'work' || storage.status === 'online'
+      ? 'online'
+      : 'syncing'
+  return {
+    id: storage.id,
+    name: storage.remark.trim() || storage.mountPath,
+    kind: driver,
+    provider: inferProvider(driver),
+    status,
+    usedGB: storage.usedSpace / 1024 ** 3,
+    totalGB: storage.totalSpace / 1024 ** 3,
+    mountPath: storage.mountPath,
+  }
+}
+
+function mapCloudFile(item: CloudFileItem): FileNode {
+  return {
+    name: item.name,
+    kind: item.isDir ? 'folder' : 'file',
+    size: item.isDir ? '' : fmtBytes(item.size),
+    date: item.modified ? item.modified.replace('T', ' ').slice(0, 16) : '—',
+    path: item.path,
+  }
+}
+
+function joinPath(base: string, relative: string): string {
+  const head = base.replace(/\/+$/, '')
+  const tail = relative.replace(/^\/+/, '')
+  return head ? `${head}/${tail}` : `/${tail}`
 }
 
 function copyText(text: string) {
@@ -185,46 +247,199 @@ function FileGlyph({ node }: { node: FileNode }) {
 }
 
 export function CloudDrive() {
+  const realMode = isTauri()
   const { toast } = useApp()
-  const [mounts, setMounts] = useState<Mount[]>(INITIAL_MOUNTS)
-  const [activeId, setActiveId] = useState('ali')
+  const [demoMounts, setDemoMounts] = useState<Mount[]>(INITIAL_MOUNTS)
+  const [realMounts, setRealMounts] = useState<Mount[]>([])
+  const [activeId, setActiveId] = useState(realMode ? '' : 'ali')
   const [trail, setTrail] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [webdavOn, setWebdavOn] = useState(true)
   const [addOpen, setAddOpen] = useState(false)
-  const [newType, setNewType] = useState<string>('阿里云盘')
-  const [newName, setNewName] = useState('我的阿里云盘')
-  const [newPath, setNewPath] = useState('/')
+  const [newType, setNewType] = useState<string>(() => (realMode ? '本地目录' : '阿里云盘'))
+  const [newName, setNewName] = useState(() => (realMode ? '我的本地目录' : '我的阿里云盘'))
+  const [newPath, setNewPath] = useState(() => (realMode ? '/本地目录' : '/'))
+  const [newLocalPath, setNewLocalPath] = useState('')
   const [readOnly, setReadOnly] = useState(true)
+  const [cloudState, setCloudState] = useState<CloudDriveState | null>(null)
+  const [serverBusy, setServerBusy] = useState(false)
+  const [realPath, setRealPath] = useState('')
+  const [realNodes, setRealNodes] = useState<FileNode[]>([])
+  const [realTotal, setRealTotal] = useState(0)
+  const [realProvider, setRealProvider] = useState('')
+  const [realReadOnly, setRealReadOnly] = useState(false)
+  const [realLoading, setRealLoading] = useState(false)
+  const loadSeq = useRef(0)
+
+  const mounts = realMode ? realMounts : demoMounts
 
   const activeMount = mounts.find((m) => m.id === activeId) ?? mounts[0]
 
+  const applyMounts = useCallback((list: CloudStorage[]) => {
+    const mapped = list.map(mapCloudStorage)
+    setRealMounts(mapped)
+    setActiveId((prev) => (mapped.some((m) => m.id === prev) ? prev : mapped[0]?.id ?? ''))
+  }, [])
+
+  const reloadMounts = useCallback(async () => {
+    applyMounts(await bridge.cloud.listMounts())
+  }, [applyMounts])
+
+  useEffect(() => {
+    if (!realMode) return
+    let active = true
+    let stop: (() => void) | undefined
+    const apply = (state: CloudDriveState) => {
+      if (!active) return
+      setCloudState(state)
+      if (state.running) {
+        void reloadMounts().catch(() => undefined)
+      } else {
+        setRealMounts([])
+        setRealNodes([])
+        setRealTotal(0)
+        setActiveId('')
+        setRealPath('')
+      }
+    }
+    void bridge.cloud
+      .getState()
+      .then(apply)
+      .catch((err: unknown) => {
+        if (active) toast(`读取 OpenList 状态失败：${String(err)}`, 'error')
+      })
+    void bridge.cloud
+      .onStatus(apply)
+      .then((off) => (stop = off))
+      .catch(() => undefined)
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [realMode, reloadMounts, toast])
+
+  useEffect(() => {
+    if (!realMode) return
+    if (!activeMount) {
+      setRealPath('')
+      return
+    }
+    setRealPath(activeMount.mountPath ?? '')
+  }, [realMode, activeId, activeMount?.mountPath])
+
+  const loadRealDir = useCallback(
+    async (path: string, refresh = false): Promise<boolean> => {
+      if (!realMode || !path) return false
+      const keyword = query.trim()
+      const seq = ++loadSeq.current
+      setRealLoading(true)
+      try {
+        if (keyword) {
+          const result = await bridge.cloud.search({ keyword, path, page: 1, perPage: 100 })
+          if (seq !== loadSeq.current) return false
+          setRealNodes(result.content.map(mapCloudFile))
+          setRealTotal(result.total)
+        } else {
+          const result = await bridge.cloud.listDir({ path, page: 1, perPage: 100, refresh })
+          if (seq !== loadSeq.current) return false
+          setRealNodes(result.content.map(mapCloudFile))
+          setRealTotal(result.total)
+          setRealProvider(result.provider)
+          setRealReadOnly(result.readOnly)
+        }
+        return true
+      } catch (err) {
+        if (seq === loadSeq.current) {
+          toast(`读取目录失败：${String(err)}`, 'error')
+          setRealNodes([])
+          setRealTotal(0)
+        }
+        return false
+      } finally {
+        if (seq === loadSeq.current) setRealLoading(false)
+      }
+    },
+    [realMode, query, toast],
+  )
+
+  useEffect(() => {
+    if (!realMode || !realPath || !cloudState?.running) return
+    const timer = window.setTimeout(() => {
+      void loadRealDir(realPath)
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [realMode, realPath, cloudState?.running, loadRealDir])
+
   const currentNodes = useMemo(() => {
+    if (realMode) return realNodes
     let nodes = FILE_TREE
     for (const name of trail) {
       const folder = nodes.find((n) => n.name === name && n.kind === 'folder')
       nodes = folder?.children ?? []
     }
     return nodes
-  }, [trail])
+  }, [realMode, realNodes, trail])
 
   const visibleNodes = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (!q) return currentNodes
+    if (!q || realMode) return currentNodes
     return currentNodes.filter((n) => n.name.toLowerCase().includes(q))
-  }, [currentNodes, query])
+  }, [currentNodes, query, realMode])
+
+  const realSegments = useMemo(() => {
+    if (!realMode || !realPath) return []
+    const base = activeMount?.mountPath ?? ''
+    const relative = base && realPath.startsWith(base) ? realPath.slice(base.length) : realPath
+    return relative.split('/').filter(Boolean)
+  }, [realMode, realPath, activeMount?.mountPath])
+
+  const breadcrumbItems = realMode
+    ? [
+        {
+          label: activeMount?.name ?? '根目录',
+          active: realSegments.length === 0,
+          onClick: () => setRealPath(activeMount?.mountPath ?? ''),
+        },
+        ...realSegments.map((segment, index) => ({
+          label: segment,
+          active: index === realSegments.length - 1,
+          onClick: () => setRealPath(joinPath(activeMount?.mountPath ?? '', realSegments.slice(0, index + 1).join('/'))),
+        })),
+      ]
+    : [
+        { label: activeMount?.name ?? '根目录', active: trail.length === 0, onClick: () => setTrail([]) },
+        ...trail.map((name, index) => ({
+          label: name,
+          active: index === trail.length - 1,
+          onClick: () => setTrail(trail.slice(0, index + 1)),
+        })),
+      ]
+
+  const webdavActive = realMode ? Boolean(cloudState?.webdavEnabled) : webdavOn
+  const webdavAddress = realMode ? cloudState?.webdavUrl || cloudState?.listenUrl || WEBDAV_ADDRESS : WEBDAV_ADDRESS
+  const webdavPort = realMode ? cloudState?.port ?? 5244 : 5244
 
   const totalGB = mounts.reduce((sum, m) => sum + m.totalGB, 0)
   const usedGB = mounts.reduce((sum, m) => sum + m.usedGB, 0)
   const usagePct = totalGB > 0 ? Math.round((usedGB / totalGB) * 100) : 0
   const onlineCount = mounts.filter((m) => m.status === 'online').length
-  const syncingCount = mounts.length - onlineCount
+  const syncingCount = mounts.filter((m) => m.status === 'syncing').length
+  const offlineCount = mounts.filter((m) => m.status === 'offline').length
   const folderCount = currentNodes.filter((n) => n.kind === 'folder').length
   const fileCount = currentNodes.length - folderCount
 
   const overview = [
     { label: '已挂载', value: String(mounts.length), sub: '个存储源' },
-    { label: '在线挂载', value: `${onlineCount} / ${mounts.length}`, sub: syncingCount > 0 ? `${syncingCount} 个同步中` : '全部在线' },
+    {
+      label: '在线挂载',
+      value: `${onlineCount} / ${mounts.length}`,
+      sub:
+        syncingCount > 0 || offlineCount > 0
+          ? [syncingCount > 0 ? `${syncingCount} 个同步中` : '', offlineCount > 0 ? `${offlineCount} 个离线` : '']
+              .filter(Boolean)
+              .join(' · ')
+          : '全部在线',
+    },
     { label: '总容量', value: fmtCapacity(totalGB), sub: 'OpenList 聚合' },
     { label: '已用空间', value: `${usagePct}%`, sub: fmtCapacity(usedGB) },
   ]
@@ -233,18 +448,78 @@ export function CloudDrive() {
     setActiveId(id)
     setTrail([])
     setQuery('')
+    if (realMode) {
+      const mount = mounts.find((m) => m.id === id)
+      setRealPath(mount?.mountPath ?? '')
+    }
   }
 
   const enterFolder = (node: FileNode) => {
     if (node.kind !== 'folder') return
+    if (realMode) {
+      if (node.path) setRealPath(node.path)
+      setQuery('')
+      return
+    }
     setTrail((prev) => [...prev, node.name])
     setQuery('')
   }
 
   const copyDirectLink = (node: FileNode) => {
+    if (realMode) {
+      if (!node.path) {
+        toast('无法定位该文件的网盘路径', 'warning')
+        return
+      }
+      void bridge.cloud
+        .getLink(node.path)
+        .then((link) => {
+          copyText(link.rawUrl)
+          toast(`已复制直链：${node.name}`, 'success')
+        })
+        .catch((err: unknown) => toast(`获取直链失败：${String(err)}`, 'error'))
+      return
+    }
     const link = `https://drive.useful-tool.local/${activeMount.id}/${[...trail, node.name].join('/')}`
     copyText(link)
     toast(`已复制直链：${node.name}`, 'success')
+  }
+
+  const runServerAction = async (action: 'start' | 'stop' | 'restart') => {
+    setServerBusy(true)
+    try {
+      const state =
+        action === 'start'
+          ? await bridge.cloud.start()
+          : action === 'stop'
+            ? await bridge.cloud.stop()
+            : await bridge.cloud.restart()
+      setCloudState(state)
+      if (state.running) {
+        await reloadMounts().catch(() => undefined)
+        toast(action === 'start' ? 'OpenList 已启动' : 'OpenList 已重启', 'success')
+      } else {
+        setRealMounts([])
+        setRealNodes([])
+        setRealTotal(0)
+        setActiveId('')
+        setRealPath('')
+        toast('OpenList 已停止', 'info')
+      }
+    } catch (err) {
+      toast(`OpenList ${action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启'}失败：${String(err)}`, 'error')
+    } finally {
+      setServerBusy(false)
+    }
+  }
+
+  const pickLocalPath = () => {
+    void bridge.app
+      .pickDirectory(newLocalPath || undefined)
+      .then((picked) => {
+        if (picked) setNewLocalPath(picked)
+      })
+      .catch(() => undefined)
   }
 
   const handleAddMount = () => {
@@ -253,13 +528,45 @@ export function CloudDrive() {
       toast('请先填写挂载名称', 'warning')
       return
     }
+    if (realMode) {
+      if (!newLocalPath.trim()) {
+        toast('请先选择本地目录', 'warning')
+        return
+      }
+      if (!newPath.trim()) {
+        toast('请填写挂载路径', 'warning')
+        return
+      }
+      void bridge.cloud
+        .addLocalMount({
+          name,
+          mountPath: newPath.trim(),
+          localPath: newLocalPath.trim(),
+          readOnly,
+        })
+        .then((storage) => {
+          toast(`已添加本地挂载「${name}」`, 'success')
+          setAddOpen(false)
+          setNewName('')
+          setNewPath(realMode ? '/本地目录' : '/')
+          setNewLocalPath('')
+          void reloadMounts()
+            .then(() => {
+              setActiveId(storage.id)
+              setRealPath(storage.mountPath)
+            })
+            .catch(() => undefined)
+        })
+        .catch((err: unknown) => toast(`添加挂载失败：${String(err)}`, 'error'))
+      return
+    }
     if (mounts.some((m) => m.name === name)) {
       toast(`已存在同名挂载「${name}」，请换一个名称`, 'warning')
       return
     }
     const id = `custom-${Date.now()}`
     const provider = PROVIDER_BY_TYPE[newType] ?? 'local'
-    setMounts((prev) => [
+    setDemoMounts((prev) => [
       ...prev,
       {
         id,
@@ -296,6 +603,50 @@ export function CloudDrive() {
           </>
         }
       />
+
+      {realMode && (
+        <Card className="mb-4 flex flex-wrap items-center gap-4 px-5 py-3.5" data-testid="cloud-server-status">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary">
+            <Server className="h-5 w-5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <h2 className="type-title-sm text-ink">OpenList 服务</h2>
+              <Badge tone={cloudState?.running ? 'success' : cloudState?.installed === false ? 'outline' : 'outline'} dot={Boolean(cloudState?.running)}>
+                {cloudState?.running ? '运行中' : cloudState?.installed === false ? '未安装' : '未运行'}
+              </Badge>
+              {cloudState?.version && <span className="text-[11.5px] text-muted-soft">v{cloudState.version}</span>}
+            </div>
+            <p className="mt-0.5 truncate text-[12px] text-muted">
+              端口 <span className="ut-tnum text-ink">{cloudState?.port ?? '—'}</span>
+              {' · '}
+              {cloudState?.listenUrl || '—'}
+              {' · '}WebDAV {cloudState?.webdavEnabled ? '已开启' : '已关闭'}
+              {cloudState?.webdavUrl ? ` · ${cloudState.webdavUrl}` : ''}
+            </p>
+            {cloudState?.lastError && <p className="mt-0.5 truncate text-[11.5px] text-error">{cloudState.lastError}</p>}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {!cloudState?.running ? (
+              <Button variant="primary" size="sm" disabled={serverBusy} onClick={() => void runServerAction('start')}>
+                <Play className="h-3.5 w-3.5" />
+                启动服务
+              </Button>
+            ) : (
+              <>
+                <Button variant="secondary" size="sm" disabled={serverBusy} onClick={() => void runServerAction('restart')}>
+                  <RotateCw className="h-3.5 w-3.5" />
+                  重启
+                </Button>
+                <Button variant="ghost" size="sm" disabled={serverBusy} onClick={() => void runServerAction('stop')}>
+                  <Square className="h-3.5 w-3.5" />
+                  停止
+                </Button>
+              </>
+            )}
+          </div>
+        </Card>
+      )}
 
       <section className="mb-4 grid grid-cols-4 gap-4" aria-label="网盘概览">
         {overview.map((o) => (
@@ -349,8 +700,10 @@ export function CloudDrive() {
                         <span className="block truncate text-[11px] text-muted-soft">{m.kind}</span>
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
-                        <StatusDot color={m.status === 'online' ? 'success' : 'warning'} />
-                        <span className="text-[11px] text-muted">{m.status === 'online' ? '在线' : '同步中'}</span>
+                        <StatusDot color={m.status === 'online' ? 'success' : m.status === 'syncing' ? 'warning' : 'muted'} />
+                        <span className="text-[11px] text-muted">
+                          {m.status === 'online' ? '在线' : m.status === 'syncing' ? '同步中' : '离线'}
+                        </span>
                       </span>
                     </span>
                     <span className="mt-2.5 block">
@@ -371,7 +724,7 @@ export function CloudDrive() {
               <Plus className="h-3.5 w-3.5" />
               添加挂载
             </Button>
-            <p className="mt-3 text-center text-[11px] text-muted-soft">由 OpenList 内核统一代理 · v4.1.0</p>
+            <p className="mt-3 text-center text-[11px] text-muted-soft">由 OpenList 内核统一代理 · v4.2.10</p>
           </Card>
         </aside>
 
@@ -395,39 +748,43 @@ export function CloudDrive() {
                 </div>
                 <Button
                   variant="secondary"
-                  onClick={() => toast('已刷新目录 · 内容已是最新（原型演示）', 'info')}
+                  disabled={realMode && (realLoading || !cloudState?.running)}
+                  onClick={() => {
+                    if (realMode) {
+                      void loadRealDir(realPath, true).then((ok) => {
+                        if (ok) toast('已刷新目录', 'success')
+                      })
+                      return
+                    }
+                    toast('已刷新目录 · 内容已是最新（原型演示）', 'info')
+                  }}
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  刷新
+                  <RefreshCw className={cn('h-3.5 w-3.5', realLoading && 'animate-spin')} />
+                  {realLoading ? '刷新中…' : '刷新'}
                 </Button>
               </div>
             </div>
 
             <div className="flex items-center justify-between gap-3 border-b border-hairline-soft bg-surface-soft px-5 py-2.5">
               <nav aria-label="面包屑" className="flex min-w-0 items-center gap-1 text-[13px]">
-                <button
-                  type="button"
-                  onClick={() => setTrail([])}
-                  className={cn('truncate hover:text-ink', trail.length === 0 ? 'font-medium text-ink' : 'text-muted')}
-                >
-                  {activeMount.name}
-                </button>
-                {trail.map((name, i) => (
-                  <span key={`${name}-${i}`} className="flex items-center gap-1">
-                    <ChevronRight className="h-3.5 w-3.5 text-muted-soft" />
+                {breadcrumbItems.map((crumb, index) => (
+                  <span key={`${crumb.label}-${index}`} className="flex items-center gap-1">
+                    {index > 0 && <ChevronRight className="h-3.5 w-3.5 text-muted-soft" />}
                     <button
                       type="button"
-                      onClick={() => setTrail(trail.slice(0, i + 1))}
-                      className={i === trail.length - 1 ? 'font-medium text-ink' : 'text-muted hover:text-ink'}
+                      onClick={crumb.onClick}
+                      className={cn('truncate hover:text-ink', crumb.active ? 'font-medium text-ink' : 'text-muted')}
                     >
-                      {name}
+                      {crumb.label}
                     </button>
                   </span>
                 ))}
-                {trail.length === 0 && <span className="ml-1 text-[11px] text-muted-soft">根目录</span>}
+                {breadcrumbItems.length <= 1 && <span className="ml-1 text-[11px] text-muted-soft">根目录</span>}
               </nav>
               <span className="shrink-0 text-[12px] text-muted-soft">
-                {activeMount.name} · {fmtCapacity(activeMount.usedGB)} / {fmtCapacity(activeMount.totalGB)}
+                {activeMount
+                  ? `${activeMount.name} · ${fmtCapacity(activeMount.usedGB)} / ${fmtCapacity(activeMount.totalGB)}`
+                  : '未选择挂载'}
               </span>
             </div>
 
@@ -449,9 +806,9 @@ export function CloudDrive() {
                 </tr>
               </thead>
               <tbody>
-                {visibleNodes.map((node) => (
+                {visibleNodes.map((node, nodeIndex) => (
                   <tr
-                    key={node.name}
+                    key={`${node.path ?? node.name}-${nodeIndex}`}
                     onClick={() => enterFolder(node)}
                     className={cn(
                       'border-b border-hairline-soft transition-colors last:border-b-0 hover:bg-surface-soft',
@@ -468,7 +825,7 @@ export function CloudDrive() {
                       </span>
                     </td>
                     <td className="ut-tnum px-4 py-2.5 text-right text-[12.5px] text-muted">
-                      {node.kind === 'folder' ? `${node.children?.length ?? 0} 项` : node.size}
+                      {node.kind === 'folder' ? (node.children ? `${node.children.length} 项` : '文件夹') : node.size}
                     </td>
                     <td className="ut-tnum whitespace-nowrap px-4 py-2.5 text-[12.5px] text-muted">{node.date}</td>
                     <td className="px-5 py-2.5 text-right">
@@ -503,10 +860,18 @@ export function CloudDrive() {
                 {visibleNodes.length === 0 && (
                   <tr>
                     <td colSpan={4} className="px-5 py-12 text-center text-[13px] text-muted">
-                      没有找到匹配「{query}」的文件
-                      <button type="button" onClick={() => setQuery('')} className="ml-2 text-primary hover:underline">
-                        清空搜索
-                      </button>
+                      {realMode && !cloudState?.running ? (
+                        'OpenList 未运行，请先启动服务后浏览云端目录'
+                      ) : query ? (
+                        <>
+                          没有找到匹配「{query}」的文件
+                          <button type="button" onClick={() => setQuery('')} className="ml-2 text-primary hover:underline">
+                            清空搜索
+                          </button>
+                        </>
+                      ) : (
+                        '当前目录为空'
+                      )}
                     </td>
                   </tr>
                 )}
@@ -515,9 +880,12 @@ export function CloudDrive() {
 
             <div className="flex items-center justify-between border-t border-hairline-soft px-5 py-2.5 text-[12px] text-muted">
               <span>
-                共 {currentNodes.length} 项 · {folderCount} 个文件夹 · {fileCount} 个文件
+                共 {realMode ? realTotal : currentNodes.length} 项 · {folderCount} 个文件夹 · {fileCount} 个文件
+                {realMode && realProvider ? ` · ${realProvider}` : ''}
               </span>
-              <span className="text-muted-soft">{query ? `筛选出 ${visibleNodes.length} 项` : '按名称排序'}</span>
+              <span className="text-muted-soft">
+                {query ? `筛选出 ${visibleNodes.length} 项` : realMode ? (realReadOnly ? '只读挂载' : '按名称排序') : '按名称排序'}
+              </span>
             </div>
           </Card>
 
@@ -534,12 +902,25 @@ export function CloudDrive() {
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-3">
-                <Badge tone={webdavOn ? 'teal' : 'outline'} dot={webdavOn}>
-                  {webdavOn ? '运行中' : '已停止'}
+                <Badge tone={webdavActive ? 'teal' : 'outline'} dot={webdavActive}>
+                  {webdavActive ? '运行中' : '已停止'}
                 </Badge>
                 <Switch
-                  checked={webdavOn}
+                  checked={webdavActive}
                   onChange={(v) => {
+                    if (realMode) {
+                      void bridge.cloud
+                        .setWebdav(v)
+                        .then((state) => {
+                          setCloudState(state)
+                          toast(
+                            state.webdavEnabled ? `WebDAV 服务已启动 · ${state.webdavUrl ?? state.listenUrl}` : 'WebDAV 服务已停止',
+                            state.webdavEnabled ? 'success' : 'info',
+                          )
+                        })
+                        .catch((err: unknown) => toast(`WebDAV 切换失败：${String(err)}`, 'error'))
+                      return
+                    }
                     setWebdavOn(v)
                     toast(v ? `WebDAV 服务已启动 · ${WEBDAV_ADDRESS}` : 'WebDAV 服务已停止', v ? 'success' : 'info')
                   }}
@@ -552,18 +933,18 @@ export function CloudDrive() {
               <div
                 className={cn(
                   'flex h-10 flex-1 items-center rounded-md border border-hairline bg-surface-dark-soft px-3 font-mono text-[13px]',
-                  webdavOn ? 'text-on-dark' : 'text-on-dark-soft line-through',
+                  webdavActive ? 'text-on-dark' : 'text-on-dark-soft line-through',
                 )}
               >
-                {WEBDAV_ADDRESS}
+                {webdavAddress}
               </div>
               <Button
                 variant="dark"
                 size="sm"
-                disabled={!webdavOn}
+                disabled={!webdavActive}
                 onClick={() => {
-                  copyText(WEBDAV_ADDRESS)
-                  toast(`已复制 WebDAV 地址：${WEBDAV_ADDRESS}`, 'success')
+                  copyText(webdavAddress)
+                  toast(`已复制 WebDAV 地址：${webdavAddress}`, 'success')
                 }}
               >
                 <Copy className="h-3.5 w-3.5" />
@@ -574,13 +955,13 @@ export function CloudDrive() {
             <div
               className={cn(
                 'mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-[12px] text-on-dark-soft',
-                !webdavOn && 'opacity-45',
+                !webdavActive && 'opacity-45',
               )}
             >
               <span>用户名 admin</span>
               <span>密码 ••••••••</span>
               <span>协议 WebDAV · 仅 127.0.0.1 可访问</span>
-              <span className="ml-auto font-mono">\\127.0.0.1@5244\DavWWWRoot</span>
+              <span className="ml-auto font-mono">\\127.0.0.1@{webdavPort}\DavWWWRoot</span>
             </div>
           </Card>
         </div>
@@ -589,8 +970,12 @@ export function CloudDrive() {
       <Modal
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="添加挂载"
-        description="接入一个新的存储源，统一挂载到文件浏览器与 WebDAV 网关。"
+        title={realMode ? '添加本地挂载' : '添加挂载'}
+        description={
+          realMode
+            ? '把本机目录接入 OpenList，统一出现在文件浏览器与 WebDAV 网关中。'
+            : '接入一个新的存储源，统一挂载到文件浏览器与 WebDAV 网关。'
+        }
         width={520}
         footer={
           <>
@@ -605,25 +990,33 @@ export function CloudDrive() {
         }
       >
         <div className="space-y-4">
-          <Field label="挂载类型" htmlFor="mount-type">
-            <Select
-              id="mount-type"
-              value={newType}
-              onChange={(e) => setNewType(e.target.value)}
-            >
-              {MOUNT_TYPE_OPTIONS.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </Select>
-          </Field>
+          {realMode ? (
+            <Field label="挂载类型" htmlFor="mount-type">
+              <div id="mount-type" className="flex h-10 items-center rounded-md border border-hairline-soft bg-surface-soft px-3 text-[13px] text-ink">
+                本地目录 · OpenList Local 驱动
+              </div>
+            </Field>
+          ) : (
+            <Field label="挂载类型" htmlFor="mount-type">
+              <Select
+                id="mount-type"
+                value={newType}
+                onChange={(e) => setNewType(e.target.value)}
+              >
+                {MOUNT_TYPE_OPTIONS.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
           <Field label="显示名称" htmlFor="mount-name">
             <Input
               id="mount-name"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="例如：我的阿里云盘"
+              placeholder={realMode ? '例如：我的本地目录' : '例如：我的阿里云盘'}
             />
           </Field>
           <Field label="挂载路径" htmlFor="mount-path" hint="挂载后出现在根目录的位置，默认 /。">
@@ -634,6 +1027,22 @@ export function CloudDrive() {
               className="font-mono text-[13px]"
             />
           </Field>
+          {realMode && (
+            <Field label="本地目录" htmlFor="mount-local-path" hint="该目录会以只读或读写方式挂载到 OpenList。">
+              <div className="flex items-center gap-2">
+                <Input
+                  id="mount-local-path"
+                  value={newLocalPath}
+                  onChange={(e) => setNewLocalPath(e.target.value)}
+                  placeholder="例如：D:\Media"
+                  className="font-mono text-[13px]"
+                />
+                <Button variant="secondary" size="sm" onClick={pickLocalPath}>
+                  选择目录
+                </Button>
+              </div>
+            </Field>
+          )}
           <div className="flex items-center justify-between rounded-md border border-hairline-soft bg-surface-soft px-3 py-2.5">
             <div>
               <div className="text-[13px] text-ink">只读挂载</div>

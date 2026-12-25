@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowUpRight,
@@ -17,7 +17,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { useApp } from '../lib/app-context'
-import { bridge, isTauri } from '../lib/bridge'
+import { bridge, isTauri, listen } from '../lib/bridge'
 import { NAV_GROUPS, PLUGIN_META, PLUGIN_ROUTE_KEYS, ROUTE_META, isRouteId, type RouteId } from '../lib/routes'
 import { isPluginBlocked } from '../lib/plugin-policy'
 import { EngineSettingsDrawer } from './EngineSettingsDrawer'
@@ -49,6 +49,33 @@ export function BrandWordmark({ compact = false }: { compact?: boolean }) {
 }
 
 /* --------------------------------------------------------------------------
+   无边框窗口拖动：data-tauri-drag-region 只认事件目标自身带属性的元素，
+   容器内文字/图标子节点由 onMouseDown 兜底调用 startDragging；
+   双击空白处切换最大化 / 还原，交互控件一律跳过。
+   -------------------------------------------------------------------------- */
+const DRAG_IGNORE_SELECTOR = 'button, input, a, select, textarea, [data-no-drag]'
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el || typeof el.closest !== 'function') return true
+  return Boolean(el.closest(DRAG_IGNORE_SELECTOR))
+}
+
+function handleChromeMouseDown(e: ReactMouseEvent<HTMLElement>) {
+  if (!isTauri() || e.button !== 0 || e.detail > 1) return
+  if (isInteractiveTarget(e.target)) return
+  const el = e.target as HTMLElement
+  // 目标自身带 data-tauri-drag-region 时由 Tauri 原生处理，避免重复调用。
+  if (el.hasAttribute('data-tauri-drag-region')) return
+  void bridge.window.startDragging()
+}
+
+function handleChromeDoubleClick(e: ReactMouseEvent<HTMLElement>) {
+  if (!isTauri() || isInteractiveTarget(e.target)) return
+  void bridge.window.toggleMaximize()
+}
+
+/* --------------------------------------------------------------------------
    Sidebar
    -------------------------------------------------------------------------- */
 function Sidebar() {
@@ -75,7 +102,12 @@ function Sidebar() {
     }))
   return (
     <aside className="flex w-[248px] shrink-0 flex-col border-r border-hairline bg-canvas">
-      <div className="flex h-16 shrink-0 items-center justify-between border-b border-hairline px-5">
+      <div
+        data-tauri-drag-region
+        onMouseDown={handleChromeMouseDown}
+        onDoubleClick={handleChromeDoubleClick}
+        className="flex h-16 shrink-0 items-center justify-between border-b border-hairline px-5"
+      >
         <BrandWordmark />
         <span className="rounded-pill bg-primary px-2 py-[3px] text-[9px] font-semibold uppercase tracking-[1.2px] text-on-primary">Web</span>
       </div>
@@ -193,8 +225,13 @@ function TopBar() {
   const fail = (label: string) => toast(`${label}：原型演示，桌面端由 Tauri 窗口接管`, 'info')
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-canvas px-6">
-      <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+    <header
+      data-tauri-drag-region
+      onMouseDown={handleChromeMouseDown}
+      onDoubleClick={handleChromeDoubleClick}
+      className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-canvas px-6"
+    >
+      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-[13px]">
         {crumbs.map((c, i) => (
           <span key={c} className="flex items-center gap-1.5">
             {i > 0 && <ChevronRight className="h-3.5 w-3.5 text-muted-soft" />}
@@ -436,7 +473,7 @@ function ToastHost() {
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { route, toast } = useApp()
+  const { route, toast, navigate } = useApp()
   useEffect(() => {
     document.getElementById('ut-main')?.scrollTo({ top: 0 })
   }, [route])
@@ -455,6 +492,20 @@ export function AppShell({ children }: { children: ReactNode }) {
       dispose?.()
     }
   }, [toast])
+
+  // 托盘核心菜单动作：打开剪贴板 / 全局设置；一键释放内存在后端已完成，仅提示。
+  useEffect(() => {
+    if (!isTauri()) return
+    let dispose: (() => void) | undefined
+    void listen<string>('useful-tool://tray', (action) => {
+      if (action === 'open-clipboard') navigate('clipboard')
+      else if (action === 'open-settings') navigate('settings')
+      else if (action === 'release-memory') toast('内存清理已在后台执行', 'info')
+    })
+      .then((off) => (dispose = off))
+      .catch(() => undefined)
+    return () => dispose?.()
+  }, [navigate, toast])
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-canvas font-sans text-ink antialiased">

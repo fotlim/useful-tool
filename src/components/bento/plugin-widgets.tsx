@@ -465,11 +465,52 @@ export function NcmUnlockWidget({ definition, width, editing, onAction, onNaviga
 export function CloudDriveWidget({ definition, width, editing, onAction, onNavigate }: WidgetViewProps) {
   const { toast } = useApp()
   const [webdavEnabled, setWebdavEnabled] = useState(true)
+  const [port, setPort] = useState(5244)
+  const [mountCount, setMountCount] = useState(3)
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let active = true
+    let stop: (() => void) | undefined
+    void bridge.cloud
+      .getState()
+      .then((state) => {
+        if (!active) return
+        setWebdavEnabled(state.webdavEnabled)
+        setPort(state.port)
+      })
+      .catch(() => undefined)
+    void bridge.cloud
+      .listMounts()
+      .then((mounts) => {
+        if (active) setMountCount(mounts.length)
+      })
+      .catch(() => undefined)
+    void bridge.cloud.onStatus((state) => {
+      if (!active) return
+      setWebdavEnabled(state.webdavEnabled)
+      setPort(state.port)
+    }).then((off) => (stop = off)).catch(() => undefined)
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [])
 
   const toggle = () => {
     const next = !webdavEnabled
-    setWebdavEnabled(next)
     fireWidgetAction(onAction, 'toggle-webdav', { enabled: next })
+    if (isTauri()) {
+      void bridge.cloud
+        .setWebdav(next)
+        .then((state) => {
+          setWebdavEnabled(state.webdavEnabled)
+          toast(state.webdavEnabled ? 'WebDAV 已开启' : 'WebDAV 已关闭', 'info')
+        })
+        .catch((err: unknown) => toast(`WebDAV 切换失败：${String(err)}`, 'error'))
+      return
+    }
+    setWebdavEnabled(next)
     toast(next ? 'WebDAV 已开启' : 'WebDAV 已关闭', 'info')
   }
 
@@ -499,7 +540,7 @@ export function CloudDriveWidget({ definition, width, editing, onAction, onNavig
               </span>
             </div>
             <div className="mt-1 truncate text-[11.5px] leading-4 text-muted">
-              127.0.0.1:5244 · 阿里云盘 / 百度网盘 / OneDrive 已挂载
+              127.0.0.1:{port} · 已挂载 {mountCount} 个存储
             </div>
           </div>
           {toggleButton}
@@ -518,7 +559,7 @@ export function CloudDriveWidget({ definition, width, editing, onAction, onNavig
               WebDAV {webdavEnabled ? '已开启' : '已关闭'}
             </span>
           </div>
-          <div className="truncate text-[11.5px] leading-4 text-muted">127.0.0.1:5244</div>
+          <div className="truncate text-[11.5px] leading-4 text-muted">127.0.0.1:{port}</div>
         </div>
         {toggleButton}
       </div>
@@ -537,8 +578,27 @@ export function FileConverterWidget({ definition, width, editing, onAction, onNa
   const [message, setMessage] = useState<string | null>(null)
 
   const pick = () => {
-    setMessage('已选择 1 个文件 · 等待转换')
     fireWidgetAction(onAction, 'pick-convert', { formats: CONVERTER_FORMATS })
+    if (isTauri()) {
+      void bridge.app
+        .pickFiles({ multiple: true, title: '选择要转换的文件' })
+        .then(async (paths) => {
+          if (paths.length === 0) {
+            toast('未选择文件', 'info')
+            return
+          }
+          try {
+            const infos = await bridge.converter.probePaths(paths)
+            setMessage(`已选择 ${infos.length} 个文件 · 待转换`)
+            toast(`已加入 ${infos.length} 个文件`, 'success')
+          } catch (err) {
+            toast(`读取文件失败：${String(err)}`, 'error')
+          }
+        })
+        .catch((err: unknown) => toast(`选择文件失败：${String(err)}`, 'error'))
+      return
+    }
+    setMessage('已选择 1 个文件 · 等待转换')
     toast('已选择文件 · 选择目标格式后开始转换')
   }
 
@@ -613,11 +673,41 @@ export function BookmarksWidget({ definition, width, height, editing, onAction, 
   const grid4 = width >= 4
   const grid2 = width >= 2 && height >= 2
   const compact = width >= 2 && height < 2
-  const items = grid4 || grid2 ? BOOKMARKS : BOOKMARKS.slice(0, 3)
+  const [pinned, setPinned] = useState<Array<{ id: string; title: string; url: string; domain: string }> | null>(null)
 
-  const openBookmark = (name: string, domain: string) => {
-    toast(`已在默认浏览器打开 ${domain}`)
+  useEffect(() => {
+    if (!isTauri()) return
+    let active = true
+    let stop: (() => void) | undefined
+    const apply = (rows: Array<{ id: string; title: string; url: string; domain: string }>) => {
+      if (active) setPinned(rows)
+    }
+    void bridge.bookmarks.getPinned().then(apply).catch(() => undefined)
+    void bridge.bookmarks.onPinned(apply).then((off) => (stop = off)).catch(() => undefined)
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [])
+
+  const pinnedItems = pinned?.map((row) => ({
+    name: row.title || row.domain,
+    domain: row.domain,
+    glyph: (row.title || row.domain || '?').slice(0, 1).toUpperCase(),
+    url: row.url,
+  }))
+  const items = pinnedItems && pinnedItems.length > 0 ? pinnedItems : grid4 || grid2 ? BOOKMARKS : BOOKMARKS.slice(0, 3)
+
+  const openBookmark = (name: string, domain: string, url?: string) => {
     fireWidgetAction(onAction, 'open-bookmark', { name, domain })
+    if (url && isTauri()) {
+      void bridge.bookmarks
+        .openUrl(url)
+        .then(() => toast(`已在默认浏览器打开 ${domain}`))
+        .catch((err: unknown) => toast(`打开书签失败：${String(err)}`, 'error'))
+      return
+    }
+    toast(`已在默认浏览器打开 ${domain}`)
   }
 
   if (compact) {
@@ -631,7 +721,7 @@ export function BookmarksWidget({ definition, width, height, editing, onAction, 
               data-testid={`bookmark-item-${index}`}
               data-widget-action="open-bookmark"
               title={bookmark.domain}
-              onClick={() => openBookmark(bookmark.name, bookmark.domain)}
+              onClick={() => openBookmark(bookmark.name, bookmark.domain, 'url' in bookmark ? bookmark.url : undefined)}
               className="flex min-w-0 items-center gap-1.5 rounded-md border border-hairline-soft bg-surface-soft px-1.5 text-left transition-colors hover:bg-surface-card"
             >
               <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] bg-surface-card text-[11px] font-semibold text-ink">
@@ -655,7 +745,7 @@ export function BookmarksWidget({ definition, width, height, editing, onAction, 
             data-testid={`bookmark-item-${index}`}
             data-widget-action="open-bookmark"
             title={bookmark.domain}
-            onClick={() => openBookmark(bookmark.name, bookmark.domain)}
+            onClick={() => openBookmark(bookmark.name, bookmark.domain, 'url' in bookmark ? bookmark.url : undefined)}
             className="flex min-w-0 items-center gap-2 rounded-md border border-hairline-soft bg-surface-soft px-2 text-left transition-colors hover:bg-surface-card"
           >
             <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-surface-card text-[12px] font-semibold text-ink">

@@ -762,6 +762,7 @@ pub fn app_get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
 
 #[tauri::command]
 pub fn app_set_config(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     config: AppConfig,
 ) -> Result<AppSnapshot, String> {
@@ -777,11 +778,17 @@ pub fn app_set_config(
     crate::campus_auth::sync_guard_with_config(&snapshot.config);
     crate::video::on_config_changed(&snapshot.config);
     crate::ncm::on_config_changed(&snapshot.config);
+    crate::cloud_drive::on_config_changed(Some(&app), &snapshot.config);
+    crate::converter::on_config_changed(&snapshot.config);
+    crate::bookmarks::on_config_changed(&snapshot.config);
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn app_reset_config(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
+pub fn app_reset_config(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSnapshot, String> {
     {
         let mut guard = state
             .config
@@ -794,6 +801,9 @@ pub fn app_reset_config(state: State<'_, AppState>) -> Result<AppSnapshot, Strin
     crate::campus_auth::sync_guard_with_config(&snapshot.config);
     crate::video::on_config_changed(&snapshot.config);
     crate::ncm::on_config_changed(&snapshot.config);
+    crate::cloud_drive::on_config_changed(Some(&app), &snapshot.config);
+    crate::converter::on_config_changed(&snapshot.config);
+    crate::bookmarks::on_config_changed(&snapshot.config);
     Ok(snapshot)
 }
 

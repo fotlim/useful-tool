@@ -111,6 +111,20 @@ await test('立即认证 → 认证中 → 已认证 → 模拟断网 → 恢复
   await page.waitForTimeout(1100)
   assert.ok(await has('已认证'))
 })
+await test('校园网高级网络选项默认折叠 → 展开后探活/网卡控件可见', async () => {
+  await go('dashboard')
+  await go('campus-auth')
+  const toggle = page.locator('[data-testid="campus-advanced-toggle"]')
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await page.locator('[data-testid="campus-probe-url"]').count(), 0)
+  assert.equal(await page.locator('[data-testid="campus-nic-select"]').count(), 0)
+  await toggle.click()
+  await page.waitForTimeout(100)
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(await page.locator('[data-testid="campus-probe-url"]').count(), 1)
+  assert.equal(await page.locator('[data-testid="campus-nic-select"]').count(), 1)
+  assert.equal((await page.locator('[data-testid="campus-nic-select"] option').first().innerText()).trim(), '自动选择')
+})
 
 console.log('\n[5] 网络工具 / 下载器 / 网页视频')
 await test('网络工具：端口占用 tab 看到 Sidecar 端口', async () => {

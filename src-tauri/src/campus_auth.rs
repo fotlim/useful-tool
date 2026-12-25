@@ -1521,6 +1521,7 @@ pub fn save_network_settings_in(
 
 #[tauri::command]
 pub fn campus_auth_get_network_settings(state: State<'_, AppState>) -> CampusAuthNetworkSettings {
+    set_status_data_dir(&state.data_dir);
     load_network_settings(&state.data_dir)
 }
 
@@ -1529,12 +1530,18 @@ pub fn campus_auth_set_network_settings(
     state: State<'_, AppState>,
     settings: CampusAuthNetworkSettings,
 ) -> Result<CampusAuthNetworkSettings, String> {
+    set_status_data_dir(&state.data_dir);
     save_network_settings_in(&state.data_dir, settings)
 }
 
 // ---------------------------------------------------------------------------
 // 2d) 网卡枚举（Win32 IP Helper GetAdaptersAddresses）+ 绑定解析
 // ---------------------------------------------------------------------------
+
+/// Windows 接口类型 `IF_TYPE_LOOPBACK`（回环伪接口）。
+pub const IF_TYPE_LOOPBACK: u32 = 24;
+/// Windows 接口类型 `IF_TYPE_TUNNEL`（Teredo/ISATAP/6to4 等隧道接口）。
+pub const IF_TYPE_TUNNEL: u32 = 131;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1543,6 +1550,15 @@ pub struct NetworkAdapterInfo {
     pub friendly_name: String,
     pub description: String,
     pub ipv4: String,
+    /// 该网卡当前 IPv4 默认网关（点分十进制；无则为空串）。
+    #[serde(default)]
+    pub gateway_ip: String,
+    /// 该网卡当前 IPv4 DNS 服务器列表（保持系统返回顺序）。
+    #[serde(default)]
+    pub dns_servers: Vec<String>,
+    /// 物理地址（6 字节 → 大写 AA:BB:CC:DD:EE:FF；无则空串）。
+    #[serde(default)]
+    pub mac_address: String,
     pub is_up: bool,
     pub is_virtual: bool,
     pub is_rndis: bool,
@@ -1572,18 +1588,38 @@ pub fn classify_adapter_flags(
         "vethernet",
         "wsl",
         "docker",
+        "podman",
         "loopback",
         "tailscale",
         "zerotier",
         "wireguard",
         "wintun",
-        "wireguard",
+        "teredo",
+        "isatap",
+        "6to4",
+        "tap-windows",
+        "tap-win32",
+        "tap adapter",
+        "openvpn",
+        "anyconnect",
+        "sangfor",
+        "easyconnect",
+        "clash",
+        "mihomo",
+        "sing-box",
+        "utun",
+        "nordlynx",
+        "npcap",
+        "vmnet",
+        "host-only",
+        "wan miniport",
         "vpn",
         "bluetooth",
         "虚拟",
     ];
-    let is_virtual =
-        if_type == 24 || if_type == 131 || virtual_words.iter().any(|w| text.contains(w));
+    let is_virtual = if_type == IF_TYPE_LOOPBACK
+        || if_type == IF_TYPE_TUNNEL
+        || virtual_words.iter().any(|w| text.contains(w));
     let is_rndis = text.contains("rndis")
         || text.contains("remote ndis")
         || text.contains("远程 ndis")
@@ -1621,6 +1657,31 @@ pub fn resolve_bound_interface_ipv4(
         .trim()
         .parse::<Ipv4Addr>()
         .map_err(|e| format!("E_NIC_OFFLINE: 绑定的网卡 {needle} IPv4 无效: {e}"))
+}
+
+/// 纯函数：为「连接详情」选择要展示的网卡。
+///
+/// 优先级：绑定网卡（按 FriendlyName）→ 第一张 recommended → 第一张已连接且物理非 RNDIS 的
+/// 有 IPv4 网卡 → 任意有 IPv4 的网卡。绑定名不存在时静默回落到自动选择。
+pub fn choose_adapter_for_status<'a>(
+    adapters: &'a [NetworkAdapterInfo],
+    bound: Option<&str>,
+) -> Option<&'a NetworkAdapterInfo> {
+    if let Some(name) = bound.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = adapters.iter().find(|a| a.friendly_name == name) {
+            return Some(found);
+        }
+    }
+    if let Some(found) = adapters.iter().find(|a| a.recommended) {
+        return Some(found);
+    }
+    if let Some(found) = adapters
+        .iter()
+        .find(|a| a.is_up && !a.is_virtual && !a.is_rndis && !a.ipv4.trim().is_empty())
+    {
+        return Some(found);
+    }
+    adapters.iter().find(|a| !a.ipv4.trim().is_empty())
 }
 
 /// 纯函数：根据设置 + 网卡快照解析出本次请求要绑定的本地 IPv4（None = 自动不绑定）。
@@ -1681,16 +1742,81 @@ unsafe fn first_ipv4_of_adapter(
 }
 
 #[cfg(windows)]
+unsafe fn first_gateway_ipv4_of_adapter(
+    adapter: &windows_sys::Win32::NetworkManagement::IpHelper::IP_ADAPTER_ADDRESSES_LH,
+) -> String {
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    let mut current = adapter.FirstGatewayAddress;
+    while !current.is_null() {
+        let entry = &*current;
+        if !entry.Address.lpSockaddr.is_null()
+            && entry.Address.iSockaddrLength as usize >= std::mem::size_of::<SOCKADDR_IN>()
+        {
+            let sin = &*(entry.Address.lpSockaddr as *const SOCKADDR_IN);
+            if sin.sin_family as u16 == AF_INET {
+                let octets = sin.sin_addr.S_un.S_addr.to_ne_bytes();
+                return Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]).to_string();
+            }
+        }
+        current = entry.Next;
+    }
+    String::new()
+}
+
+#[cfg(windows)]
+unsafe fn dns_servers_of_adapter(
+    adapter: &windows_sys::Win32::NetworkManagement::IpHelper::IP_ADAPTER_ADDRESSES_LH,
+) -> Vec<String> {
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    let mut servers = Vec::new();
+    let mut current = adapter.FirstDnsServerAddress;
+    while !current.is_null() {
+        let entry = &*current;
+        if !entry.Address.lpSockaddr.is_null()
+            && entry.Address.iSockaddrLength as usize >= std::mem::size_of::<SOCKADDR_IN>()
+        {
+            let sin = &*(entry.Address.lpSockaddr as *const SOCKADDR_IN);
+            if sin.sin_family as u16 == AF_INET {
+                let octets = sin.sin_addr.S_un.S_addr.to_ne_bytes();
+                servers.push(Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]).to_string());
+            }
+        }
+        current = entry.Next;
+    }
+    servers
+}
+
+pub fn format_mac_address(bytes: &[u8]) -> String {
+    let len = bytes.len().min(8);
+    if len == 0 {
+        return String::new();
+    }
+    bytes[..len]
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+#[cfg(windows)]
+unsafe fn mac_address_of_adapter(
+    adapter: &windows_sys::Win32::NetworkManagement::IpHelper::IP_ADAPTER_ADDRESSES_LH,
+) -> String {
+    let len = (adapter.PhysicalAddressLength as usize).min(8);
+    format_mac_address(&adapter.PhysicalAddress[..len])
+}
+
+#[cfg(windows)]
 pub fn list_network_adapters_checked() -> Result<Vec<NetworkAdapterInfo>, String> {
     use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
-        GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST,
+        IP_ADAPTER_ADDRESSES_LH,
     };
     use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
 
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
     let mut size: u32 = 16 * 1024;
     for _ in 0..4 {
         let mut buffer: Vec<u64> = vec![0u64; (size as usize + 7) / 8];
@@ -1727,6 +1853,9 @@ pub fn list_network_adapters_checked() -> Result<Vec<NetworkAdapterInfo>, String
                         friendly_name: friendly,
                         description,
                         ipv4,
+                        gateway_ip: first_gateway_ipv4_of_adapter(a),
+                        dns_servers: dns_servers_of_adapter(a),
+                        mac_address: mac_address_of_adapter(a),
                         is_up,
                         is_virtual,
                         is_rndis,
@@ -2214,6 +2343,21 @@ pub struct CampusAuthStatus {
     /// 最近一次登录被网关明确「业务拒登」（success:false）时置 true：Guard 不得自动重试。
     #[serde(default)]
     pub business_rejected: bool,
+    /// 当前选中网卡的 IPv4（无则空串；由 `current_status()` 实时填充）。
+    #[serde(default)]
+    pub local_ip: String,
+    /// 当前选中网卡的 FriendlyName（无则空串）。
+    #[serde(default)]
+    pub adapter_name: String,
+    /// 当前选中网卡的 IPv4 默认网关（无则空串）。
+    #[serde(default)]
+    pub gateway_ip: String,
+    /// 当前选中网卡的 IPv4 DNS 服务器列表。
+    #[serde(default)]
+    pub dns_servers: Vec<String>,
+    /// 当前选中网卡的物理地址（大写 AA:BB:CC:DD:EE:FF；无则空串）。
+    #[serde(default)]
+    pub mac_address: String,
 }
 
 impl Default for CampusAuthStatus {
@@ -2229,6 +2373,11 @@ impl Default for CampusAuthStatus {
             next_retry_ms: 0,
             message: "校园网守护未启动".into(),
             business_rejected: false,
+            local_ip: String::new(),
+            adapter_name: String::new(),
+            gateway_ip: String::new(),
+            dns_servers: Vec::new(),
+            mac_address: String::new(),
         }
     }
 }
@@ -2245,19 +2394,54 @@ fn with_status<T>(f: impl FnOnce(&mut CampusAuthStatus) -> T) -> T {
     f(&mut guard)
 }
 
-/// 当前状态快照（克隆）。
+/// `current_status()` 没有 Tauri `State` 参数：首次由命令/事件写入进程级数据目录快照。
+static CAMPUS_STATUS_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+fn set_status_data_dir(data_dir: &Path) {
+    let _ = CAMPUS_STATUS_DATA_DIR.set(data_dir.to_path_buf());
+}
+
+fn status_data_dir() -> PathBuf {
+    CAMPUS_STATUS_DATA_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(crate::app_state::default_data_dir)
+}
+
+/// 用真实网卡信息填充状态的「连接详情」字段（纯展示，不改变认证状态机）。
+///
+/// `current_status()` 可能被守护每秒调用；`GetAdaptersAddresses` 枚举本身很轻，
+/// 每次重新读取网络设置可以保证「绑定网卡切换后立即生效」。
+fn fill_status_network_info(status: &mut CampusAuthStatus, data_dir: &Path) {
+    let settings = load_network_settings(data_dir);
+    let adapters = list_network_adapters();
+    let Some(adapter) = choose_adapter_for_status(&adapters, settings.bound_interface.as_deref())
+    else {
+        return;
+    };
+    status.local_ip = adapter.ipv4.clone();
+    status.adapter_name = adapter.friendly_name.clone();
+    status.gateway_ip = adapter.gateway_ip.clone();
+    status.dns_servers = adapter.dns_servers.clone();
+    status.mac_address = adapter.mac_address.clone();
+}
+
+/// 当前状态快照（克隆，并实时填充真实网卡信息）。
 pub fn current_status() -> CampusAuthStatus {
-    status_cell()
+    let mut status = status_cell()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone()
+        .clone();
+    fill_status_network_info(&mut status, &status_data_dir());
+    status
 }
 
 /// 手动断开后阻止守护在下一 tick 自动重连；登录会重新打开。
 static CAMPUS_MANUAL_DISCONNECT: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
-pub fn campus_auth_get_status() -> CampusAuthStatus {
+pub fn campus_auth_get_status(state: State<'_, AppState>) -> CampusAuthStatus {
+    set_status_data_dir(&state.data_dir);
     current_status()
 }
 
@@ -2266,6 +2450,7 @@ pub async fn campus_auth_disconnect(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<CampusAuthStatus, String> {
+    set_status_data_dir(&state.data_dir);
     let result = campus_auth_disconnect_for_data_dir(&state.data_dir).await;
     emit_status(&app);
     result
@@ -2540,6 +2725,7 @@ pub async fn campus_auth_login(
     state: State<'_, AppState>,
 ) -> Result<CampusAuthStatus, String> {
     let data_dir = state.data_dir.clone();
+    set_status_data_dir(&data_dir);
     let result = campus_auth_login_for_data_dir(&data_dir).await;
     if result.is_err() {
         let status = current_status();
@@ -2923,6 +3109,7 @@ pub fn on_guard_failure(app: &tauri::AppHandle, message: &str) {
 
 /// 把当前 CampusAuthStatus 推给前端并刷新托盘状态文案。
 pub fn emit_status(app: &tauri::AppHandle) {
+    set_status_data_dir(&app.state::<AppState>().data_dir);
     let _ = app.emit(CAMPUS_AUTH_STATUS_EVENT, current_status());
     let _ = crate::tray::refresh_tray_menu(app);
 }
@@ -3975,6 +4162,11 @@ mod tests {
         let s = serde_json::to_value(CampusAuthStatus::default()).unwrap();
         assert!(s.get("lastCheckedMs").is_some());
         assert!(s.get("nextRetryMs").is_some());
+        assert!(s.get("localIp").is_some());
+        assert!(s.get("adapterName").is_some());
+        assert!(s.get("gatewayIp").is_some());
+        assert!(s.get("dnsServers").is_some());
+        assert!(s.get("macAddress").is_some());
     }
 
     #[cfg(windows)]
@@ -4404,6 +4596,9 @@ mod tests {
             friendly_name: "WLAN".into(),
             description: "Intel Wi-Fi".into(),
             ipv4: "192.168.1.23".into(),
+            gateway_ip: "192.168.1.1".into(),
+            dns_servers: vec!["223.5.5.5".into(), "192.168.1.1".into()],
+            mac_address: "D8:BB:C1:4A:2E:71".into(),
             is_up: true,
             is_virtual: false,
             is_rndis: false,
@@ -4418,6 +4613,9 @@ mod tests {
         assert_eq!(v["isRndis"], false);
         assert_eq!(v["recommended"], true);
         assert!(v.get("ifIndex").is_some());
+        assert_eq!(v["gatewayIp"], "192.168.1.1");
+        assert_eq!(v["dnsServers"][0], "223.5.5.5");
+        assert_eq!(v["macAddress"], "D8:BB:C1:4A:2E:71");
         assert_eq!(
             resolve_bound_interface_ipv4(&[a.clone()], "WLAN").unwrap(),
             Ipv4Addr::new(192, 168, 1, 23)
@@ -4461,6 +4659,125 @@ mod tests {
             "192.168.42.2",
         );
         assert!(is_rndis && !recommended);
+    }
+
+    fn adapter_fixture(friendly: &str, ipv4: &str, recommended: bool) -> NetworkAdapterInfo {
+        NetworkAdapterInfo {
+            friendly_name: friendly.into(),
+            description: format!("{friendly} NIC"),
+            ipv4: ipv4.into(),
+            gateway_ip: "192.168.1.1".into(),
+            dns_servers: vec!["223.5.5.5".into()],
+            mac_address: "AA:BB:CC:DD:EE:FF".into(),
+            is_up: true,
+            is_virtual: false,
+            is_rndis: false,
+            recommended,
+            if_index: 1,
+        }
+    }
+
+    #[test]
+    fn choose_adapter_for_status_prefers_bound_then_recommended_then_fallback() {
+        let rndis = NetworkAdapterInfo {
+            friendly_name: "以太网 3".into(),
+            description: "Remote NDIS based Internet Sharing Device".into(),
+            ipv4: "192.168.42.2".into(),
+            is_virtual: false,
+            is_rndis: true,
+            recommended: false,
+            ..adapter_fixture("以太网 3", "192.168.42.2", false)
+        };
+        let wlan = adapter_fixture("WLAN", "192.168.1.23", true);
+        let eth = adapter_fixture("以太网", "10.0.0.8", false);
+        let adapters = vec![rndis.clone(), wlan.clone(), eth.clone()];
+
+        // 绑定优先：即使绑定的是未推荐的物理网卡，也按 FriendlyName 命中。
+        assert_eq!(
+            choose_adapter_for_status(&adapters, Some(" 以太网 "))
+                .map(|a| a.friendly_name.as_str()),
+            Some("以太网")
+        );
+        // 绑定名不存在 → 自动回落到推荐网卡。
+        assert_eq!(
+            choose_adapter_for_status(&adapters, Some("不存在")).map(|a| a.friendly_name.as_str()),
+            Some("WLAN")
+        );
+        // 无绑定 → 第一张 recommended。
+        assert_eq!(
+            choose_adapter_for_status(&adapters, None).map(|a| a.friendly_name.as_str()),
+            Some("WLAN")
+        );
+        // 无 recommended → 第一张已连接物理网卡（跳过 RNDIS）。
+        let no_recommended = vec![
+            rndis,
+            NetworkAdapterInfo {
+                recommended: false,
+                ..wlan
+            },
+            eth,
+        ];
+        assert_eq!(
+            choose_adapter_for_status(&no_recommended, None).map(|a| a.friendly_name.as_str()),
+            Some("WLAN")
+        );
+        // 只有 RNDIS / 虚拟网卡 → 兜底任意有 IPv4 的网卡。
+        let only_rndis = vec![
+            NetworkAdapterInfo {
+                recommended: false,
+                ..adapter_fixture("以太网 3", "192.168.42.2", false)
+            },
+            NetworkAdapterInfo {
+                is_virtual: true,
+                recommended: false,
+                ..adapter_fixture("vEthernet (WSL)", "172.1.1.1", false)
+            },
+        ];
+        assert_eq!(
+            choose_adapter_for_status(&only_rndis, None).map(|a| a.friendly_name.as_str()),
+            Some("以太网 3")
+        );
+        assert!(choose_adapter_for_status(&[], None).is_none());
+    }
+
+    #[test]
+    fn mac_address_formatting_is_uppercase_colon_separated() {
+        assert_eq!(
+            format_mac_address(&[0xD8, 0xBB, 0xC1, 0x4A, 0x2E, 0x71]),
+            "D8:BB:C1:4A:2E:71"
+        );
+        assert_eq!(format_mac_address(&[]), "");
+        assert_eq!(format_mac_address(&[0x00, 0x01, 0xAB]), "00:01:AB");
+        // 超过 8 字节只取前 8 字节，避免异常驱动返回超长地址。
+        assert_eq!(
+            format_mac_address(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+            "01:02:03:04:05:06:07:08"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn current_status_fills_real_adapter_ipv4() {
+        let adapters = list_network_adapters_checked().unwrap_or_default();
+        assert!(
+            !adapters.is_empty(),
+            "Windows 实测机应至少枚举到一张有 IPv4 的网卡"
+        );
+        let status = current_status();
+        assert!(
+            !status.local_ip.is_empty(),
+            "未绑定网卡时 current_status().local_ip 必须由推荐网卡填充"
+        );
+        assert!(
+            status.local_ip.parse::<Ipv4Addr>().is_ok(),
+            "local_ip 必须是合法 IPv4：{}",
+            status.local_ip
+        );
+        let settings = load_network_settings(&status_data_dir());
+        let expected = choose_adapter_for_status(&adapters, settings.bound_interface.as_deref())
+            .expect("应能选出展示网卡");
+        assert_eq!(status.local_ip, expected.ipv4);
+        assert_eq!(status.adapter_name, expected.friendly_name);
     }
 
     #[tokio::test]

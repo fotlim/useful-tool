@@ -34,8 +34,10 @@ pub fn app_open_path(path: String) -> Result<bool, String> {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         Command::new("explorer.exe")
             .arg(&target)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .spawn()
             .map_err(|e| format!("E_OPEN_FAILED: {e}"))?;
         Ok(true)

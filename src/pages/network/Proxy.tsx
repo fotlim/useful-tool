@@ -31,6 +31,7 @@ interface ProxyNode {
   latency: number
   load: number
   endpoint: string
+  alive?: boolean
 }
 
 const MODES: Array<{ id: ProxyMode; label: string; desc: string }> = [
@@ -98,7 +99,16 @@ function toProxyNode(info: ProxyNodeInfo): ProxyNode {
     latency: info.latencyMs ?? 0,
     load: 0,
     endpoint: '',
+    alive: info.alive,
   }
+}
+
+/** 把一次延迟测速结果按节点名回填到现有列表，保留其余节点与订阅顺序。 */
+function mergeDelayResults(nodes: ProxyNode[], results: ProxyNodeInfo[]): ProxyNode[] {
+  const delays = new Map(results.map((item) => [item.name, item.latencyMs ?? null]))
+  return nodes.map((node) =>
+    delays.has(node.id) ? { ...node, latency: delays.get(node.id) ?? 0 } : node,
+  )
 }
 
 function normalizeProxyMode(value: string): ProxyMode {
@@ -162,6 +172,7 @@ export function ProxyPage() {
   const [subUrl, setSubUrl] = useState('')
   const [subName, setSubName] = useState('')
   const [subBusy, setSubBusy] = useState(false)
+  const [subError, setSubError] = useState('')
   const [yamlOpen, setYamlOpen] = useState(false)
   const [yamlName, setYamlName] = useState('')
   const [yamlContent, setYamlContent] = useState('')
@@ -169,6 +180,7 @@ export function ProxyPage() {
   const [liveDown, setLiveDown] = useState<number[]>([])
   const [liveUp, setLiveUp] = useState<number[]>([])
   const [pending, setPending] = useState(false)
+  const [testingGroup, setTestingGroup] = useState('')
 
   const applyState = (next: ProxyState) => {
     setProxyState(next)
@@ -362,6 +374,38 @@ export function ProxyPage() {
     if (target) toast(`已切换到「${target.name} · ${target.tier}」· ${target.latency} ms`, 'success')
   }
 
+  const selectGroupNode = (group: string, name: string) => {
+    if (!isTauri()) return
+    setPending(true)
+    void bridge.proxy
+      .selectNode(group, name)
+      .then((state) => {
+        applyState(state)
+        toast(`「${group}」已切换到「${name}」`, 'success')
+      })
+      .catch((err: unknown) => toast(`切换策略组节点失败：${errorText(err)}`, 'error'))
+      .finally(() => setPending(false))
+  }
+
+  const runGroupSpeedTest = (group: string) => {
+    if (!isTauri() || testingGroup) return
+    setTestingGroup(group)
+    void bridge.proxy
+      .delayTest(group)
+      .then((list) => {
+        setNodes((prev) => mergeDelayResults(prev, list))
+        const alive = list.filter((n) => typeof n.latencyMs === 'number' && (n.latencyMs ?? 0) > 0)
+        if (alive.length > 0) {
+          const best = alive.reduce((a, b) => ((a.latencyMs ?? 0) <= (b.latencyMs ?? 0) ? a : b))
+          toast(`「${group}」测速完成 · 最快「${best.name}」${best.latencyMs} ms`, 'success')
+        } else {
+          toast(`「${group}」测速完成 · 暂无可用延迟数据`, 'info')
+        }
+      })
+      .catch((err: unknown) => toast(`策略组测速失败：${errorText(err)}`, 'error'))
+      .finally(() => setTestingGroup(''))
+  }
+
   const runSpeedTest = () => {
     if (testing) return
     if (isTauri()) {
@@ -369,8 +413,7 @@ export function ProxyPage() {
       void bridge.proxy
         .delayTest()
         .then((list) => {
-          const mapped = list.map(toProxyNode)
-          if (mapped.length > 0) setNodes(mapped)
+          setNodes((prev) => mergeDelayResults(prev, list))
           const alive = list.filter((n) => typeof n.latencyMs === 'number' && (n.latencyMs ?? 0) > 0)
           if (alive.length > 0) {
             const best = alive.reduce((a, b) => ((a.latencyMs ?? 0) <= (b.latencyMs ?? 0) ? a : b))
@@ -410,9 +453,14 @@ export function ProxyPage() {
           applyState(state)
           refreshSubscriptions()
           setSubUpdated('刚刚')
+          setSubError('')
           toast('订阅已更新', 'success')
         })
-        .catch((err: unknown) => toast(`订阅更新失败：${errorText(err)}`, 'error'))
+        .catch((err: unknown) => {
+          const message = errorText(err)
+          setSubError(message)
+          toast(`订阅更新失败：${message}`, 'error')
+        })
         .finally(() => setSubUpdating(false))
       return
     }
@@ -466,10 +514,15 @@ export function ProxyPage() {
       .then((saved) => {
         setSubUrl('')
         setSubName('')
+        setSubError('')
         refreshSubscriptions()
         toast(`订阅「${saved.name}」已保存`, 'success')
       })
-      .catch((err: unknown) => toast(`保存订阅失败：${errorText(err)}`, 'error'))
+      .catch((err: unknown) => {
+        const message = errorText(err)
+        setSubError(message)
+        toast(`保存订阅失败：${message}`, 'error')
+      })
       .finally(() => setSubBusy(false))
   }
 
@@ -511,10 +564,15 @@ export function ProxyPage() {
         setYamlOpen(false)
         setYamlName('')
         setYamlContent('')
+        setSubError('')
         refreshSubscriptions()
         toast(`本地 YAML「${saved.name}」已导入`, 'success')
       })
-      .catch((err: unknown) => toast(`导入 YAML 失败：${errorText(err)}`, 'error'))
+      .catch((err: unknown) => {
+        const message = errorText(err)
+        setSubError(message)
+        toast(`导入 YAML 失败：${message}`, 'error')
+      })
       .finally(() => setSubBusy(false))
   }
 
@@ -754,12 +812,15 @@ export function ProxyPage() {
                     {active && <span className="h-2 w-2 rounded-full bg-primary" />}
                   </span>
                   <span className="min-w-0">
-                    <span className="block truncate text-[13px] text-ink">{n.name}</span>
+                    <span className="block truncate text-[13px] text-ink">
+                      {n.name}
+                      {n.alive === false && <span className="ml-1.5 text-[11px] text-error">已失效</span>}
+                    </span>
                     <span className="block truncate text-[11px] text-muted-soft">{n.tier}</span>
                   </span>
                   <span className="font-mono text-[12px] text-muted">{n.protocol}</span>
                   <span className={cn('ut-tnum text-right font-mono text-[12.5px]', active ? 'text-ink' : 'text-body')}>
-                    {testing ? '测速中…' : `${n.latency} ms`}
+                    {testing ? '测速中…' : n.latency > 0 ? `${n.latency} ms` : '—'}
                   </span>
                   <span className="flex items-center gap-2">
                     <Progress value={n.load} tone={loadTone(n.load)} height={4} className="w-14" />
@@ -839,6 +900,91 @@ export function ProxyPage() {
         </div>
       </section>
 
+      {realMode && (
+        <section className="mt-4" aria-label="策略组">
+          <Card className="p-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="type-title-sm text-ink">策略组</h2>
+                <p className="mt-0.5 text-[12.5px] text-muted">
+                  mihomo 实时策略组 · 共 {proxyState?.groups.length ?? 0} 个 · 点击成员切换当前节点
+                </p>
+              </div>
+            </div>
+            {(proxyState?.groups.length ?? 0) === 0 ? (
+              <div
+                data-testid="proxy-group-empty"
+                className="mt-3 rounded-md border border-hairline-soft bg-surface-soft px-3 py-6 text-center text-[12px] text-muted"
+              >
+                暂无策略组 · 启动内核并选择订阅后，这里会显示真实的 Selector / URLTest 策略组
+              </div>
+            ) : (
+              <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2" data-testid="proxy-group-list">
+                {(proxyState?.groups ?? []).map((group, index) => {
+                  const current = group.now || ''
+                  const busy = testingGroup === group.name
+                  return (
+                    <div
+                      key={`${group.name}-${index}`}
+                      data-testid={`proxy-group-${safeTestId(group.name)}`}
+                      className="rounded-md border border-hairline-soft bg-surface-soft px-3 py-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-ink">{group.name}</span>
+                            <Badge tone="neutral">{group.kind || 'Selector'}</Badge>
+                          </div>
+                          <p className="mt-0.5 truncate text-[11.5px] text-muted">
+                            当前：<span className="font-mono text-ink">{current || '—'}</span> · {group.all.length} 个成员
+                          </p>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => runGroupSpeedTest(group.name)}
+                          disabled={Boolean(testingGroup)}
+                          data-testid={`proxy-group-speedtest-${safeTestId(group.name)}`}
+                        >
+                          {busy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Gauge className="h-3.5 w-3.5" />}
+                          {busy ? '测速中…' : '测速'}
+                        </Button>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {group.all.length === 0 && (
+                          <span className="text-[11.5px] text-muted-soft">该组暂无可选成员</span>
+                        )}
+                        {group.all.map((name) => {
+                          const active = current === name
+                          return (
+                            <button
+                              key={name}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => selectGroupNode(group.name, name)}
+                              disabled={pending}
+                              className={cn(
+                                'rounded-pill border px-2.5 py-1 font-mono text-[11.5px] transition-colors disabled:opacity-60',
+                                active
+                                  ? 'border-primary bg-surface-cream-strong text-ink'
+                                  : 'border-hairline-soft bg-canvas text-muted hover:bg-surface-cream-strong hover:text-ink',
+                              )}
+                            >
+                              {active && <Check className="mr-1 inline h-3 w-3" strokeWidth={3} />}
+                              {name}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </Card>
+        </section>
+      )}
+
       <section className="mt-4 grid grid-cols-12 gap-4" aria-label="订阅与规则摘要">
         <Card className="col-span-5 p-5">
           <div className="flex items-start justify-between gap-3">
@@ -859,6 +1005,14 @@ export function ProxyPage() {
           </div>
           {realMode ? (
             <>
+              {subError && (
+                <div
+                  data-testid="proxy-sub-error"
+                  className="mt-3 break-all rounded-md border border-error/40 bg-error/10 px-3 py-2 font-mono text-[11.5px] leading-[1.6] text-error"
+                >
+                  {subError}
+                </div>
+              )}
               <div className="mt-3 space-y-2" data-testid="proxy-subscription-list">
                 {subscriptions.length === 0 && (
                   <div className="rounded-md border border-hairline-soft bg-surface-soft px-3 py-2 text-[12px] text-muted">

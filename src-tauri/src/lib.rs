@@ -2,8 +2,12 @@
 //! Phase 1.5: interaction/experience foundation. Business engines stay in Phase 2.
 
 pub mod app_state;
+pub mod bookmarks;
 pub mod campus_auth;
+pub mod clipboard;
+pub mod cloud_drive;
 pub mod components;
+pub mod converter;
 pub mod downloader;
 pub mod helper_client;
 pub mod logger;
@@ -128,6 +132,52 @@ pub fn run() {
             campus_auth::campus_auth_list_network_adapters,
             campus_auth::campus_auth_diagnose_probe,
             campus_auth::campus_auth_diagnose_login,
+            cloud_drive::cloud_drive_get_state,
+            cloud_drive::cloud_drive_start,
+            cloud_drive::cloud_drive_stop,
+            cloud_drive::cloud_drive_restart,
+            cloud_drive::cloud_drive_set_webdav,
+            cloud_drive::cloud_drive_list_mounts,
+            cloud_drive::cloud_drive_list_dir,
+            cloud_drive::cloud_drive_search,
+            cloud_drive::cloud_drive_get_link,
+            cloud_drive::cloud_drive_add_local_mount,
+            cloud_drive::cloud_drive_webdav_status,
+            converter::converter_get_engine_status,
+            converter::converter_probe_paths,
+            converter::converter_enqueue,
+            converter::converter_start,
+            converter::converter_cancel,
+            converter::converter_get_queue,
+            converter::converter_clear_finished,
+            converter::converter_remove_task,
+            converter::converter_open_output,
+            bookmarks::bookmarks_discover_sources,
+            bookmarks::bookmarks_load,
+            bookmarks::bookmarks_import_html,
+            bookmarks::bookmarks_load_file,
+            bookmarks::bookmarks_start_scan,
+            bookmarks::bookmarks_cancel_scan,
+            bookmarks::bookmarks_get_items,
+            bookmarks::bookmarks_get_scan_summary,
+            bookmarks::bookmarks_check_browser_running,
+            bookmarks::bookmarks_clean_selected,
+            bookmarks::bookmarks_list_backups,
+            bookmarks::bookmarks_restore_backup,
+            bookmarks::bookmarks_export_html,
+            bookmarks::bookmarks_get_pinned,
+            bookmarks::bookmarks_toggle_pinned,
+            bookmarks::bookmarks_open_url,
+            clipboard::clipboard_get_state,
+            clipboard::clipboard_list,
+            clipboard::clipboard_set_enabled,
+            clipboard::clipboard_set_sensitive_apps,
+            clipboard::clipboard_delete,
+            clipboard::clipboard_clear_history,
+            clipboard::clipboard_toggle_pin,
+            clipboard::clipboard_paste,
+            clipboard::clipboard_capture_text,
+            clipboard::clipboard_guard_write_command,
             startup::startup_scan,
             startup::startup_scan_items,
             startup::startup_summary,
@@ -180,6 +230,10 @@ pub fn run() {
                 logger::log_with_app(app.handle(), "INFO", "tray", "托盘菜单已就绪");
             }
             memory::start_memory_monitor(app.handle().clone());
+            {
+                let data_dir = app.state::<app_state::AppState>().data_dir.clone();
+                clipboard::init_clipboard(app.handle(), &data_dir);
+            }
             campus_auth::start_campus_guard_supervisor(app.handle().clone());
             proxy::init_on_startup(app.handle());
             proxy::start_proxy_monitor(app.handle().clone());
@@ -218,6 +272,8 @@ pub fn run() {
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
             ) {
                 proxy::shutdown_for_exit(Some(app_handle));
+                cloud_drive::shutdown(app_handle);
+                clipboard::shutdown_clipboard();
             }
         });
 }

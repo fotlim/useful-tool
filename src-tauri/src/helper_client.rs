@@ -547,11 +547,18 @@ pub fn call_helper(action: &str, params: Value) -> Result<Value, String> {
         ));
     }
     let raw = serde_json::to_string(&req).map_err(|e| e.to_string())?;
-    let mut child = Command::new(&path)
+    let mut command = Command::new(&path);
+    command
         .arg("--stdio")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
         .spawn()
         .map_err(|e| format!("spawn ut-helper: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {

@@ -13,7 +13,8 @@
     "shots": "node scripts/capture-finals.mjs",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "tauri:build:exe": "tauri build --no-bundle"
   },
   "dependencies": {
     "@fontsource/cormorant-garamond": "^5.3.1",

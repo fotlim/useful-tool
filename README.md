@@ -109,11 +109,34 @@
 | 校园网多网关后端升级 | `src-tauri/src/campus_auth.rs` | `{{timestamp_ms}}` 单请求冻结；变换管线 `{{password\|transform[:arg]}}`：`rc4_hex:<var_or_key>`（明文 trim、密钥 UTF-16 码元周期 256 字节、标准 RC4 KSA+PRGA、每码元与 `sbox[c]` 异或 `{:02x}` 小写 hex、空密钥 fail-closed）、`base64`、`md5_hex`、`url_encode`；预设 `drcom`/`sangfor`/`custom`（`campus_auth_list_presets`、`campus_auth_apply_preset(presetId,gatewayUrl)`）；深信服默认 `http://1.1.1.4`，`POST <gateway>/ac_portal/login.php` 表单 `opr=pwdLogin, userName={{account}}, pwd={{password\|rc4_hex:timestamp_ms}}, auth_tag={{timestamp_ms}}, rememberPwd=1` + 四请求头（Content-Type / X-Requested-With / Origin / Referer）；响应忽略 MIME UTF-8→GBK 提取 JSON，`success:true` 成功、`success:false` 取 `msg` 归类业务拒登 `businessRejected` 并停止指数退避不自动重试；注销 `opr=logout`（可模板覆盖 `logoutUrl`/`logoutForm`）接入「断开认证」；探活 URL 内置 gstatic `generate_204` / msftconnecttest `redirect` 可切换并持久化 `<dataDir>/campus-auth-network.json`；所有探活/登录/注销/诊断 client 显式 `.no_proxy()`；`GetAdaptersAddresses` 枚举 IPv4 网卡（`friendlyName`/`description`/`ipv4`/`isUp`/`isVirtual`/`isRndis`/`recommended`/`ifIndex`）`campus_auth_list_network_adapters`，绑定网卡每请求动态重取 IPv4 `local_address`，断开/不存在直接安全离线；诊断命令 `campus_auth_diagnose_probe` / `campus_auth_diagnose_login` 返回脱敏报告；无任何真实手机号/学号/密码，未引用 campus-net。 |
 | 校园网认证页升级（2A-fix） | `src/pages/network/CampusAuth.tsx` | 新增预设选择器 / 网关根地址 / 探活地址下拉 / 绑定网卡下拉 / 诊断探活与试登按钮 / 暗色终端输出；无任何真实手机号学号密码，未引用 campus-net。 |
 
+## Phase 2C 交付一览
+
+| 改造 | 落点 | 关键结果 |
+|---|---|---|
+| 离线剪贴板历史 | `src-tauri/src/clipboard.rs` · `src/pages/file/Clipboard.tsx` · `src/components/bento/core-widgets.tsx` | Win32 消息窗（`HWND_MESSAGE`）+ `AddClipboardFormatListener` 事件驱动、零轮询；文本 / 链接 / 代码 / 图片（CF_DIB→PNG 落盘+缩略图）/ `CF_HDROP` 文件列表；前台进程敏感应用过滤（`GetForegroundWindow`+`QueryFullProcessImageNameW`）、`ExcludeClipboardContentFromMonitorProcessing` 与 `CanIncludeInClipboardHistory=0` 隐私格式跳过；`clipboard_guard_write(text, ttl_ms)` 自忽略标记 + 到期内容一致才清空；`<dataDir>/clipboard/history.json` 原子持久化、默认 500 条 LRU、置顶免疫、搜索/类型筛选/删除/清空、回贴抑制、`useful-tool://clipboard-updated` 事件；10 个命令。 |
+| OpenList 多网盘 | `src-tauri/src/cloud_drive.rs` · `src/pages/file/CloudDrive.tsx` · `src/components/bento/plugin-widgets.tsx` | OpenList v4.2.10 独立 `openlist.exe`（SidecarManager Job Object、普通权限、仅 `127.0.0.1`）；首次初始化随机管理员密码经 `admin set` 设置并以 DPAPI 加密存 `<dataDir>/secrets/openlist.dpapi`；本地 HTTP 客户端强制 `.no_proxy()`，登录/续期 JWT、存储列表、目录分页、搜索、直链、本地挂载；WebDAV 地址与开关状态；11 个命令；AGPL-3.0 隔离边界见 `THIRD_PARTY_NOTICES.md`。 |
+| 离线格式转换 | `src-tauri/src/converter.rs` · `src/pages/file/Converter.tsx` · `src/components/bento/plugin-widgets.tsx` | 内置图片互转（PNG/JPEG/WebP/BMP/ICO/GIF/TIFF，质量/缩放）与 JSON↔YAML↔TOML↔CSV、Markdown→静态 HTML；重型 `ffmpeg`（`-progress pipe:1` 真实进度/速度、硬件加速预设、失败提示 CPU 回退）与 `pandoc`（参数组装/白名单过滤）；缺引擎返回 `E_ENGINE_MISSING` 驱动组件下载提示条；队列、单任务/全队列取消、冲突策略 rename/overwrite/skip、输出目录策略、`useful-tool://converter-task` / `converter-queue` 事件；9 个命令。 |
+| 多浏览器书签 | `src-tauri/src/bookmarks.rs` · `src/pages/file/Bookmarks.tsx` · `src/components/bento/plugin-widgets.tsx` | Chromium 系（Chrome/Edge/Brave/Vivaldi）`User Data/*/Bookmarks` 与 Firefox `places.sqlite`（先复制临时目录再只读打开）自动发现；Netscape HTML 导入/导出；规范化 URL 去重；有界并发死链扫描（HEAD→GET Range 回退、8s 超时、取消、`ok/redirect/dead/restricted` 分级、进度事件）；Chromium 清理自动备份 `<dataDir>/bookmarks-backups/` + 原子回写 + 最近备份恢复；置顶收藏 `pinned-bookmarks.json` 与 `open-bookmark` 仅 http/https 白名单；16 个命令。 |
+| 组件管理器补齐 | `src-tauri/src/components.rs` | OpenList v4.2.10 `openlist-windows-amd64.zip`（SHA-256 `e5317fb1…7c81`）+ Pandoc 3.15 `pandoc-windows-x86_64.zip`（SHA-256 `e2a4ef90…1247`）官方源与校验；OpenList 安装后同步保存上游 LICENSE 到 `<componentRoot>/openlist/LICENSE`；Pandoc 嵌套 zip 内 exe 定位。 |
+| 前端桥接与页面真接线（2C） | `src/lib/bridge.ts` · `src/pages/file/{Clipboard,CloudDrive,Converter,Bookmarks}.tsx` · `src/components/bento/{core-widgets,plugin-widgets}.tsx` · `src-tauri/src/lib.rs` · `src-tauri/src/tray.rs` | `bridge.ts` 新增 4 命名空间 46 命令 + 6 事件订阅 + 全量浏览器 mock；四页 `isTauri` 门控接真；Bento `core.clipboard` 回贴、`cloud-drive` WebDAV 开关、`file-converter` 选文件、`bookmarks` 置顶；托盘「打开剪贴板」跳转与 WebDAV 勾选真实刷新；`app_set_config`/`app_reset_config` 接入 cloud/converter/bookmarks 生命周期钩子。 |
+
+**Gate P2C**：`cargo fmt --all -- --check` 通过；`cargo check --workspace --all-targets` 0 error；`cargo test --workspace` **451 passed / 0 failed**（useful-tool lib 414 + ut-helper 37）；模块单测：clipboard 16、converter 24、bookmarks 26、cloud_drive 15、proxy 27、components 30、campus_auth 39、ut-helper 37；`pnpm typecheck` 0 error；`pnpm build` 成功；`pnpm smoke`（Web 回退）**77 passed / 0 failed**。
+
+## Phase 2C-Hotfix 交付一览
+
+| 修复 | 落点 | 关键结果 |
+|---|---|---|
+| MemReduct 级内存清理 | `crates/ut-helper/src/main.rs` · `src-tauri/src/memory.rs` · `src/pages/system/MemoryCleaner.tsx` · `src/components/bento/core-widgets.tsx` | 启用 `SeProfileSingleProcessPrivilege` / `SeIncreaseQuotaPrivilege` / `SeDebugPrivilege`（单项失败不阻断）；严格按 `working_set`(`MemoryEmptyWorkingSets=2`) → `modified_page_list`(3) → `system_file_cache`(`SystemFileCacheInformation=21`+`SetSystemFileCacheSize(MAX,MAX,0)`) → `standby_list`(4) → `low_priority_standby_list`(5) 顺序执行，末尾尝试 `SystemCombinePhysicalMemoryInformation=130`（旧系统静默跳过）；清理后等待 150ms 再采样 `GlobalMemoryStatusEx`+`GetPerformanceInfo`，返回「已用物理内存释放量」与「待机/系统缓存释放量」，在内存页、`core.memory` 卡片与日志中真实呈现。 |
+| 命令行黑框消除 | `crates/ut-helper/src/main.rs` · `src-tauri/src/{helper_client,startup,window_commands,sidecar,components,downloader,video,ncm,proxy,cloud_drive,converter}.rs` · `package.json` | `ut-helper` 补 `windows_subsystem="windows"`（release）；全仓库 `Command::new` 统一 `CREATE_NO_WINDOW`；`package.json` 新增 `tauri:build:exe` = `tauri build --no-bundle`；README 注明 release 免安装运行方式。 |
+| 无边框窗口拖动 | `src/components/AppShell.tsx` · `src-tauri/capabilities/default.json` | 顶栏/品牌区/面包屑空白挂 `data-tauri-drag-region`；`onMouseDown` 兜底 `startDragging()`（跳过 `button/input/a/select/textarea/[data-no-drag]`）；双击空白切换最大化/还原；窗口权限四项齐全。 |
+| 校园网真实连接详情 | `src-tauri/src/campus_auth.rs` · `src/pages/network/CampusAuth.tsx` | `GetAdaptersAddresses` 采集 IPv4/默认网关/DNS/物理 MAC/名称与描述；`CampusAuthStatus` 始终填充 `localIp`/`adapterName`/`gatewayIp`/`dnsServers`/`macAddress`（绑定优先，否则推荐活跃物理网卡）；页面清除假数据、Tauri 模式全真实展示；「绑定网卡」与「探活地址」折叠进默认收起的「高级网络选项」；smoke 适配折叠。 |
+| Clash 订阅校验与热重载 | `src-tauri/src/proxy.rs` · `src/pages/network/Proxy.tsx` | 订阅拉取带 `clash.meta` UA、跟随重定向、解析 `Subscription-Userinfo`；严格校验 Clash YAML（非空 `proxies` 或 `proxy-providers`），Base64/HTML/损坏 YAML 返回 `E_SUBSCRIPTION_NOT_CLASH_YAML` 且不保存；`merge_mihomo_config` 保留 `proxies`/`proxy-groups`/`proxy-providers`/`rule-providers`/`rules`；运行中 `PUT /configs?force=true` 热重载（失败回退重启）+ `/proxies`/`/providers/proxies` 刷新与 1s/3s/6s 补刷；未启动静态 YAML 预览；过滤 `DIRECT`/`REJECT`/`PASS`/`PASS-RULE` 等内置项并提取真实策略组；Proxy 页新增策略组切换/独立测速/内联错误。 |
+
 ### 铁律（Phase 1 底座，Phase 1.5 / 1.6 / 1.7 / 1.8 延续）
 
 - **界面同源**：Phase 1 零重写平移 Phase 0 定稿（含 `.bg-surface-dark` 作用域修复）；Phase 1.5 只做本指令的体验升级，继续只用 `tokens.css`。
 - **主进程绝不整体提权**：主窗口普通用户运行，确保 Tauri v2 `onDragDropEvent` 文件拖拽不被 UIPI 拦截；提权只走 `crates/ut-helper` 的固定白名单。
-- **严格控界**：Phase 2A 实装 ut-helper + 内存清理 / 校园网认证 / 开机自启 / 网络工具；Phase 2B 已交付 Mihomo / Aria2 / yt-dlp / ncmdump 四项真实引擎、组件管理器真实下载解压、统一引擎设置抽屉真生效与托盘/Bento 联动，并同步完成 Phase 2A-fix 校园网多网关升级；OpenList / 格式转换独立页 / 书签 / 剪贴板仍留待 Phase 2C。
+- **严格控界**：Phase 2A 实装 ut-helper + 内存清理 / 校园网认证 / 开机自启 / 网络工具；Phase 2B 已交付 Mihomo / Aria2 / yt-dlp / ncmdump 四项真实引擎、组件管理器真实下载解压、统一引擎设置抽屉真生效与托盘/Bento 联动，并同步完成 Phase 2A-fix 校园网多网关升级；Phase 2C 已交付剪贴板、OpenList 多网盘、离线格式转换、多浏览器书签与组件 openlist/pandoc 官方源，并完成 Phase 2C-Hotfix 五项实机体验修复。
 - **双模桥接**：所有后端调用收口 `src/lib/bridge.ts`，浏览器下缓存内存演示数据，76 项 UI smoke 全过。
 
 ## 快速开始
@@ -126,12 +149,15 @@ pnpm install
 pnpm dev          # http://127.0.0.1:4173（另开一个终端跑下面的 smoke / shots）
 pnpm build        # tsc --noEmit + vite build → dist/
 pnpm preview      # 预览构建产物（默认 4173，先停 dev）
-pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 76/76）
+pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 77/77）
 pnpm shots        # 重拍 65 张最终截图（含 Phase 1.8 的 4 张新图，需要 dev 在 4173）
 pnpm tauri:dev    # Tauri v2 桌面开发（beforeDevCommand = pnpm dev, devUrl = 127.0.0.1:4173）
 pnpm tauri:build  # 打 Windows 安装包（NSIS/MSI 骨架）
+pnpm tauri:build:exe  # 本地免安装 Release（target/release/useful-tool.exe + ut-helper.exe）
 cargo test --manifest-path src-tauri/Cargo.toml --workspace   # Rust 单元测试
 ```
+
+日常无黑框运行请使用 `target/release/useful-tool.exe`（同目录附带 `ut-helper.exe`）。
 
 `pnpm smoke` 默认打 `http://127.0.0.1:4173`，可设 `SMOKE_BASE=http://127.0.0.1:4174` 测 preview。
 `pnpm install` 完成后 `node_modules` 约 250MB；交付里的 `dist/` 可直接用 `pnpm preview` 看。
@@ -247,7 +273,7 @@ useful-tool/
 
 - `pnpm typecheck`（tsc --noEmit）通过，0 error
 - `pnpm build` 通过，产出 `dist/`（2301 modules）
-- `pnpm smoke`：**76 passed / 0 failed** —— Phase1.5/1.6/1.7 全量 70 项保留；新增 6 项覆盖编辑态无双加号/流式条与页脚 BBox 0 交叠、托盘配置器默认三段式与 >4 折叠、显隐/排序/恢复默认持久化、禁用 campus 托盘同步移除、全禁用 0 插件核心区完整、PLUGIN_SPEC v1.4 新白名单与 TranslucentTB 可选扩展渲染。
+- `pnpm smoke`：**77 passed / 0 failed** —— Phase1.5/1.6/1.7 全量 70 项保留；新增覆盖编辑态无双加号/流式条与页脚 BBox 0 交叠、托盘配置器默认三段式与 >4 折叠、显隐/排序/恢复默认持久化、禁用 campus 托盘同步移除、全禁用 0 插件核心区完整、PLUGIN_SPEC v1.4 新白名单与 TranslucentTB 可选扩展渲染，以及 Phase 2C 校园网高级选项折叠。
 - 截图：`screenshots/` 65 个文件（headless Edge，1440×900 主图；长图 1200/1600×1440）；重拍 01–33 与既有 P1.5/P1.6/P1.7 图，新增 `60-phase18-edit-chrome.png`、`61-phase18-tray-configurator.png`、`62-phase18-tray-more-expanded.png`、`63-phase18-translucenttb-extension.png`。完整清单：`00-contact-sheet.png`、`00-states-contact-sheet.png`、`01-dashboard-light.png`、`02-dashboard-dark.png`、`03-campus-auth.png`、`04-proxy.png`、`05-network-tools.png`、`06-downloader.png`、`07-video.png`、`08-ncm-unlock.png`、`09-cloud-drive.png`、`10-converter.png`、`11-bookmarks.png`、`12-clipboard.png`、`13-memory-cleaner.png`、`14-startup.png`、`15-plugins.png`、`16-plugin-hash.png`、`17-plugin-lan.png`、`18-plugin-qr.png`、`19-components.png`、`20-logs.png`、`21-settings-light.png`、`22-settings-dark.png`、`23-design-system.png`、`24-command-palette.png`、`25-video-parsed.png`、`26-bookmarks-scan.png`、`27-ncm-added.png`、`28-converter-queue.png`、`29-components-downloading.png`、`30-downloader-drawer.png`、`31-plugin-hash-result.png`、`32-log-filter.png`、`33-memory-released.png`、`34-micro-dark-card-boundary.png`、`35-micro-kpi-numerals.png`、`36-micro-sidebar-reachable.png`、`37-micro-greeting-setting.png`、`38-phase15-plugins-management.png`、`39-phase15-extensions-sidebar.png`、`40-phase15-engine-settings-drawer.png`、`41-phase15-zoom-125.png`、`42-phase15-plugin-dev-spec.png`、`43-phase15-curl-preview.png`、`44-phase15-memory-areas.png`、`45-phase16-sidebar-slots.png`、`46-phase16-plugins-center.png`、`47-phase16-plugin-trust-mode.png`、`48-phase16-strict-blocked-local.png`、`49-phase16-dashboard-adaptive.png`、`50-phase16-components-ownership.png`、`51-phase17-bento-light.png`、`52-phase17-bento-dark.png`、`53-phase17-edit-drag-ghost.png`、`54-phase17-resize-badge.png`、`55-phase17-card-style-panel.png`、`56-phase17-canvas-beauty-panel.png`、`57-phase17-card-library.png`、`58-phase17-zero-plugin.png`、`59-phase17-telemetry-preset.png`、`60-phase18-edit-chrome.png`、`61-phase18-tray-configurator.png`、`62-phase18-tray-more-expanded.png`、`63-phase18-translucenttb-extension.png`。
 - Phase 1.8 Rust：`cargo fmt --all -- --check` 通过；`cargo check --workspace` 0 error；`cargo test --workspace` **83 passed**（useful-tool 76 + ut-helper 7）。新增覆盖 trayItems 合法加载/超2/非法 kind/缺 actionId 拒绝、托盘>4自动折叠、`system.wallpaper`、`mail:imap-smtp`、`sidecar:translucenttb` 白名单、AppConfig.trayMenu 持久化/旧配置兼容、TranslucentTB 可选扩展 flags。
 - Tauri CLI `2.13.1 info`：WebView2 `159.0.4402.78` ✔ · MSVC Visual Studio 生成工具 2022 ✔ · rustc 1.100.1 ✔。
@@ -256,5 +282,9 @@ useful-tool/
 - Phase 2B + Phase 2A-fix 前端：`pnpm typecheck` 0 error；`pnpm build` 成功；`pnpm smoke`（Web 回退）**76 passed / 0 failed**。
 - Phase 2B + Phase 2A-fix 构建：`cargo build --manifest-path src-tauri/Cargo.toml --workspace` 成功；`tauri build --debug --no-bundle` 成功，最终 `target/debug/useful-tool.exe` **38,380,032 bytes**，同目录 `ut-helper.exe` **1,046,528 bytes**；`ut-helper --describe` 实测 `phase="2B"`、13 actions、`autostartRoots` 5 项。
 - 本机非破坏性验证：`components_list` 真实扫描 7 项（含 `componentPaths` 本机路径覆盖与缺失不回落）；Mihomo / Aria2 配置合成与 Clash REST / JSON-RPC 经本地 loopback mock 联调；`campus_auth_list_network_adapters` 真实枚举本机 IPv4 网卡；系统代理快照/还原数据结构与 Aria2 端口顺延单测通过；未执行任何写注册表、Hosts 写入或 UAC 提权操作，验证前后无 `mihomo`/`aria2c` 孤儿进程、系统代理未被污染。
+- Phase 2C + Phase 2C-Hotfix Rust：`cargo fmt --all -- --check` 通过；`cargo check --workspace --all-targets` 0 error；`cargo test --workspace` **451 passed / 0 failed**（useful-tool lib 414 + ut-helper 37）。模块测试数：clipboard 16、converter 24、bookmarks 26、cloud_drive 15、proxy 27、components 30、campus_auth 39、ut-helper 37。
+- Phase 2C + Phase 2C-Hotfix 前端：`pnpm typecheck` 0 error；`pnpm build` 成功；`pnpm smoke`（Web 回退）**77 passed / 0 failed**。
+- Phase 2C + Phase 2C-Hotfix Release 构建：`cargo build --release --workspace` 成功；`tauri build --no-bundle` 成功，最终 `target/release/useful-tool.exe` **36,151,808 bytes**，同目录 `ut-helper.exe` **666,624 bytes**。
+- Phase 2C 本机非破坏性验证：剪贴板模块 16 项单测（分类/敏感进程/隐私格式/守卫/LRU/置顶）、书签模块 26 项单测（Chromium 解析回写备份、Firefox 临时拷贝只读、loopback 死链分级、URL 去重、open-url 白名单）、格式转换 24 项单测（PNG↔WebP 与 JSON↔YAML 真实转换、ffmpeg 参数/进度解析、pandoc 参数过滤）、OpenList 15 项 loopback mock；`campus_auth_list_network_adapters` 真实枚举本机 IPv4/网关/DNS/MAC。本机未安装真实 openlist/ffmpeg/pandoc，未做真实引擎端到端；未写注册表/Hosts、未触发 UAC，验证前后无 `openlist`/`ffmpeg`/`pandoc`/`mihomo`/`aria2c` 孤儿进程、系统代理未被污染。
 
-> 说明：纯浏览器回退（`pnpm dev` / Playwright）中数据仍是内存演示数据，刷新重置、拖拽为模拟（`click to choose`）；在 Tauri 桌面容器内，前端经 `src/lib/bridge.ts` 走真实 `invoke` / `listen`，窗口控制与 `onDragDropEvent` 已接上。其余业务能力（OpenList / 格式转换独立页 / 书签 / 剪贴板）仍按 Phase 2C 分批接入。
+> 说明：纯浏览器回退（`pnpm dev` / Playwright）中数据仍是内存演示数据，刷新重置、拖拽为模拟（`click to choose`）；在 Tauri 桌面容器内，前端经 `src/lib/bridge.ts` 走真实 `invoke` / `listen`，窗口控制与 `onDragDropEvent` 已接上。Phase 2C 已将剪贴板、OpenList、格式转换、书签全部接入，后续 Phase 2D 再接三个示例插件与第二梯队进阶插件。

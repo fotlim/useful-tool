@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ClipboardList,
   Code2,
   Copy,
   HardDrive,
   Image as ImageIcon,
+  Link2,
   Lock,
   Pin,
   Plus,
@@ -28,15 +29,17 @@ import {
   cn,
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
+import { bridge, isTauri, type ClipEntry, type ClipboardState } from '../../lib/bridge'
 
-type ClipType = 'text' | 'code' | 'image'
+type ClipType = 'text' | 'link' | 'code' | 'image' | 'files'
 
 interface ClipItem {
-  id: number
+  id: number | string
   type: ClipType
   content: string
   source: string
   time: string
+  pinned?: boolean
 }
 
 interface PinnedSnippet {
@@ -70,7 +73,7 @@ const PINNED_SNIPPETS: PinnedSnippet[] = [
   { id: 'p3', tag: '类型检查', content: 'pnpm exec tsc --noEmit', kind: 'code', uses: 31 },
 ]
 
-const TYPE_LABEL: Record<ClipType, string> = { text: '文本', code: '代码', image: '图片' }
+const TYPE_LABEL: Record<ClipType, string> = { text: '文本', link: '链接', code: '代码', image: '图片', files: '文件' }
 
 const TAB_ITEMS = [
   { id: 'all', label: '全部', count: 248 },
@@ -82,7 +85,50 @@ const TAB_ITEMS = [
 function TypeIcon({ type, className }: { type: ClipType; className?: string }) {
   if (type === 'code') return <Code2 className={className} />
   if (type === 'image') return <ImageIcon className={className} />
+  if (type === 'link') return <Link2 className={className} />
+  if (type === 'files') return <HardDrive className={className} />
   return <Type className={className} />
+}
+
+function normalizeKind(kind: string): ClipType {
+  if (kind === 'link' || kind === 'code' || kind === 'image' || kind === 'files') return kind
+  return 'text'
+}
+
+function timeAgo(timestampMs: number): string {
+  if (!timestampMs) return '—'
+  const minutes = Math.floor(Math.max(0, Date.now() - timestampMs) / 60000)
+  if (minutes < 1) return '刚刚'
+  if (minutes < 60) return `${minutes} 分钟前`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  if (days === 1) return '昨天'
+  if (days < 7) return `${days} 天前`
+  return new Date(timestampMs).toLocaleDateString('zh-CN')
+}
+
+function mapClipEntry(entry: ClipEntry): ClipItem {
+  return {
+    id: entry.id,
+    type: normalizeKind(entry.kind),
+    content: entry.preview || entry.content,
+    source: entry.source,
+    time: timeAgo(entry.timestampMs),
+    pinned: entry.pinned,
+  }
+}
+
+function fmtBytes(bytes: number): string {
+  if (!bytes) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let index = 0
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024
+    index += 1
+  }
+  return `${value >= 100 || index === 0 ? Math.round(value) : value.toFixed(1)} ${units[index]}`
 }
 
 function copyText(text: string) {
@@ -95,17 +141,63 @@ function copyText(text: string) {
 }
 
 export function ClipboardPage() {
+  const realMode = isTauri()
   const { toast } = useApp()
   const [enabled, setEnabled] = useState(true)
   const [tab, setTab] = useState('all')
   const [query, setQuery] = useState('')
-  const [items, setItems] = useState<ClipItem[]>(CLIP_HISTORY)
+  const [items, setItems] = useState<ClipItem[]>(() => (realMode ? [] : CLIP_HISTORY))
   const [pinned, setPinned] = useState<PinnedSnippet[]>(PINNED_SNIPPETS)
-  const [starred, setStarred] = useState<Set<number>>(new Set())
+  const [starred, setStarred] = useState<Set<number | string>>(new Set())
   const [ignorePm, setIgnorePm] = useState(true)
   const [sensitiveApps, setSensitiveApps] = useState<string[]>(['1Password', 'Bitwarden', '微信', '支付宝'])
   const [adding, setAdding] = useState(false)
   const [newApp, setNewApp] = useState('')
+  const [realState, setRealState] = useState<ClipboardState | null>(null)
+
+  const reloadReal = useCallback(async () => {
+    const rows = await bridge.clipboard.list({ limit: 500 })
+    setItems(rows.map(mapClipEntry))
+  }, [])
+
+  useEffect(() => {
+    if (!realMode) return
+    let active = true
+    let stop: (() => void) | undefined
+    const applyState = (state: ClipboardState) => {
+      if (!active) return
+      setRealState(state)
+      setEnabled(state.enabled)
+      setIgnorePm(state.ignorePasswordManagers)
+      setSensitiveApps(state.sensitiveApps)
+    }
+    void (async () => {
+      try {
+        applyState(await bridge.clipboard.getState())
+        const rows = await bridge.clipboard.list({ limit: 500 })
+        if (active) setItems(rows.map(mapClipEntry))
+      } catch (err) {
+        if (active) toast(`读取剪贴板数据失败：${String(err)}`, 'error')
+      }
+    })()
+    void bridge.clipboard
+      .onUpdated((rows) => {
+        if (!active) return
+        setItems(rows.map(mapClipEntry))
+        void bridge.clipboard
+          .getState()
+          .then((state) => {
+            if (active) applyState(state)
+          })
+          .catch(() => undefined)
+      })
+      .then((off) => (stop = off))
+      .catch(() => undefined)
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [realMode, toast])
 
   const visible = useMemo(() => {
     let list = items
@@ -115,7 +207,81 @@ export function ClipboardPage() {
     return list
   }, [items, tab, query])
 
+  const pinnedView = useMemo<PinnedSnippet[]>(
+    () =>
+      realMode
+        ? items
+            .filter((item) => item.pinned)
+            .map((item) => ({
+              id: String(item.id),
+              tag: item.source || TYPE_LABEL[item.type],
+              content: item.content,
+              kind: item.type === 'code' ? 'code' : 'text',
+              uses: 0,
+            }))
+        : pinned,
+    [items, pinned, realMode],
+  )
+
+  const tabItems = useMemo(() => {
+    if (!realMode) return TAB_ITEMS
+    const countOf = (kind: ClipType) => items.filter((item) => item.type === kind).length
+    return [
+      { id: 'all', label: '全部', count: items.length },
+      { id: 'text', label: '文本', count: countOf('text') },
+      { id: 'link', label: '链接', count: countOf('link') },
+      { id: 'code', label: '代码', count: countOf('code') },
+      { id: 'image', label: '图片', count: countOf('image') },
+      { id: 'files', label: '文件', count: countOf('files') },
+    ]
+  }, [items, realMode])
+
+  const recordedCount = realMode ? realState?.itemCount ?? items.length : 248
+  const storagePath = realMode ? realState?.dbPath ?? '—' : '%APPDATA%\\UsefulTool\\clipboard.db'
+  const storageUsage = realMode
+    ? `${fmtBytes(realState?.totalBytes ?? 0)} / ${fmtBytes(realState?.maxImageCacheBytes ?? 0)}`
+    : '12.4 MB / 500 MB'
+  const storagePct = realMode
+    ? Math.min(100, Math.round(((realState?.totalBytes ?? 0) / Math.max(1, realState?.maxImageCacheBytes ?? 1)) * 100))
+    : 2.5
+  const storageLimit = realMode ? `最多 ${realState?.maxItems ?? 500} 条` : '30 天'
+
+  const toggleEnabled = (next: boolean) => {
+    if (realMode) {
+      void bridge.clipboard
+        .setEnabled(next)
+        .then((state) => {
+          setRealState(state)
+          setEnabled(state.enabled)
+          toast(state.enabled ? '剪贴板监听已启用' : '剪贴板监听已暂停', state.enabled ? 'success' : 'info')
+        })
+        .catch((err: unknown) => toast(`切换监听失败：${String(err)}`, 'error'))
+      return
+    }
+    setEnabled(next)
+    toast(next ? '剪贴板监听已启用' : '剪贴板监听已暂停', next ? 'success' : 'info')
+  }
+
+  const handlePaste = (item: ClipItem) => {
+    if (!realMode) return
+    const label = item.content.length > 42 ? `${item.content.slice(0, 42)}…` : item.content
+    void bridge.clipboard
+      .paste(String(item.id))
+      .then(() => toast(`已回贴：${label}`, 'success'))
+      .catch((err: unknown) => toast(`回贴失败：${String(err)}`, 'error'))
+  }
+
   const toggleStar = (item: ClipItem) => {
+    if (realMode) {
+      void bridge.clipboard
+        .togglePin(String(item.id))
+        .then((entry) => {
+          toast(entry.pinned ? '已置顶此条剪贴板记录' : '已取消置顶', entry.pinned ? 'success' : 'info')
+          void reloadReal().catch(() => undefined)
+        })
+        .catch((err: unknown) => toast(`置顶失败：${String(err)}`, 'error'))
+      return
+    }
     const has = starred.has(item.id)
     setStarred((prev) => {
       const next = new Set(prev)
@@ -127,6 +293,16 @@ export function ClipboardPage() {
   }
 
   const unpin = (snippet: PinnedSnippet) => {
+    if (realMode) {
+      void bridge.clipboard
+        .togglePin(snippet.id)
+        .then((entry) => {
+          toast(entry.pinned ? '已置顶此条记录' : '已取消置顶', 'info')
+          void reloadReal().catch(() => undefined)
+        })
+        .catch((err: unknown) => toast(`取消置顶失败：${String(err)}`, 'error'))
+      return
+    }
     setPinned((prev) => prev.filter((p) => p.id !== snippet.id))
     toast(`已取消置顶「${snippet.tag}」`, 'info')
   }
@@ -141,6 +317,20 @@ export function ClipboardPage() {
       toast('该应用已在敏感应用列表中', 'warning')
       return
     }
+    if (realMode) {
+      const next = [...sensitiveApps, name]
+      void bridge.clipboard
+        .setSensitiveApps(next, ignorePm)
+        .then((state) => {
+          setRealState(state)
+          setSensitiveApps(state.sensitiveApps)
+          setNewApp('')
+          setAdding(false)
+          toast(`已添加敏感应用「${name}」`, 'success')
+        })
+        .catch((err: unknown) => toast(`添加失败：${String(err)}`, 'error'))
+      return
+    }
     setSensitiveApps((prev) => [...prev, name])
     setNewApp('')
     setAdding(false)
@@ -148,13 +338,65 @@ export function ClipboardPage() {
   }
 
   const removeSensitiveApp = (name: string) => {
+    if (realMode) {
+      const next = sensitiveApps.filter((item) => item !== name)
+      void bridge.clipboard
+        .setSensitiveApps(next, ignorePm)
+        .then((state) => {
+          setRealState(state)
+          setSensitiveApps(state.sensitiveApps)
+          toast(`已从敏感应用列表移除「${name}」`, 'info')
+        })
+        .catch((err: unknown) => toast(`移除失败：${String(err)}`, 'error'))
+      return
+    }
     setSensitiveApps((prev) => prev.filter((n) => n !== name))
     toast(`已从敏感应用列表移除「${name}」`, 'info')
   }
 
+  const toggleIgnorePm = (next: boolean) => {
+    if (realMode) {
+      void bridge.clipboard
+        .setSensitiveApps(sensitiveApps, next)
+        .then((state) => {
+          setRealState(state)
+          setIgnorePm(state.ignorePasswordManagers)
+          setSensitiveApps(state.sensitiveApps)
+          toast(next ? '已忽略密码管理器的复制内容' : '已允许记录密码管理器内容', next ? 'success' : 'info')
+        })
+        .catch((err: unknown) => toast(`设置失败：${String(err)}`, 'error'))
+      return
+    }
+    setIgnorePm(next)
+    toast(next ? '已忽略密码管理器的复制内容' : '已允许记录密码管理器内容', next ? 'success' : 'info')
+  }
+
   const clearHistory = () => {
+    if (realMode) {
+      void bridge.clipboard
+        .clearHistory(false)
+        .then((rows) => {
+          setItems(rows.map(mapClipEntry))
+          setRealState((prev) => (prev ? { ...prev, itemCount: rows.length, pinnedCount: rows.filter((row) => row.pinned).length } : prev))
+          toast('已清空剪贴板历史', 'success')
+        })
+        .catch((err: unknown) => toast(`清空失败：${String(err)}`, 'error'))
+      return
+    }
     setItems([])
     toast('已清空剪贴板历史', 'success')
+  }
+
+  const deleteItem = (item: ClipItem) => {
+    if (!realMode) return
+    void bridge.clipboard
+      .deleteItem(String(item.id))
+      .then((rows) => {
+        setItems(rows.map(mapClipEntry))
+        setRealState((prev) => (prev ? { ...prev, itemCount: rows.length, pinnedCount: rows.filter((row) => row.pinned).length } : prev))
+        toast('已删除此条剪贴板记录', 'success')
+      })
+      .catch((err: unknown) => toast(`删除失败：${String(err)}`, 'error'))
   }
 
   return (
@@ -183,23 +425,20 @@ export function ClipboardPage() {
             </Badge>
           </div>
           <p className="mt-0.5 text-[12.5px] text-muted">
-            自动记录每一次复制 · 仅保存在本机 · 已记录 <span className="ut-tnum font-medium text-ink">248</span> 条
+            自动记录每一次复制 · 仅保存在本机 · 已记录 <span className="ut-tnum font-medium text-ink">{recordedCount}</span> 条
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-6">
           <div className="text-right">
             <div className="type-caption-upper text-muted">已记录</div>
-            <div className="ut-tnum type-title-md text-ink">248 条</div>
+            <div className="ut-tnum type-title-md text-ink">{recordedCount} 条</div>
           </div>
           <div className="h-8 w-px bg-hairline" aria-hidden />
           <div className="flex items-center gap-2.5">
             <span className="text-[12.5px] text-muted">启用剪贴板监听</span>
             <Switch
               checked={enabled}
-              onChange={(v) => {
-                setEnabled(v)
-                toast(v ? '剪贴板监听已启用' : '剪贴板监听已暂停', v ? 'success' : 'info')
-              }}
+              onChange={toggleEnabled}
               label="启用剪贴板监听"
             />
           </div>
@@ -212,13 +451,13 @@ export function ClipboardPage() {
             <SectionHeading
               title="常用片段置顶"
               description="反复使用的短句、地址与命令，钉在这里一键复制。"
-              action={<Badge>{pinned.length} 条</Badge>}
+              action={<Badge>{pinnedView.length} 条</Badge>}
             />
-            {pinned.length === 0 ? (
+            {pinnedView.length === 0 ? (
               <Card className="px-5 py-8 text-center text-[13px] text-muted">暂无置顶片段</Card>
             ) : (
               <div className="grid grid-cols-3 gap-3">
-                {pinned.map((p) => (
+                {pinnedView.map((p) => (
                   <Card key={p.id} className="flex flex-col p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
@@ -243,7 +482,9 @@ export function ClipboardPage() {
                       {p.content}
                     </p>
                     <div className="mt-3 flex items-center justify-between border-t border-hairline-soft pt-2.5">
-                      <span className="text-[11px] text-muted-soft">已使用 {p.uses} 次</span>
+                      <span className="text-[11px] text-muted-soft">
+                        {p.uses > 0 ? `已使用 ${p.uses} 次` : '来自剪贴板历史置顶'}
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
@@ -266,7 +507,7 @@ export function ClipboardPage() {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3">
               <div className="flex items-center gap-2">
                 <h2 className="type-title-md text-ink">历史记录</h2>
-                <Badge>{items.length} 条示例</Badge>
+                <Badge>{items.length} 条{realMode ? '记录' : '示例'}</Badge>
               </div>
               <div className="flex items-center gap-2">
                 <div className="relative w-60">
@@ -286,7 +527,7 @@ export function ClipboardPage() {
               </div>
             </div>
             <div className="border-b border-hairline-soft px-5 py-2">
-              <Tabs items={TAB_ITEMS} value={tab} onChange={setTab} size="sm" />
+              <Tabs items={tabItems} value={tab} onChange={setTab} size="sm" />
             </div>
 
             {visible.length === 0 ? (
@@ -294,11 +535,17 @@ export function ClipboardPage() {
             ) : (
               <div>
                 {visible.map((item) => {
-                  const isStarred = starred.has(item.id)
+                  const isStarred = realMode ? Boolean(item.pinned) : starred.has(item.id)
                   return (
                     <div
                       key={item.id}
-                      className="grid grid-cols-[32px_minmax(0,1fr)_112px_88px_64px] items-center gap-3 border-b border-hairline-soft px-5 py-2.5 transition-colors last:border-b-0 hover:bg-surface-soft"
+                      onClick={() => handlePaste(item)}
+                      className={cn(
+                        'grid items-center gap-3 border-b border-hairline-soft px-5 py-2.5 transition-colors last:border-b-0 hover:bg-surface-soft',
+                        realMode
+                          ? 'grid-cols-[32px_minmax(0,1fr)_112px_88px_92px] cursor-pointer'
+                          : 'grid-cols-[32px_minmax(0,1fr)_112px_88px_64px]',
+                      )}
                     >
                       <span className="flex h-8 w-8 items-center justify-center rounded-md bg-surface-card text-muted">
                         <TypeIcon type={item.type} className="h-4 w-4" />
@@ -320,9 +567,14 @@ export function ClipboardPage() {
                       <div className="flex justify-end gap-0.5">
                         <button
                           type="button"
-                          aria-label={`复制 ${item.content}`}
-                          title="复制"
-                          onClick={() => {
+                          aria-label={realMode ? `回贴 ${item.content}` : `复制 ${item.content}`}
+                          title={realMode ? '回贴' : '复制'}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            if (realMode) {
+                              handlePaste(item)
+                              return
+                            }
                             copyText(item.content)
                             toast('已复制到剪贴板', 'success')
                           }}
@@ -335,7 +587,10 @@ export function ClipboardPage() {
                           aria-label={isStarred ? '取消置顶' : '置顶此条'}
                           aria-pressed={isStarred}
                           title={isStarred ? '取消置顶' : '置顶'}
-                          onClick={() => toggleStar(item)}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleStar(item)
+                          }}
                           className={cn(
                             'rounded-md p-1.5 transition-colors hover:bg-surface-cream-strong',
                             isStarred ? 'text-primary' : 'text-muted hover:text-ink',
@@ -343,6 +598,20 @@ export function ClipboardPage() {
                         >
                           <Star className={cn('h-3.5 w-3.5', isStarred && 'fill-current')} />
                         </button>
+                        {realMode && (
+                          <button
+                            type="button"
+                            aria-label={`删除 ${item.content}`}
+                            title="删除"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              deleteItem(item)
+                            }}
+                            className="rounded-md p-1.5 text-muted transition-colors hover:bg-surface-cream-strong hover:text-error"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   )
@@ -352,9 +621,13 @@ export function ClipboardPage() {
 
             <div className="flex items-center justify-between border-t border-hairline-soft px-5 py-2.5 text-[12px] text-muted">
               <span>
-                显示 {visible.length} / {items.length} 条示例 · 已记录 248 条
+                显示 {visible.length} / {items.length} 条{realMode ? '记录' : '示例'} · 已记录 {recordedCount} 条
               </span>
-              <span className="text-muted-soft">文本 186 · 代码 42 · 图片 20</span>
+              <span className="text-muted-soft">
+                {realMode
+                  ? `文本 ${items.filter((i) => i.type === 'text').length} · 链接 ${items.filter((i) => i.type === 'link').length} · 代码 ${items.filter((i) => i.type === 'code').length} · 图片 ${items.filter((i) => i.type === 'image').length} · 文件 ${items.filter((i) => i.type === 'files').length}`
+                  : '文本 186 · 代码 42 · 图片 20'}
+              </span>
             </div>
           </Card>
         </div>
@@ -383,10 +656,7 @@ export function ClipboardPage() {
               </div>
               <Switch
                 checked={ignorePm}
-                onChange={(v) => {
-                  setIgnorePm(v)
-                  toast(v ? '已忽略密码管理器的复制内容' : '已允许记录密码管理器内容', v ? 'success' : 'info')
-                }}
+                onChange={toggleIgnorePm}
                 label="忽略密码管理器"
               />
             </div>
@@ -476,16 +746,16 @@ export function ClipboardPage() {
             <div className="mt-3 space-y-2 text-[12px]">
               <div className="flex items-center justify-between gap-3">
                 <span className="text-muted">数据库</span>
-                <span className="truncate font-mono text-[11px] text-ink">%APPDATA%\UsefulTool\clipboard.db</span>
+                <span className="truncate font-mono text-[11px] text-ink">{storagePath}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-muted">占用空间</span>
-                <span className="ut-tnum text-ink">12.4 MB / 500 MB</span>
+                <span className="ut-tnum text-ink">{storageUsage}</span>
               </div>
-              <Progress value={2.5} height={4} />
+              <Progress value={storagePct} height={4} />
               <div className="flex items-center justify-between">
                 <span className="text-muted">保留时长</span>
-                <span className="text-ink">30 天</span>
+                <span className="text-ink">{storageLimit}</span>
               </div>
             </div>
             <div className="mt-3 flex items-center gap-1.5 text-[11.5px] text-muted-soft">

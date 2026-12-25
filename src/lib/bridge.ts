@@ -135,6 +135,10 @@ export interface MemoryAreaResult {
 export interface MemoryCleanResult {
   success: boolean
   freedMb: number
+  /** 待机/系统缓存释放量（MB）；旧后端可能不返回。 */
+  cacheFreedMb?: number
+  /** 待机列表估算释放量（MB）；旧后端可能不返回。 */
+  standbyFreedMb?: number
   before: MemoryTelemetry
   after: MemoryTelemetry
   areas: MemoryAreaResult[]
@@ -670,6 +674,260 @@ export interface DiagnoseLoginReport {
   elapsedMs: number
 }
 
+/* -------------------------------------------------------------------------- */
+/* Phase 2C — 剪贴板历史 / 云盘 / 格式转换 / 书签管理                          */
+/* -------------------------------------------------------------------------- */
+
+export interface ClipEntry {
+  id: string
+  kind: string
+  content: string
+  preview: string
+  source: string
+  timestampMs: number
+  pinned: boolean
+  sizeBytes: number
+  imagePath?: string | null
+  thumbPath?: string | null
+  files: string[]
+}
+
+export interface ClipboardSettings {
+  enabled: boolean
+  maxItems: number
+  ignorePasswordManagers: boolean
+  sensitiveApps: string[]
+  maxImageBytes: number
+  maxImageCacheBytes: number
+}
+
+export interface ClipboardState {
+  enabled: boolean
+  itemCount: number
+  pinnedCount: number
+  maxItems: number
+  ignorePasswordManagers: boolean
+  sensitiveApps: string[]
+  dbPath: string
+  imageDir: string
+  totalBytes: number
+  maxImageBytes: number
+  maxImageCacheBytes: number
+  listenerActive: boolean
+}
+
+export interface CloudDriveState {
+  pluginEnabled: boolean
+  installed: boolean
+  running: boolean
+  pid?: number | null
+  port: number
+  listenUrl: string
+  allowLan: boolean
+  webdavEnabled: boolean
+  webdavUrl?: string | null
+  webdavPath: string
+  adminInitialized: boolean
+  version?: string | null
+  dataDir: string
+  lastError?: string | null
+}
+
+export interface CloudStorage {
+  id: string
+  mountPath: string
+  driver: string
+  status: string
+  order: number
+  remark: string
+  disabled: boolean
+  totalSpace: number
+  usedSpace: number
+}
+
+export interface CloudFileItem {
+  name: string
+  size: number
+  isDir: boolean
+  modified: string
+  created: string
+  sign: string
+  thumb: string
+  type: string
+  hash: string
+  parent: string
+  path: string
+}
+
+export interface CloudListResult {
+  content: CloudFileItem[]
+  total: number
+  page: number
+  perPage: number
+  readOnly: boolean
+  write: boolean
+  provider: string
+}
+
+export interface CloudSearchResult {
+  content: CloudFileItem[]
+  total: number
+  page: number
+  perPage: number
+}
+
+export interface CloudLinkResult {
+  name: string
+  rawUrl: string
+  size: number
+  isDir: boolean
+  sign?: string | null
+}
+
+export interface WebDavStatus {
+  enabled: boolean
+  running: boolean
+  url?: string | null
+  path: string
+  port: number
+}
+
+export interface ConverterEngineStatus {
+  pluginEnabled: boolean
+  ffmpegAvailable: boolean
+  ffmpegPath?: string | null
+  ffmpegVersion?: string | null
+  pandocAvailable: boolean
+  pandocPath?: string | null
+  pandocVersion?: string | null
+  message: string
+}
+
+export interface ConverterFileInfo {
+  path: string
+  name: string
+  ext: string
+  kind: string
+  sizeBytes: number
+  suggestedTargets: string[]
+}
+
+export interface ConvertRequest {
+  inputPath: string
+  targetFormat: string
+  outputDir?: string | null
+  conflictPolicy?: string | null
+  sameSource?: boolean | null
+  quality?: number | null
+  maxWidth?: number | null
+  maxHeight?: number | null
+  audioBitrateKbps?: number | null
+  videoBitrateKbps?: number | null
+}
+
+export interface ConvertTask {
+  id: string
+  sourcePath: string
+  outputPath?: string | null
+  fileName: string
+  kind: string
+  fromFormat: string
+  targetFormat: string
+  status: string
+  progress: number
+  speed: number
+  speedText: string
+  etaSec?: number | null
+  error?: string | null
+  message?: string | null
+  createdAtMs: number
+  startedAtMs?: number | null
+  finishedAtMs?: number | null
+  sizeBytes: number
+  outputSizeBytes?: number | null
+  engine: string
+}
+
+export interface BookmarkSource {
+  id: string
+  browser: string
+  profile: string
+  name: string
+  kind: string
+  path: string
+  count: number
+  exists: boolean
+}
+
+export interface BookmarkEntry {
+  id: string
+  sourceId: string
+  title: string
+  url: string
+  folder: string
+  source: string
+  addedAtMs?: number | null
+  status: string
+  httpStatus?: number | null
+  finalUrl?: string | null
+  error?: string | null
+  duplicate: boolean
+  duplicateOf?: string | null
+  pinned: boolean
+}
+
+export interface BookmarkScanSummary {
+  total: number
+  ok: number
+  redirect: number
+  dead: number
+  restricted: number
+  duplicates: number
+  elapsedMs: number
+}
+
+export interface BookmarkScanProgress {
+  scanned: number
+  total: number
+  ok: number
+  redirect: number
+  dead: number
+  restricted: number
+  duplicates: number
+  done: boolean
+  currentUrl?: string | null
+}
+
+export interface BookmarkCleanResult {
+  removed: number
+  remaining: number
+  backupPath: string
+  browserRunning: boolean
+}
+
+export interface BookmarkBackupInfo {
+  fileName: string
+  path: string
+  browser: string
+  profile: string
+  timestampMs: number
+  sizeBytes: number
+}
+
+export interface PinnedBookmark {
+  id: string
+  title: string
+  url: string
+  domain: string
+  addedAtMs: number
+}
+
+export interface BrowserRunningInfo {
+  browser: string
+  running: boolean
+  processes: string[]
+}
+
 /** Tauri v2 injects __TAURI_INTERNALS__ into the WebView; a plain browser has none. */
 export function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -690,13 +948,13 @@ let memorySidecars: SidecarStatus[] = [
 ]
 
 const memoryComponents = [
-  ['mihomo', 'mihomo', '1.19.12', 'core', 'mihomo.exe', 18.4],
+  ['mihomo', 'mihomo', '1.19.36', 'core', 'mihomo.exe', 18.4],
   ['aria2c', 'aria2c', '1.37.0', 'core', 'aria2c.exe', 5.2],
-  ['openlist', 'OpenList', '4.1.0', 'core', 'openlist.exe', 42.6],
-  ['ytdlp', 'yt-dlp', '2026.11.18', 'core', 'yt-dlp.exe', 3.1],
-  ['ncmdump', 'ncmdump', '1.9.3', 'core', 'ncmdump.exe', 1.2],
+  ['openlist', 'OpenList', '4.2.10', 'core', 'openlist.exe', 57.2],
+  ['ytdlp', 'yt-dlp', '2026.12.12', 'core', 'yt-dlp.exe', 3.1],
+  ['ncmdump', 'ncmdump', '2.0.1', 'core', 'ncmdump.exe', 1.2],
   ['ffmpeg', 'ffmpeg', '7.1.1', 'heavy', 'ffmpeg.exe', 186],
-  ['pandoc', 'pandoc', '3.6.4', 'heavy', 'pandoc.exe', 32],
+  ['pandoc', 'pandoc', '3.15', 'heavy', 'pandoc.exe', 44.1],
 ].map(([id, name, version, kind, fileName, sizeMb]) => ({
   id: String(id),
   name: String(name),
@@ -1004,6 +1262,8 @@ function normalizeMemoryCleanResult(raw: unknown): MemoryCleanResult {
   return {
     success,
     freedMb: Number(value.freedMb ?? 0),
+    cacheFreedMb: typeof value.cacheFreedMb === 'number' ? value.cacheFreedMb : undefined,
+    standbyFreedMb: typeof value.standbyFreedMb === 'number' ? value.standbyFreedMb : undefined,
     before: value.before as MemoryTelemetry,
     after: value.after as MemoryTelemetry,
     areas,
@@ -1360,6 +1620,599 @@ function buildMockCampusPresets(): PresetInfo[] {
   ]
 }
 
+/* -------------------------------------------------------------------------- */
+/* Phase 2C browser-demo fixtures (clipboard / cloud / converter / bookmarks)  */
+/* -------------------------------------------------------------------------- */
+
+function cloneClipEntry(entry: ClipEntry): ClipEntry {
+  return { ...entry, files: [...entry.files] }
+}
+
+let mockClipboardSeq = 0
+
+let mockClipboardEntries: ClipEntry[] = [
+  {
+    id: 'clip-demo-1',
+    kind: 'link',
+    content: 'https://github.com/LinOcean/useful-tool',
+    preview: 'https://github.com/LinOcean/useful-tool',
+    source: 'Chrome',
+    timestampMs: Date.now() - 60_000,
+    pinned: true,
+    sizeBytes: 38,
+    imagePath: null,
+    thumbPath: null,
+    files: [],
+  },
+  {
+    id: 'clip-demo-2',
+    kind: 'code',
+    content: 'pnpm exec tsc --noEmit',
+    preview: 'pnpm exec tsc --noEmit',
+    source: 'Windows Terminal',
+    timestampMs: Date.now() - 5 * 60_000,
+    pinned: false,
+    sizeBytes: 21,
+    imagePath: null,
+    thumbPath: null,
+    files: [],
+  },
+  {
+    id: 'clip-demo-3',
+    kind: 'text',
+    content: '明天 10:00 组会，3F 东会议室',
+    preview: '明天 10:00 组会，3F 东会议室',
+    source: '微信',
+    timestampMs: Date.now() - 15 * 60_000,
+    pinned: false,
+    sizeBytes: 44,
+    imagePath: null,
+    thumbPath: null,
+    files: [],
+  },
+  {
+    id: 'clip-demo-4',
+    kind: 'image',
+    content: '屏幕截图 · 1440 × 900',
+    preview: '屏幕截图 · 1440 × 900',
+    source: '截图工具',
+    timestampMs: Date.now() - 23 * 60_000,
+    pinned: false,
+    sizeBytes: 1_258_291,
+    imagePath: 'D:\\UsefulTool\\data\\clipboard\\images\\demo-4.png',
+    thumbPath: 'D:\\UsefulTool\\data\\clipboard\\images\\demo-4-thumb.png',
+    files: [],
+  },
+  {
+    id: 'clip-demo-5',
+    kind: 'files',
+    content: 'D:\\Downloads\\useful-tool-demo.zip',
+    preview: 'useful-tool-demo.zip 等 2 个文件',
+    source: '文件资源管理器',
+    timestampMs: Date.now() - 40 * 60_000,
+    pinned: true,
+    sizeBytes: 48_000_000,
+    imagePath: null,
+    thumbPath: null,
+    files: ['D:\\Downloads\\useful-tool-demo.zip', 'D:\\Downloads\\notes.md'],
+  },
+]
+
+let mockClipboardState: ClipboardState = {
+  enabled: true,
+  itemCount: mockClipboardEntries.length,
+  pinnedCount: mockClipboardEntries.filter((entry) => entry.pinned).length,
+  maxItems: 500,
+  ignorePasswordManagers: true,
+  sensitiveApps: ['1Password', 'Bitwarden', 'KeePass', 'KeePassXC', 'LastPass', '微信', '支付宝'],
+  dbPath: 'D:\\UsefulTool\\data\\clipboard\\history.db',
+  imageDir: 'D:\\UsefulTool\\data\\clipboard\\images',
+  totalBytes: 0,
+  maxImageBytes: 8_388_608,
+  maxImageCacheBytes: 268_435_456,
+  listenerActive: true,
+}
+
+function buildMockClipboardState(): ClipboardState {
+  return {
+    ...mockClipboardState,
+    itemCount: mockClipboardEntries.length,
+    pinnedCount: mockClipboardEntries.filter((entry) => entry.pinned).length,
+    totalBytes: mockClipboardEntries.reduce((sum, entry) => sum + entry.sizeBytes, 0),
+  }
+}
+
+function listMockClipboardEntries(query?: string, kind?: string, limit?: number): ClipEntry[] {
+  const keyword = (query ?? '').trim().toLowerCase()
+  const filterKind = (kind ?? '').trim().toLowerCase()
+  let rows = mockClipboardEntries.filter((entry) => {
+    if (filterKind && filterKind !== 'all' && entry.kind !== filterKind) return false
+    if (!keyword) return true
+    const haystack = `${entry.content}\n${entry.preview}\n${entry.source}\n${entry.files.join('\n')}`
+    return haystack.toLowerCase().includes(keyword)
+  })
+  rows = [...rows].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.timestampMs - a.timestampMs)
+  if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
+    rows = rows.slice(0, Math.floor(limit))
+  }
+  return rows.map(cloneClipEntry)
+}
+
+function buildMockClipEntry(text: string, source?: string, kind?: string): ClipEntry {
+  mockClipboardSeq += 1
+  const content = text || `浏览器演示剪贴板内容 ${mockClipboardSeq}`
+  const inferredKind = /^https?:\/\/\S+$/i.test(content.trim()) ? 'link' : 'text'
+  return {
+    id: `clip-demo-${mockClipboardSeq + 100}`,
+    kind: (kind ?? '').trim() || inferredKind,
+    content,
+    preview: content.length > 120 ? `${content.slice(0, 117)}...` : content,
+    source: (source ?? '').trim() || '浏览器演示',
+    timestampMs: Date.now(),
+    pinned: false,
+    sizeBytes: new TextEncoder().encode(content).length,
+    imagePath: null,
+    thumbPath: null,
+    files: [],
+  }
+}
+
+let mockCloudState: CloudDriveState = {
+  pluginEnabled: true,
+  installed: true,
+  running: true,
+  pid: 7588,
+  port: 5244,
+  listenUrl: 'http://127.0.0.1:5244',
+  allowLan: false,
+  webdavEnabled: true,
+  webdavUrl: 'http://127.0.0.1:5244/dav',
+  webdavPath: '/dav',
+  adminInitialized: true,
+  version: '4.2.10',
+  dataDir: 'D:\\UsefulTool\\data\\openlist',
+  lastError: null,
+}
+
+function cloneMockCloudState(): CloudDriveState {
+  return { ...mockCloudState }
+}
+
+function updateMockCloudState(patch: Partial<CloudDriveState>): CloudDriveState {
+  mockCloudState = { ...mockCloudState, ...patch }
+  return cloneMockCloudState()
+}
+
+let mockCloudMounts: CloudStorage[] = [
+  {
+    id: 'mount-demo-1',
+    mountPath: '/阿里云盘',
+    driver: 'AliyundriveOpen',
+    status: 'work',
+    order: 0,
+    remark: '演示挂载点',
+    disabled: false,
+    totalSpace: 2_147_483_648_000,
+    usedSpace: 386_547_000_000,
+  },
+  {
+    id: 'mount-demo-2',
+    mountPath: '/本地资料',
+    driver: 'Local',
+    status: 'work',
+    order: 1,
+    remark: 'D:\\UsefulTool\\data',
+    disabled: false,
+    totalSpace: 512_000_000_000,
+    usedSpace: 96_000_000_000,
+  },
+  {
+    id: 'mount-demo-3',
+    mountPath: '/OneDrive',
+    driver: 'Onedrive',
+    status: 'disabled',
+    order: 2,
+    remark: '未启用',
+    disabled: true,
+    totalSpace: 1_099_511_627_776,
+    usedSpace: 0,
+  },
+]
+
+function cloneMockCloudMounts(): CloudStorage[] {
+  return mockCloudMounts.map((mount) => ({ ...mount }))
+}
+
+const MOCK_CLOUD_FILE_TABLE: CloudFileItem[] = [
+  { name: '文档', size: 0, isDir: true, modified: '2026-12-20T10:24:00+08:00', created: '2026-12-01T09:00:00+08:00', sign: '', thumb: '', type: 'folder', hash: '', parent: '', path: '' },
+  { name: '图片', size: 0, isDir: true, modified: '2026-12-18T16:40:00+08:00', created: '2026-11-12T14:20:00+08:00', sign: '', thumb: '', type: 'folder', hash: '', parent: '', path: '' },
+  { name: '年度报告-2026.pdf', size: 2_412_544, isDir: false, modified: '2026-12-22T09:12:00+08:00', created: '2026-12-22T09:12:00+08:00', sign: 'demo-sign-report', thumb: '', type: 'file', hash: 'a1b2c3d4', parent: '', path: '' },
+  { name: 'useful-tool-demo.zip', size: 48_000_000, isDir: false, modified: '2026-12-21T20:05:00+08:00', created: '2026-12-21T20:05:00+08:00', sign: 'demo-sign-zip', thumb: '', type: 'file', hash: 'e5f6a7b8', parent: '', path: '' },
+  { name: 'README.md', size: 4_096, isDir: false, modified: '2026-12-19T11:30:00+08:00', created: '2026-12-19T11:30:00+08:00', sign: 'demo-sign-readme', thumb: '', type: 'file', hash: 'c9d0e1f2', parent: '', path: '' },
+  { name: '演示视频.mp4', size: 126_877_696, isDir: false, modified: '2026-12-17T18:22:00+08:00', created: '2026-12-17T18:22:00+08:00', sign: 'demo-sign-video', thumb: '', type: 'file', hash: '3a4b5c6d', parent: '', path: '' },
+]
+
+function buildMockCloudFileItems(path: string): CloudFileItem[] {
+  const normalized = path === '/' ? '/' : path.replace(/\/+$/, '')
+  return MOCK_CLOUD_FILE_TABLE.map((file) => ({
+    ...file,
+    parent: normalized,
+    path: normalized === '/' ? `/${file.name}` : `${normalized}/${file.name}`,
+  }))
+}
+
+function buildMockCloudListResult(path: string, page: number, perPage: number): CloudListResult {
+  const safePage = Number.isFinite(page) && page > 0 ? Math.floor(page) : 1
+  const safePerPage = Number.isFinite(perPage) && perPage > 0 ? Math.floor(perPage) : 100
+  const content = buildMockCloudFileItems(path)
+  return {
+    content: content.slice((safePage - 1) * safePerPage, safePage * safePerPage),
+    total: content.length,
+    page: safePage,
+    perPage: safePerPage,
+    readOnly: false,
+    write: true,
+    provider: 'OpenList v4.2.10',
+  }
+}
+
+function buildMockCloudSearchResult(keyword: string, path: string, page: number, perPage: number): CloudSearchResult {
+  const needle = keyword.trim().toLowerCase()
+  const safePage = Number.isFinite(page) && page > 0 ? Math.floor(page) : 1
+  const safePerPage = Number.isFinite(perPage) && perPage > 0 ? Math.floor(perPage) : 50
+  const matched = buildMockCloudFileItems(path).filter((item) => item.name.toLowerCase().includes(needle))
+  return {
+    content: matched.slice((safePage - 1) * safePerPage, safePage * safePerPage),
+    total: matched.length,
+    page: safePage,
+    perPage: safePerPage,
+  }
+}
+
+function buildMockCloudLink(path: string): CloudLinkResult {
+  const name = path.split('/').filter(Boolean).pop() || '根目录'
+  const file = MOCK_CLOUD_FILE_TABLE.find((item) => item.name === name)
+  return {
+    name,
+    rawUrl: `http://127.0.0.1:5244/d${path.startsWith('/') ? path : `/${path}`}`,
+    size: file?.size ?? 0,
+    isDir: file?.isDir ?? false,
+    sign: 'demo-sign',
+  }
+}
+
+const MOCK_CONVERTER_TARGETS: Record<string, string[]> = {
+  image: ['PNG', 'JPG', 'WebP', 'BMP', 'ICO', 'GIF', 'TIFF'],
+  audio: ['MP3', 'WAV', 'FLAC', 'AAC', 'OGG'],
+  video: ['MP4', 'MKV', 'WebM', 'GIF'],
+  doc: ['HTML', 'TXT', 'DOCX', 'EPUB', 'Markdown'],
+  data: ['JSON', 'YAML', 'TOML', 'CSV'],
+}
+
+function mockConvertKind(ext: string): string {
+  const lower = ext.trim().replace(/^\./, '').toLowerCase()
+  if (['png', 'jpg', 'jpeg', 'webp', 'bmp', 'ico', 'gif', 'tif', 'tiff'].includes(lower)) return 'image'
+  if (['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'opus', 'wma', 'aif', 'aiff', 'alac'].includes(lower)) return 'audio'
+  if (['mp4', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'flv', 'm4v', 'ts', 'mpeg', 'mpg', '3gp', 'ogv'].includes(lower)) return 'video'
+  if (['md', 'markdown', 'html', 'htm', 'txt', 'docx', 'doc', 'odt', 'rtf', 'epub', 'tex', 'latex', 'rst', 'org', 'pdf'].includes(lower)) return 'doc'
+  return 'data'
+}
+
+function buildMockConverterFileInfo(path: string): ConverterFileInfo {
+  const name = path.split(/[\\/]/).pop() || path
+  const ext = name.includes('.') ? (name.split('.').pop() ?? '').toLowerCase() : ''
+  const kind = mockConvertKind(ext)
+  return {
+    path,
+    name,
+    ext,
+    kind,
+    sizeBytes: 12_582_912,
+    suggestedTargets: [...(MOCK_CONVERTER_TARGETS[kind] ?? MOCK_CONVERTER_TARGETS.data)],
+  }
+}
+
+const mockConverterEngineStatus: ConverterEngineStatus = {
+  pluginEnabled: true,
+  ffmpegAvailable: true,
+  ffmpegPath: 'D:\\UsefulTool\\bin\\ffmpeg\\ffmpeg.exe',
+  ffmpegVersion: '7.1.1',
+  pandocAvailable: true,
+  pandocPath: 'D:\\UsefulTool\\bin\\pandoc\\pandoc.exe',
+  pandocVersion: '3.15',
+  message: 'FFmpeg 7.1.1 与 Pandoc 3.15 已就绪',
+}
+
+let mockConvertQueue: ConvertTask[] = []
+let mockConvertSeq = 0
+
+function cloneMockConvertTask(task: ConvertTask): ConvertTask {
+  return { ...task }
+}
+
+function cloneMockConvertQueue(): ConvertTask[] {
+  return mockConvertQueue.map(cloneMockConvertTask)
+}
+
+function buildMockConvertTask(request: ConvertRequest): ConvertTask {
+  mockConvertSeq += 1
+  const inputPath = String(request.inputPath ?? '')
+  const fileName = inputPath.split(/[\\/]/).pop() || `转换任务-${mockConvertSeq}`
+  const fromFormat = fileName.includes('.') ? (fileName.split('.').pop() ?? '').toLowerCase() : ''
+  const kind = mockConvertKind(fromFormat)
+  return {
+    id: `convert-demo-${mockConvertSeq}`,
+    sourcePath: inputPath,
+    outputPath: null,
+    fileName,
+    kind,
+    fromFormat: fromFormat || 'unknown',
+    targetFormat: String(request.targetFormat ?? 'MP4'),
+    status: 'pending',
+    progress: 0,
+    speed: 0,
+    speedText: '',
+    etaSec: null,
+    error: null,
+    message: '等待转换',
+    createdAtMs: Date.now(),
+    startedAtMs: null,
+    finishedAtMs: null,
+    sizeBytes: 8_388_608 + mockConvertSeq * 1_048_576,
+    outputSizeBytes: null,
+    engine: kind === 'doc' || kind === 'data' ? 'pandoc' : 'ffmpeg',
+  }
+}
+
+const mockBookmarkSources: BookmarkSource[] = [
+  {
+    id: 'chromium:chrome:Default',
+    browser: 'Chrome',
+    profile: 'Default',
+    name: 'Chrome · Default',
+    kind: 'chromium',
+    path: 'C:\\Users\\LinOcean\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Bookmarks',
+    count: 4,
+    exists: true,
+  },
+  {
+    id: 'chromium:edge:Default',
+    browser: 'Edge',
+    profile: 'Default',
+    name: 'Edge · Default',
+    kind: 'chromium',
+    path: 'C:\\Users\\LinOcean\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Bookmarks',
+    count: 2,
+    exists: true,
+  },
+  {
+    id: 'firefox:default-release',
+    browser: 'Firefox',
+    profile: 'default-release',
+    name: 'Firefox · default-release',
+    kind: 'firefox',
+    path: 'C:\\Users\\LinOcean\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\demo.default-release\\places.sqlite',
+    count: 0,
+    exists: false,
+  },
+]
+
+let mockBookmarkItems: BookmarkEntry[] = [
+  {
+    id: 'bm-demo-1',
+    sourceId: 'chromium:chrome:Default',
+    title: 'GitHub · LinOcean',
+    url: 'https://github.com/LinOcean',
+    folder: '开发',
+    source: 'Chrome · Default',
+    addedAtMs: Date.now() - 30 * 86_400_000,
+    status: 'ok',
+    httpStatus: 200,
+    finalUrl: null,
+    error: null,
+    duplicate: false,
+    duplicateOf: null,
+    pinned: true,
+  },
+  {
+    id: 'bm-demo-2',
+    sourceId: 'chromium:chrome:Default',
+    title: 'MDN Web Docs',
+    url: 'https://developer.mozilla.org/',
+    folder: '参考',
+    source: 'Chrome · Default',
+    addedAtMs: Date.now() - 25 * 86_400_000,
+    status: 'redirect',
+    httpStatus: 301,
+    finalUrl: 'https://developer.mozilla.org/en-US/',
+    error: null,
+    duplicate: false,
+    duplicateOf: null,
+    pinned: false,
+  },
+  {
+    id: 'bm-demo-3',
+    sourceId: 'chromium:chrome:Default',
+    title: '旧版文档入口',
+    url: 'https://old.example.com/legacy',
+    folder: '归档',
+    source: 'Chrome · Default',
+    addedAtMs: Date.now() - 180 * 86_400_000,
+    status: 'dead',
+    httpStatus: 404,
+    finalUrl: null,
+    error: 'HTTP 404',
+    duplicate: false,
+    duplicateOf: null,
+    pinned: false,
+  },
+  {
+    id: 'bm-demo-4',
+    sourceId: 'chromium:chrome:Default',
+    title: '内网管理后台',
+    url: 'https://intranet.example.com/',
+    folder: '工作',
+    source: 'Chrome · Default',
+    addedAtMs: Date.now() - 12 * 86_400_000,
+    status: 'restricted',
+    httpStatus: 403,
+    finalUrl: null,
+    error: '需要内网环境',
+    duplicate: false,
+    duplicateOf: null,
+    pinned: false,
+  },
+  {
+    id: 'bm-demo-5',
+    sourceId: 'chromium:edge:Default',
+    title: 'GitHub · LinOcean（重复）',
+    url: 'https://github.com/LinOcean',
+    folder: '收藏夹栏',
+    source: 'Edge · Default',
+    addedAtMs: Date.now() - 10 * 86_400_000,
+    status: 'ok',
+    httpStatus: 200,
+    finalUrl: null,
+    error: null,
+    duplicate: true,
+    duplicateOf: 'bm-demo-1',
+    pinned: false,
+  },
+  {
+    id: 'bm-demo-6',
+    sourceId: 'chromium:edge:Default',
+    title: 'Useful Tool 文档',
+    url: 'https://example.com/useful-tool/docs',
+    folder: '收藏夹栏',
+    source: 'Edge · Default',
+    addedAtMs: Date.now() - 5 * 86_400_000,
+    status: 'ok',
+    httpStatus: 200,
+    finalUrl: null,
+    error: null,
+    duplicate: false,
+    duplicateOf: null,
+    pinned: false,
+  },
+]
+
+let mockBookmarkSummary: BookmarkScanSummary | null = null
+
+let mockPinnedBookmarks: PinnedBookmark[] = [
+  {
+    id: 'pin-demo-1',
+    title: 'Useful Tool · GitHub',
+    url: 'https://github.com/LinOcean/useful-tool',
+    domain: 'github.com',
+    addedAtMs: Date.now() - 86_400_000,
+  },
+  {
+    id: 'pin-demo-2',
+    title: 'MDN Web Docs',
+    url: 'https://developer.mozilla.org/',
+    domain: 'developer.mozilla.org',
+    addedAtMs: Date.now() - 172_800_000,
+  },
+]
+
+function cloneMockBookmarkEntry(entry: BookmarkEntry): BookmarkEntry {
+  return { ...entry }
+}
+
+function cloneMockBookmarkEntries(entries: BookmarkEntry[] = mockBookmarkItems): BookmarkEntry[] {
+  return entries.map(cloneMockBookmarkEntry)
+}
+
+function buildMockBookmarkSummary(): BookmarkScanSummary {
+  const count = (status: string): number => mockBookmarkItems.filter((entry) => entry.status === status).length
+  return {
+    total: mockBookmarkItems.length,
+    ok: count('ok'),
+    redirect: count('redirect'),
+    dead: count('dead'),
+    restricted: count('restricted'),
+    duplicates: mockBookmarkItems.filter((entry) => entry.duplicate).length,
+    elapsedMs: 1_840,
+  }
+}
+
+function buildMockBookmarkBackups(): BookmarkBackupInfo[] {
+  return [
+    {
+      fileName: 'Bookmarks-demo-20261225.json',
+      path: 'D:\\UsefulTool\\data\\bookmarks\\backups\\Bookmarks-demo-20261225.json',
+      browser: 'Chrome',
+      profile: 'Default',
+      timestampMs: Date.now() - 3_600_000,
+      sizeBytes: 184_320,
+    },
+    {
+      fileName: 'places-demo-20261224.sqlite',
+      path: 'D:\\UsefulTool\\data\\bookmarks\\backups\\places-demo-20261224.sqlite',
+      browser: 'Firefox',
+      profile: 'default-release',
+      timestampMs: Date.now() - 86_400_000,
+      sizeBytes: 2_457_600,
+    },
+  ]
+}
+
+function buildMockImportedBookmarks(sourceName: string): BookmarkEntry[] {
+  return [
+    {
+      id: 'bm-import-1',
+      sourceId: 'html:import',
+      title: 'Useful Tool · 项目主页',
+      url: 'https://github.com/LinOcean/useful-tool',
+      folder: '导入书签',
+      source: sourceName,
+      addedAtMs: Date.now(),
+      status: 'unknown',
+      httpStatus: null,
+      finalUrl: null,
+      error: null,
+      duplicate: false,
+      duplicateOf: null,
+      pinned: false,
+    },
+    {
+      id: 'bm-import-2',
+      sourceId: 'html:import',
+      title: 'MDN Web Docs',
+      url: 'https://developer.mozilla.org/',
+      folder: '导入书签/参考',
+      source: sourceName,
+      addedAtMs: Date.now(),
+      status: 'unknown',
+      httpStatus: null,
+      finalUrl: null,
+      error: null,
+      duplicate: false,
+      duplicateOf: null,
+      pinned: false,
+    },
+  ]
+}
+
+function bookmarkDomain(url: string): string {
+  return url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/)[0] || url
+}
+
+function buildMockScanProgress(done: boolean): BookmarkScanProgress {
+  const summary = buildMockBookmarkSummary()
+  return {
+    scanned: done ? summary.total : Math.floor(summary.total / 2),
+    total: summary.total,
+    ok: summary.ok,
+    redirect: summary.redirect,
+    dead: summary.dead,
+    restricted: summary.restricted,
+    duplicates: summary.duplicates,
+    done,
+    currentUrl: done ? null : mockBookmarkItems[0]?.url ?? null,
+  }
+}
+
 const mockListeners = new Map<string, Set<(payload: unknown) => void>>()
 
 export function emitMockEvent(event: string, payload: unknown): void {
@@ -1433,6 +2286,8 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
       return {
         success: true,
         freedMb: before.usedMb - after.usedMb,
+        cacheFreedMb: Math.max(0, (before.systemCacheMb ?? 0) - (after.systemCacheMb ?? 0)),
+        standbyFreedMb: Math.max(0, (before.standbyEstimateMb ?? 0) - (after.standbyEstimateMb ?? 0)),
         before,
         after,
         areas: areaResults,
@@ -2066,6 +2921,290 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
         message: '认证成功',
         elapsedMs: 42,
       } satisfies DiagnoseLoginReport
+    /* ---------------------------- Phase 2C clipboard ---------------------------- */
+    case 'clipboard_get_state':
+      return buildMockClipboardState()
+    case 'clipboard_list':
+      return listMockClipboardEntries(
+        typeof args?.query === 'string' ? args.query : undefined,
+        typeof args?.kind === 'string' ? args.kind : undefined,
+        typeof args?.limit === 'number' ? args.limit : undefined,
+      )
+    case 'clipboard_set_enabled': {
+      const enabled = Boolean(args?.enabled)
+      mockClipboardState = { ...mockClipboardState, enabled, listenerActive: enabled }
+      return buildMockClipboardState()
+    }
+    case 'clipboard_set_sensitive_apps': {
+      const apps = Array.isArray(args?.apps) ? (args.apps as unknown[]).map(String) : []
+      mockClipboardState = {
+        ...mockClipboardState,
+        sensitiveApps: apps,
+        ignorePasswordManagers: Boolean(args?.ignorePm),
+      }
+      return buildMockClipboardState()
+    }
+    case 'clipboard_delete': {
+      const id = String(args?.id ?? '')
+      mockClipboardEntries = mockClipboardEntries.filter((entry) => entry.id !== id)
+      emitMockEvent('useful-tool://clipboard-updated', listMockClipboardEntries())
+      return listMockClipboardEntries()
+    }
+    case 'clipboard_clear_history': {
+      const keepPinned = Boolean(args?.keepPinned)
+      mockClipboardEntries = keepPinned
+        ? mockClipboardEntries.filter((entry) => entry.pinned)
+        : []
+      emitMockEvent('useful-tool://clipboard-updated', listMockClipboardEntries())
+      return listMockClipboardEntries()
+    }
+    case 'clipboard_toggle_pin': {
+      const id = String(args?.id ?? '')
+      const existing = mockClipboardEntries.find((entry) => entry.id === id)
+      const updated: ClipEntry = existing
+        ? { ...existing, pinned: !existing.pinned }
+        : buildMockClipEntry('浏览器演示：未找到对应剪贴板条目', '浏览器演示')
+      mockClipboardEntries = [updated, ...mockClipboardEntries.filter((entry) => entry.id !== id)]
+      emitMockEvent('useful-tool://clipboard-updated', listMockClipboardEntries())
+      return cloneClipEntry(updated)
+    }
+    case 'clipboard_paste':
+      return true
+    case 'clipboard_capture_text': {
+      const entry = buildMockClipEntry(
+        String(args?.text ?? ''),
+        typeof args?.source === 'string' ? args.source : undefined,
+        typeof args?.kind === 'string' ? args.kind : undefined,
+      )
+      mockClipboardEntries = [entry, ...mockClipboardEntries]
+      emitMockEvent('useful-tool://clipboard-updated', listMockClipboardEntries())
+      return cloneClipEntry(entry)
+    }
+    case 'clipboard_guard_write_command':
+      return true
+    /* ------------------------------ Phase 2C cloud ------------------------------ */
+    case 'cloud_drive_get_state':
+      return cloneMockCloudState()
+    case 'cloud_drive_start':
+      return updateMockCloudState({ installed: true, running: true, pid: 7588, lastError: null })
+    case 'cloud_drive_stop':
+      return updateMockCloudState({ running: false, pid: null, lastError: null })
+    case 'cloud_drive_restart':
+      return updateMockCloudState({ installed: true, running: true, pid: 7588, lastError: null })
+    case 'cloud_drive_set_webdav': {
+      const enabled = Boolean(args?.enabled)
+      return updateMockCloudState({
+        webdavEnabled: enabled,
+        webdavUrl: enabled ? `http://127.0.0.1:${mockCloudState.port}${mockCloudState.webdavPath}` : null,
+      })
+    }
+    case 'cloud_drive_list_mounts':
+      return cloneMockCloudMounts()
+    case 'cloud_drive_list_dir': {
+      const path = String(args?.path ?? '/')
+      const page = Number(args?.page ?? 1)
+      const perPage = Number(args?.perPage ?? 100)
+      return buildMockCloudListResult(path, page, perPage)
+    }
+    case 'cloud_drive_search': {
+      const keyword = String(args?.keyword ?? '')
+      const path = typeof args?.path === 'string' ? args.path : '/'
+      const page = Number(args?.page ?? 1)
+      const perPage = Number(args?.perPage ?? 50)
+      return buildMockCloudSearchResult(keyword, path, page, perPage)
+    }
+    case 'cloud_drive_get_link':
+      return buildMockCloudLink(String(args?.path ?? '/'))
+    case 'cloud_drive_add_local_mount': {
+      const name = String(args?.name ?? '').trim() || `本地挂载 ${mockCloudMounts.length + 1}`
+      const mountPath = String(args?.mountPath ?? '').trim() || `/本地挂载${mockCloudMounts.length + 1}`
+      const localPath = String(args?.localPath ?? '').trim() || 'D:\\UsefulTool\\data'
+      const mount: CloudStorage = {
+        id: `mount-demo-${mockCloudMounts.length + 1}`,
+        mountPath,
+        driver: 'Local',
+        status: 'work',
+        order: mockCloudMounts.length,
+        remark: `${name} · ${localPath}`,
+        disabled: false,
+        totalSpace: 512_000_000_000,
+        usedSpace: 0,
+      }
+      mockCloudMounts = [...mockCloudMounts, mount]
+      return { ...mount }
+    }
+    case 'cloud_drive_webdav_status':
+      return {
+        enabled: mockCloudState.webdavEnabled,
+        running: mockCloudState.running && mockCloudState.webdavEnabled,
+        url: mockCloudState.webdavEnabled ? mockCloudState.webdavUrl ?? null : null,
+        path: mockCloudState.webdavPath,
+        port: mockCloudState.port,
+      } satisfies WebDavStatus
+    /* ---------------------------- Phase 2C converter ---------------------------- */
+    case 'converter_get_engine_status':
+      return { ...mockConverterEngineStatus }
+    case 'converter_probe_paths': {
+      const paths = Array.isArray(args?.paths) ? (args.paths as unknown[]).map(String) : []
+      return paths.map(buildMockConverterFileInfo)
+    }
+    case 'converter_enqueue': {
+      const requests = Array.isArray(args?.requests) ? (args.requests as ConvertRequest[]) : []
+      mockConvertQueue = [...mockConvertQueue, ...requests.map(buildMockConvertTask)]
+      emitMockEvent('useful-tool://converter-queue', cloneMockConvertQueue())
+      return cloneMockConvertQueue()
+    }
+    case 'converter_start': {
+      mockConvertQueue = mockConvertQueue.map((task) =>
+        task.status === 'pending'
+          ? {
+              ...task,
+              status: 'converting',
+              progress: 42,
+              speed: 1.4,
+              speedText: '1.4x',
+              etaSec: 18,
+              message: '正在转换…',
+              startedAtMs: task.startedAtMs ?? Date.now(),
+            }
+          : task,
+      )
+      emitMockEvent('useful-tool://converter-queue', cloneMockConvertQueue())
+      return cloneMockConvertQueue()
+    }
+    case 'converter_cancel': {
+      const taskId = typeof args?.taskId === 'string' ? args.taskId : ''
+      mockConvertQueue = mockConvertQueue.map((task) => {
+        const shouldCancel = taskId
+          ? task.id === taskId
+          : task.status === 'pending' || task.status === 'converting'
+        if (!shouldCancel || !['pending', 'converting'].includes(task.status)) return task
+        return {
+          ...task,
+          status: 'cancelled',
+          speed: 0,
+          speedText: '',
+          etaSec: null,
+          message: '已取消',
+          finishedAtMs: Date.now(),
+        }
+      })
+      emitMockEvent('useful-tool://converter-queue', cloneMockConvertQueue())
+      return cloneMockConvertQueue()
+    }
+    case 'converter_get_queue':
+      return cloneMockConvertQueue()
+    case 'converter_clear_finished':
+      mockConvertQueue = mockConvertQueue.filter(
+        (task) => !['done', 'failed', 'cancelled', 'skipped'].includes(task.status),
+      )
+      return cloneMockConvertQueue()
+    case 'converter_remove_task': {
+      const taskId = String(args?.taskId ?? '')
+      mockConvertQueue = mockConvertQueue.filter((task) => task.id !== taskId)
+      emitMockEvent('useful-tool://converter-queue', cloneMockConvertQueue())
+      return cloneMockConvertQueue()
+    }
+    case 'converter_open_output':
+      return true
+    /* ---------------------------- Phase 2C bookmarks ---------------------------- */
+    case 'bookmarks_discover_sources':
+      return mockBookmarkSources.map((source) => ({ ...source }))
+    case 'bookmarks_load': {
+      const sourceIds = Array.isArray(args?.sourceIds) ? (args.sourceIds as unknown[]).map(String) : []
+      const rows = sourceIds.length
+        ? mockBookmarkItems.filter((entry) => sourceIds.includes(entry.sourceId))
+        : mockBookmarkItems
+      mockBookmarkSummary = null
+      return cloneMockBookmarkEntries(rows)
+    }
+    case 'bookmarks_import_html': {
+      const sourceName = String(args?.sourceName ?? '').trim() || '导入的 HTML 书签'
+      mockBookmarkItems = buildMockImportedBookmarks(sourceName)
+      mockBookmarkSummary = null
+      return cloneMockBookmarkEntries()
+    }
+    case 'bookmarks_load_file': {
+      const sourceName = String(args?.sourceName ?? '').trim() || '手动书签文件'
+      const imported = buildMockImportedBookmarks(sourceName)
+      mockBookmarkItems = [...mockBookmarkItems, ...imported]
+      mockBookmarkSummary = null
+      return cloneMockBookmarkEntries(imported)
+    }
+    case 'bookmarks_start_scan': {
+      mockBookmarkSummary = buildMockBookmarkSummary()
+      emitMockEvent('useful-tool://bookmarks-scan-progress', buildMockScanProgress(true))
+      return { ...mockBookmarkSummary }
+    }
+    case 'bookmarks_cancel_scan':
+      return false
+    case 'bookmarks_get_items':
+      return cloneMockBookmarkEntries()
+    case 'bookmarks_get_scan_summary':
+      return mockBookmarkSummary ? { ...mockBookmarkSummary } : null
+    case 'bookmarks_check_browser_running': {
+      const sourceId = String(args?.sourceId ?? '')
+      const source = mockBookmarkSources.find((item) => item.id === sourceId)
+      const browser = source?.browser ?? 'Chrome'
+      return {
+        browser,
+        running: browser === 'Chrome' || browser === 'Edge',
+        processes: browser === 'Chrome' ? ['chrome.exe'] : browser === 'Edge' ? ['msedge.exe'] : [],
+      } satisfies BrowserRunningInfo
+    }
+    case 'bookmarks_clean_selected': {
+      const sourceId = String(args?.sourceId ?? '')
+      const bookmarkIds = Array.isArray(args?.bookmarkIds)
+        ? (args.bookmarkIds as unknown[]).map(String)
+        : []
+      const before = mockBookmarkItems.length
+      mockBookmarkItems = mockBookmarkItems.filter(
+        (entry) => !(entry.sourceId === sourceId && bookmarkIds.includes(entry.id)),
+      )
+      return {
+        removed: before - mockBookmarkItems.length,
+        remaining: mockBookmarkItems.length,
+        backupPath: 'D:\\UsefulTool\\data\\bookmarks\\backups\\bookmarks-demo.json',
+        browserRunning: false,
+      } satisfies BookmarkCleanResult
+    }
+    case 'bookmarks_list_backups':
+      return buildMockBookmarkBackups()
+    case 'bookmarks_restore_backup':
+      return true
+    case 'bookmarks_export_html': {
+      const outputPath =
+        typeof args?.outputPath === 'string' && args.outputPath.trim()
+          ? args.outputPath
+          : 'D:\\UsefulTool\\data\\bookmarks\\export-demo.html'
+      return outputPath
+    }
+    case 'bookmarks_get_pinned':
+      return mockPinnedBookmarks.map((pin) => ({ ...pin }))
+    case 'bookmarks_toggle_pinned': {
+      const raw = (args?.bookmark ?? {}) as Partial<PinnedBookmark>
+      const url = String(raw.url ?? '')
+      const id = String(raw.id ?? `pin-demo-${mockPinnedBookmarks.length + 1}`)
+      const exists = mockPinnedBookmarks.some((pin) => pin.id === id)
+      if (exists) {
+        mockPinnedBookmarks = mockPinnedBookmarks.filter((pin) => pin.id !== id)
+      } else {
+        mockPinnedBookmarks = [
+          {
+            id,
+            title: String(raw.title ?? url),
+            url,
+            domain: String(raw.domain ?? bookmarkDomain(url)),
+            addedAtMs: Number(raw.addedAtMs ?? Date.now()),
+          },
+          ...mockPinnedBookmarks,
+        ]
+      }
+      emitMockEvent('useful-tool://bookmarks-pinned-updated', mockPinnedBookmarks.map((pin) => ({ ...pin })))
+      return mockPinnedBookmarks.map((pin) => ({ ...pin }))
+    }
+    case 'bookmarks_open_url':
+      return true
     case 'plugin:dialog|open': {
       const options = (args?.options ?? {}) as Record<string, unknown>
       if (options.directory) return ['D:\\Music']
@@ -2319,6 +3458,114 @@ export const bridge = {
     engineStatus: () => invoke<NcmEngineStatus>('ncm_get_engine_status'),
     onTask: (handler: (task: NcmTask) => void) => listen<NcmTask>('useful-tool://ncm-task', handler),
     onQueue: (handler: (queue: NcmTask[]) => void) => listen<NcmTask[]>('useful-tool://ncm-queue', handler),
+  },
+  clipboard: {
+    getState: () => invoke<ClipboardState>('clipboard_get_state'),
+    list: (opts?: { query?: string; kind?: string; limit?: number }) =>
+      invoke<ClipEntry[]>('clipboard_list', { query: opts?.query, kind: opts?.kind, limit: opts?.limit }),
+    setEnabled: (enabled: boolean) => invoke<ClipboardState>('clipboard_set_enabled', { enabled }),
+    setSensitiveApps: (apps: string[], ignorePm: boolean) =>
+      invoke<ClipboardState>('clipboard_set_sensitive_apps', { apps, ignorePm }),
+    deleteItem: (id: string) => invoke<ClipEntry[]>('clipboard_delete', { id }),
+    clearHistory: (keepPinned = false) => invoke<ClipEntry[]>('clipboard_clear_history', { keepPinned }),
+    togglePin: (id: string) => invoke<ClipEntry>('clipboard_toggle_pin', { id }),
+    paste: (id: string) => invoke<boolean>('clipboard_paste', { id }),
+    captureText: (text: string, source?: string, kind?: string) =>
+      invoke<ClipEntry>('clipboard_capture_text', { text, source, kind }),
+    guardWrite: (text: string, ttlMs: number) =>
+      invoke<boolean>('clipboard_guard_write_command', { text, ttlMs }),
+    onUpdated: (handler: (entries: ClipEntry[]) => void) =>
+      listen<ClipEntry[]>('useful-tool://clipboard-updated', handler),
+  },
+  cloud: {
+    getState: () => invoke<CloudDriveState>('cloud_drive_get_state'),
+    start: () => invoke<CloudDriveState>('cloud_drive_start'),
+    stop: () => invoke<CloudDriveState>('cloud_drive_stop'),
+    restart: () => invoke<CloudDriveState>('cloud_drive_restart'),
+    setWebdav: (enabled: boolean) => invoke<CloudDriveState>('cloud_drive_set_webdav', { enabled }),
+    listMounts: () => invoke<CloudStorage[]>('cloud_drive_list_mounts'),
+    listDir: (opts: { path: string; page?: number; perPage?: number; refresh?: boolean }) =>
+      invoke<CloudListResult>('cloud_drive_list_dir', {
+        path: opts.path,
+        page: opts.page,
+        perPage: opts.perPage,
+        refresh: opts.refresh,
+      }),
+    search: (opts: { keyword: string; path?: string; page?: number; perPage?: number }) =>
+      invoke<CloudSearchResult>('cloud_drive_search', {
+        keyword: opts.keyword,
+        path: opts.path,
+        page: opts.page,
+        perPage: opts.perPage,
+      }),
+    getLink: (path: string) => invoke<CloudLinkResult>('cloud_drive_get_link', { path }),
+    addLocalMount: (input: { name: string; mountPath: string; localPath: string; readOnly?: boolean }) =>
+      invoke<CloudStorage>('cloud_drive_add_local_mount', {
+        name: input.name,
+        mountPath: input.mountPath,
+        localPath: input.localPath,
+        readOnly: input.readOnly,
+      }),
+    webdavStatus: () => invoke<WebDavStatus>('cloud_drive_webdav_status'),
+    onStatus: (handler: (state: CloudDriveState) => void) =>
+      listen<CloudDriveState>('useful-tool://cloud-drive-status', handler),
+  },
+  converter: {
+    engineStatus: () => invoke<ConverterEngineStatus>('converter_get_engine_status'),
+    probePaths: (paths: string[]) => invoke<ConverterFileInfo[]>('converter_probe_paths', { paths }),
+    enqueue: (requests: ConvertRequest[]) => invoke<ConvertTask[]>('converter_enqueue', { requests }),
+    start: () => invoke<ConvertTask[]>('converter_start'),
+    cancel: (taskId?: string) => invoke<ConvertTask[]>('converter_cancel', { taskId }),
+    getQueue: () => invoke<ConvertTask[]>('converter_get_queue'),
+    clearFinished: () => invoke<ConvertTask[]>('converter_clear_finished'),
+    removeTask: (taskId: string) => invoke<ConvertTask[]>('converter_remove_task', { taskId }),
+    openOutput: (taskId?: string) => invoke<boolean>('converter_open_output', { taskId }),
+    onTask: (handler: (task: ConvertTask) => void) =>
+      listen<ConvertTask>('useful-tool://converter-task', handler),
+    onQueue: (handler: (queue: ConvertTask[]) => void) =>
+      listen<ConvertTask[]>('useful-tool://converter-queue', handler),
+  },
+  bookmarks: {
+    discoverSources: () => invoke<BookmarkSource[]>('bookmarks_discover_sources'),
+    load: (sourceIds?: string[]) => invoke<BookmarkEntry[]>('bookmarks_load', { sourceIds }),
+    importHtml: (input: { path?: string; content?: string; sourceName?: string }) =>
+      invoke<BookmarkEntry[]>('bookmarks_import_html', {
+        path: input.path,
+        content: input.content,
+        sourceName: input.sourceName,
+      }),
+    loadFile: (input: { path: string; sourceName?: string }) =>
+      invoke<BookmarkEntry[]>('bookmarks_load_file', { path: input.path, sourceName: input.sourceName }),
+    startScan: (opts?: { sourceIds?: string[]; concurrency?: number; useSystemProxy?: boolean }) =>
+      invoke<BookmarkScanSummary>('bookmarks_start_scan', {
+        sourceIds: opts?.sourceIds,
+        concurrency: opts?.concurrency,
+        useSystemProxy: opts?.useSystemProxy,
+      }),
+    cancelScan: () => invoke<boolean>('bookmarks_cancel_scan'),
+    getItems: () => invoke<BookmarkEntry[]>('bookmarks_get_items'),
+    getScanSummary: () => invoke<BookmarkScanSummary | null>('bookmarks_get_scan_summary'),
+    checkBrowserRunning: (sourceId: string) =>
+      invoke<BrowserRunningInfo>('bookmarks_check_browser_running', { sourceId }),
+    cleanSelected: (input: { sourceId: string; bookmarkIds: string[]; force?: boolean }) =>
+      invoke<BookmarkCleanResult>('bookmarks_clean_selected', {
+        sourceId: input.sourceId,
+        bookmarkIds: input.bookmarkIds,
+        force: input.force,
+      }),
+    listBackups: () => invoke<BookmarkBackupInfo[]>('bookmarks_list_backups'),
+    restoreBackup: (backupPath: string) =>
+      invoke<boolean>('bookmarks_restore_backup', { backupPath }),
+    exportHtml: (opts?: { entries?: BookmarkEntry[]; outputPath?: string }) =>
+      invoke<string>('bookmarks_export_html', { entries: opts?.entries, outputPath: opts?.outputPath }),
+    getPinned: () => invoke<PinnedBookmark[]>('bookmarks_get_pinned'),
+    togglePinned: (bookmark: PinnedBookmark) =>
+      invoke<PinnedBookmark[]>('bookmarks_toggle_pinned', { bookmark }),
+    openUrl: (url: string) => invoke<boolean>('bookmarks_open_url', { url }),
+    onScanProgress: (handler: (progress: BookmarkScanProgress) => void) =>
+      listen<BookmarkScanProgress>('useful-tool://bookmarks-scan-progress', handler),
+    onPinned: (handler: (pins: PinnedBookmark[]) => void) =>
+      listen<PinnedBookmark[]>('useful-tool://bookmarks-pinned-updated', handler),
   },
   window: {
     setZoom: async (zoomPercent: number) => {

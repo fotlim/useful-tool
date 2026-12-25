@@ -808,8 +808,14 @@ pub fn startup_open_location(id: String) -> Result<(), String> {
 }
 
 fn spawn_explorer(args: &[&str]) -> Result<(), String> {
-    std::process::Command::new("explorer.exe")
-        .args(args)
+    let mut command = std::process::Command::new("explorer.exe");
+    command.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("启动 explorer.exe 失败: {e}"))

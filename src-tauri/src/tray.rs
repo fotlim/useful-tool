@@ -161,6 +161,7 @@ fn current_tray_entries<R: Runtime>(app: &AppHandle<R>) -> Vec<TrayEntry> {
 }
 
 fn build_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let config = app.state::<crate::app_state::AppState>().snapshot().config;
     let entries = current_tray_entries(app);
     let (top, more) = split_plugin_tray_overflow(entries);
 
@@ -201,7 +202,7 @@ fn build_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                 tray_plugin_menu_id(&entry.key),
                 &label,
                 true,
-                entry.kind == "toggle",
+                tray_entry_checked(&config, entry),
                 None::<&str>,
             )
         })
@@ -219,7 +220,7 @@ fn build_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                 tray_plugin_menu_id(&entry.key),
                 &label,
                 true,
-                entry.kind == "toggle",
+                tray_entry_checked(&config, entry),
                 None::<&str>,
             )
         })
@@ -256,6 +257,19 @@ fn build_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     menu_items.push(&settings);
     menu_items.push(&quit);
     Menu::with_items(app, &menu_items)
+}
+
+/// toggle 项的勾选态：WebDAV 服务开关反映真实配置，其余 toggle 保持默认勾选。
+pub fn tray_entry_checked(config: &AppConfig, entry: &TrayEntry) -> bool {
+    if entry.kind != "toggle" {
+        return false;
+    }
+    if entry.plugin_id == "useful.cloud-drive"
+        && entry.action_id.as_deref() == Some("toggle-webdav")
+    {
+        return config.engine_settings.openlist.webdav_enabled;
+    }
+    true
 }
 
 /// Rebuild tray menu from current AppConfig (called after plugin state changes).
@@ -317,8 +331,33 @@ fn handle_menu_event(app: &AppHandle, menu_id: &str) {
                 }
             }
         }
-        "tray-release-memory" => emit_action(app, "release-memory"),
-        "tray-clipboard" => emit_action(app, "open-clipboard"),
+        "tray-release-memory" => {
+            let app2 = app.clone();
+            tauri::async_runtime::spawn(async move {
+                match crate::memory::memory_clean_from_app(&app2) {
+                    Ok(result) => crate::logger::log_with_app(
+                        &app2,
+                        "INFO",
+                        "tray",
+                        &format!(
+                            "托盘一键释放内存完成：已用物理内存释放 {} MB，待机/系统缓存释放 {} MB",
+                            result.freed_mb, result.standby_freed_mb
+                        ),
+                    ),
+                    Err(err) => crate::logger::log_with_app(
+                        &app2,
+                        "WARN",
+                        "tray",
+                        &format!("托盘一键释放内存失败：{err}"),
+                    ),
+                }
+            });
+            emit_action(app, "release-memory");
+        }
+        "tray-clipboard" => {
+            show_main_window(app);
+            emit_action(app, "open-clipboard");
+        }
         "tray-settings" => {
             show_main_window(app);
             emit_action(app, "open-settings");
@@ -379,6 +418,48 @@ fn emit_plugin_tray_action(app: &AppHandle, key: &str) {
                 }
             }
             crate::campus_auth::emit_status(&app2);
+        });
+    } else if entry.plugin_id == "useful.cloud-drive"
+        && entry.action_id.as_deref() == Some("toggle-webdav")
+    {
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let enabled = {
+                let state = app2.state::<crate::app_state::AppState>();
+                !state
+                    .snapshot()
+                    .config
+                    .engine_settings
+                    .openlist
+                    .webdav_enabled
+            };
+            match crate::cloud_drive::cloud_drive_set_webdav(
+                app2.clone(),
+                app2.state::<crate::app_state::AppState>(),
+                app2.state::<crate::sidecar::SidecarManager>(),
+                enabled,
+            ) {
+                Ok(_) => {
+                    crate::logger::log_with_app(
+                        &app2,
+                        "INFO",
+                        "tray",
+                        &format!(
+                            "托盘切换 WebDAV 服务开关：{}",
+                            if enabled { "开启" } else { "关闭" }
+                        ),
+                    );
+                    let _ = refresh_tray_menu(&app2);
+                }
+                Err(err) => {
+                    crate::logger::log_with_app(
+                        &app2,
+                        "WARN",
+                        "tray",
+                        &format!("托盘切换 WebDAV 服务开关失败：{err}"),
+                    );
+                }
+            }
         });
     } else if entry.action_id.as_deref() == Some("flush-dns") {
         let app2 = app.clone();

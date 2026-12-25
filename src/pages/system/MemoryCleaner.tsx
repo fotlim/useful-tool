@@ -174,6 +174,8 @@ export function MemoryCleaner() {
   const displayAfterPercent = liveResult ? roundPercent(liveResult.after.usagePercent) : afterPercent
   const displayBeforePercent = liveResult ? roundPercent(liveResult.before.usagePercent) : 37
   const displayFreedLabel = liveResult ? formatFreedMb(liveResult.freedMb) : reclaimLabel
+  const displayCacheFreedLabel = liveResult ? formatFreedMb(liveResult.cacheFreedMb ?? 0) : null
+  const displayStandbyFreedLabel = liveResult ? formatFreedMb(liveResult.standbyFreedMb ?? 0) : null
 
   useEffect(() => {
     return () => {
@@ -280,7 +282,9 @@ export function MemoryCleaner() {
               setRealTelemetry(result.after)
               setPercent(roundPercent(result.after.usagePercent))
               setPhase('released')
-              toast(`已释放 ${formatFreedMb(result.freedMb)}`)
+              toast(
+                `已释放 ${formatFreedMb(result.freedMb)} · 系统缓存 ${formatFreedMb(result.cacheFreedMb ?? 0)} / 待机估算 ${formatFreedMb(result.standbyFreedMb ?? 0)}`,
+              )
               setHistory((prev) => [historyFromResult(result), ...prev].slice(0, 3))
               void bridge.memory
                 .history()
@@ -451,6 +455,11 @@ export function MemoryCleaner() {
               <div className="flex items-center gap-2 text-[13px] text-on-dark">
                 <CheckCircle2 className="h-4 w-4 text-accent-teal" />
                 已释放 {displayFreedLabel} · 内存占用 {displayBeforePercent}% → {displayAfterPercent}% · 刚刚
+                {liveResult && (
+                  <span className="text-on-dark-soft">
+                    · 系统缓存 {displayCacheFreedLabel} · 待机估算 {displayStandbyFreedLabel}
+                  </span>
+                )}
               </div>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-2">

@@ -30,6 +30,18 @@ pub const DEFAULT_DELAY_TIMEOUT_MS: u32 = 5000;
 pub const PROXY_START_TIMEOUT_MS: u64 = 5000;
 pub const SIDECAR_NAME: &str = "mihomo";
 pub const PROXY_OVERRIDE_DEFAULT: &str = "localhost;127.*;10.*;<local>";
+pub const SUBSCRIPTION_USER_AGENT: &str = "clash.meta";
+pub const SUBSCRIPTION_MAX_REDIRECTS: usize = 5;
+pub const E_SUBSCRIPTION_NOT_CLASH_YAML: &str = "E_SUBSCRIPTION_NOT_CLASH_YAML";
+
+/// 订阅 YAML 里这些段属于订阅作者，rawConfig 覆盖不允许把它们清空 / 改成占位节点。
+const SUBSCRIPTION_OWNED_KEYS: [&str; 5] = [
+    "proxies",
+    "proxy-groups",
+    "proxy-providers",
+    "rule-providers",
+    "rules",
+];
 
 // ---------------------------------------------------------------------------
 // 0) 小工具
@@ -204,6 +216,14 @@ pub fn merge_mihomo_config(
     tun_enabled: bool,
 ) -> Result<String, String> {
     let mut root = parse_yaml_mapping(base_yaml, "base config")?;
+    // 先记下订阅自带的节点 / 策略组 / provider / 规则段，rawConfig 覆盖之后原样还原。
+    let subscription_owned: Vec<(Value, Value)> = SUBSCRIPTION_OWNED_KEYS
+        .iter()
+        .filter_map(|key| {
+            let k = yaml_key(key);
+            root.get(&k).cloned().map(|value| (k, value))
+        })
+        .collect();
 
     let cleaned: Vec<&str> = advanced
         .raw_config
@@ -214,6 +234,9 @@ pub fn merge_mihomo_config(
     if !raw.trim().is_empty() {
         let overlay = parse_yaml_mapping(&raw, "engineAdvanced.rawConfig")?;
         deep_merge_mapping(&mut root, &overlay);
+    }
+    for (key, value) in subscription_owned {
+        root.insert(key, value);
     }
 
     apply_graphical_settings(&mut root, settings, tun_enabled);
@@ -301,6 +324,15 @@ pub fn parse_extra_cli_args(raw: &str) -> Vec<String> {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
+pub struct SubscriptionUserinfo {
+    pub upload: u64,
+    pub download: u64,
+    pub total: u64,
+    pub expire: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SubscriptionProfile {
     pub id: String,
     pub name: String,
@@ -312,6 +344,8 @@ pub struct SubscriptionProfile {
     pub node_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscription_userinfo: Option<SubscriptionUserinfo>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -381,17 +415,43 @@ pub fn count_proxies_in_yaml(yaml: &str) -> usize {
     }
 }
 
-/// 校验一份订阅 YAML 顶层为 mapping，并返回节点数。
+fn not_clash_yaml(msg: impl std::fmt::Display) -> String {
+    format!("{E_SUBSCRIPTION_NOT_CLASH_YAML}: {msg}")
+}
+
+/// 严格校验 Clash/Mihomo 订阅：顶层 mapping，且 `proxies` 非空数组或 `proxy-providers` 非空 mapping。
+/// 不接受 Base64 文本 / HTML / 损坏 YAML / 空配置。返回 proxies 节点数（仅 proxy-providers 时为 0）。
+pub fn validate_clash_subscription(yaml: &str) -> Result<usize, String> {
+    let trimmed = yaml.trim().trim_start_matches('\u{feff}');
+    if trimmed.is_empty() {
+        return Err(not_clash_yaml("订阅内容为空"));
+    }
+    let value: Value = serde_yaml::from_str(trimmed)
+        .map_err(|e| not_clash_yaml(format!("不是合法的 Clash YAML: {e}")))?;
+    let Value::Mapping(map) = value else {
+        return Err(not_clash_yaml("顶层不是 YAML mapping"));
+    };
+    let proxy_count = map
+        .get(&yaml_key("proxies"))
+        .and_then(Value::as_sequence)
+        .map(|seq| seq.len())
+        .unwrap_or(0);
+    let provider_count = map
+        .get(&yaml_key("proxy-providers"))
+        .and_then(Value::as_mapping)
+        .map(|mp| mp.len())
+        .unwrap_or(0);
+    if proxy_count == 0 && provider_count == 0 {
+        return Err(not_clash_yaml(
+            "缺少非空的 proxies 数组或 proxy-providers 映射",
+        ));
+    }
+    Ok(proxy_count)
+}
+
+/// 校验一份订阅 YAML（与远程下载同一严格标准），返回节点数。
 pub fn validate_subscription_yaml(yaml: &str) -> Result<usize, String> {
-    if yaml.trim().is_empty() {
-        return Err("E_INVALID_CONFIG: 订阅 YAML 为空".to_string());
-    }
-    let value: Value = serde_yaml::from_str(yaml)
-        .map_err(|e| invalid_config(format!("订阅 YAML 解析失败: {e}")))?;
-    match value {
-        Value::Mapping(_) => Ok(count_proxies_in_yaml(yaml)),
-        _ => Err(invalid_config("订阅 YAML 顶层必须是 mapping")),
-    }
+    validate_clash_subscription(yaml)
 }
 
 /// 保存或更新一条订阅元数据。id 为空会生成新 id；kind 为空按 url 自动推断。
@@ -496,97 +556,226 @@ pub fn import_local_yaml(
         updated_at_ms: now_ms(),
         node_count: Some(node_count),
         source_path: Some(path.to_string_lossy().into_owned()),
+        subscription_userinfo: None,
     };
     let saved = save_subscription(data_dir, profile)?;
     let mut store = load_subscription_store(data_dir);
-    if store.selected_id.is_none() {
-        store.selected_id = Some(saved.id.clone());
-        save_subscription_store(data_dir, &store)?;
-    }
+    store.selected_id = Some(saved.id.clone());
+    save_subscription_store(data_dir, &store)?;
     Ok(saved)
 }
 
-/// 订阅返回值可能直接是 YAML，也可能是 base64 编码的 YAML；统一还原成 YAML 文本。
-pub fn normalize_subscription_payload(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("E_INVALID_CONFIG: 订阅返回内容为空".to_string());
-    }
-    if let Ok(Value::Mapping(_)) = serde_yaml::from_str::<Value>(trimmed) {
-        return Ok(trimmed.to_string());
-    }
-    use base64::Engine as _;
-    let decode_and_check = |engine: &base64::engine::GeneralPurpose| -> Option<String> {
-        let bytes = engine.decode(trimmed).ok()?;
-        let text = String::from_utf8(bytes).ok()?;
-        if matches!(
-            serde_yaml::from_str::<Value>(text.trim()),
-            Ok(Value::Mapping(_))
-        ) {
-            Some(text.trim().to_string())
-        } else {
-            None
+/// 只保留日志安全的 URL 部分（去掉查询串 / 用户信息 / 片段）。
+fn sanitized_url_for_log(raw: &str) -> String {
+    match url::Url::parse(raw.trim()) {
+        Ok(parsed) => {
+            let host = parsed.host_str().unwrap_or("<unknown-host>");
+            let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+            format!("{}://{}{}{}", parsed.scheme(), host, port, parsed.path())
         }
-    };
-    if let Some(text) = decode_and_check(&base64::engine::general_purpose::STANDARD) {
-        return Ok(text);
+        Err(_) => "<invalid-url>".to_string(),
     }
-    if let Some(text) = decode_and_check(&base64::engine::general_purpose::URL_SAFE) {
-        return Ok(text);
-    }
-    Err("E_INVALID_CONFIG: 订阅返回内容不是合法的 YAML mapping".to_string())
 }
 
-/// 异步更新 URL 订阅：请求 url → 校验 / 解码 → 原子写入 profiles/<id>.yaml。
-pub async fn update_subscription_remote(
+/// 解析 `Subscription-Userinfo: upload=..; download=..; total=..; expire=..`。
+pub fn parse_subscription_userinfo(header: &str) -> Option<SubscriptionUserinfo> {
+    let mut info = SubscriptionUserinfo::default();
+    let mut found = false;
+    for part in header.split([';', ',']) {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let Ok(number) = value.trim().parse::<u64>() else {
+            continue;
+        };
+        match key.trim().to_ascii_lowercase().as_str() {
+            "upload" => {
+                info.upload = number;
+                found = true;
+            }
+            "download" => {
+                info.download = number;
+                found = true;
+            }
+            "total" => {
+                info.total = number;
+                found = true;
+            }
+            "expire" => {
+                info.expire = number;
+                found = true;
+            }
+            _ => {}
+        }
+    }
+    found.then_some(info)
+}
+
+struct FetchedSubscription {
+    text: String,
+    node_count: usize,
+    userinfo: Option<SubscriptionUserinfo>,
+}
+
+async fn fetch_remote_subscription(
+    app: Option<&AppHandle>,
+    profile_id: &str,
+    raw_url: &str,
+    client: &reqwest::Client,
+) -> Result<FetchedSubscription, String> {
+    let safe_url = sanitized_url_for_log(raw_url);
+    let warn = |message: String| {
+        log_proxy(app, "WARN", &message);
+    };
+    let resp = match client.get(raw_url.trim()).send().await {
+        Ok(resp) => resp,
+        Err(e) => {
+            let message =
+                format!("订阅 '{profile_id}' 拉取失败（{safe_url}）: E_SUBSCRIPTION_FETCH: {e}");
+            warn(message.clone());
+            return Err(message);
+        }
+    };
+    let status = resp.status();
+    if !status.is_success() {
+        let message = format!(
+            "订阅 '{profile_id}' 拉取失败（{safe_url}）: E_SUBSCRIPTION_FETCH: HTTP {}",
+            status.as_u16()
+        );
+        warn(message.clone());
+        return Err(message);
+    }
+    let userinfo = resp
+        .headers()
+        .get("subscription-userinfo")
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_subscription_userinfo);
+    let raw = match resp.text().await {
+        Ok(text) => text,
+        Err(e) => {
+            let message = format!(
+                "订阅 '{profile_id}' 读取响应失败（{safe_url}）: E_SUBSCRIPTION_FETCH: {e}"
+            );
+            warn(message.clone());
+            return Err(message);
+        }
+    };
+    let text = raw.trim().trim_start_matches('\u{feff}').to_string();
+    match validate_clash_subscription(&text) {
+        Ok(node_count) => Ok(FetchedSubscription {
+            text,
+            node_count,
+            userinfo,
+        }),
+        Err(e) => {
+            warn(format!(
+                "订阅 '{profile_id}' 拉取内容不是合法 Clash YAML（{safe_url}），已拒绝保存: {e}"
+            ));
+            Err(e)
+        }
+    }
+}
+
+async fn update_subscription_remote_with_app(
+    app: Option<&AppHandle>,
     data_dir: &Path,
     id: &str,
     client: &reqwest::Client,
 ) -> Result<SubscriptionProfile, String> {
+    let store = load_subscription_store(data_dir);
+    let profile = store
+        .profiles
+        .iter()
+        .find(|p| p.id == id)
+        .cloned()
+        .ok_or_else(|| format!("E_NOT_FOUND: 订阅不存在 '{id}'"))?;
+    if profile.kind != "url" || profile.url.trim().is_empty() {
+        return Err(format!(
+            "E_NOT_URL_SUBSCRIPTION: 订阅 '{id}' 没有可更新的 URL"
+        ));
+    }
+    let fetched = fetch_remote_subscription(app, id, &profile.url, client).await?;
+    // 只有严格校验通过后才落盘；失败时旧的 profiles/<id>.yaml 保持原样。
+    atomic_write(
+        &subscription_yaml_path(data_dir, id),
+        fetched.text.as_bytes(),
+    )?;
     let mut store = load_subscription_store(data_dir);
     let idx = store
         .profiles
         .iter()
         .position(|p| p.id == id)
         .ok_or_else(|| format!("E_NOT_FOUND: 订阅不存在 '{id}'"))?;
-    let mut profile = store.profiles[idx].clone();
-    if profile.kind != "url" || profile.url.trim().is_empty() {
-        return Err(format!(
-            "E_NOT_URL_SUBSCRIPTION: 订阅 '{id}' 没有可更新的 URL"
-        ));
-    }
-    let resp = client
-        .get(profile.url.trim())
-        .send()
-        .await
-        .map_err(|e| format!("E_SUBSCRIPTION_FETCH: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "E_SUBSCRIPTION_FETCH: HTTP {}",
-            resp.status().as_u16()
-        ));
-    }
-    let raw = resp
-        .text()
-        .await
-        .map_err(|e| format!("E_SUBSCRIPTION_FETCH: 读取响应失败: {e}"))?;
-    let text = normalize_subscription_payload(&raw)?;
-    let node_count = validate_subscription_yaml(&text)?;
-    atomic_write(&subscription_yaml_path(data_dir, id), text.as_bytes())?;
-    profile.updated_at_ms = now_ms();
-    profile.node_count = Some(node_count);
-    profile.source_path = None;
-    store.profiles[idx] = profile.clone();
+    let mut updated = store.profiles[idx].clone();
+    updated.updated_at_ms = now_ms();
+    updated.node_count = Some(fetched.node_count);
+    updated.source_path = None;
+    updated.subscription_userinfo = fetched.userinfo;
+    store.profiles[idx] = updated.clone();
     save_subscription_store(data_dir, &store)?;
-    Ok(profile)
+    Ok(updated)
 }
 
-/// 订阅下载用的 HTTP client：默认超时 30s、UA=`UsefulTool/2B`，沿用 reqwest 默认的（环境 / 系统）代理行为。
+/// 异步更新 URL 订阅：请求 url → 严格校验 Clash YAML → 原子写入 profiles/<id>.yaml。
+pub async fn update_subscription_remote(
+    data_dir: &Path,
+    id: &str,
+    client: &reqwest::Client,
+) -> Result<SubscriptionProfile, String> {
+    update_subscription_remote_with_app(None, data_dir, id, client).await
+}
+
+fn subscription_name_from_url(raw: &str) -> String {
+    url::Url::parse(raw.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "未命名订阅".to_string())
+}
+
+async fn save_remote_subscription_profile(
+    app: Option<&AppHandle>,
+    data_dir: &Path,
+    client: &reqwest::Client,
+    mut item: SubscriptionProfile,
+) -> Result<SubscriptionProfile, String> {
+    if item.id.trim().is_empty() {
+        item.id = new_profile_id();
+    }
+    if !valid_profile_id(&item.id) {
+        return Err(format!("E_INVALID_PROFILE_ID: 非法订阅 id '{}'", item.id));
+    }
+    item.kind = "url".to_string();
+    item.url = item.url.trim().to_string();
+    if item.url.is_empty() {
+        return Err("E_INVALID_ARGUMENT: 订阅 URL 不能为空".to_string());
+    }
+    if item.name.trim().is_empty() {
+        item.name = subscription_name_from_url(&item.url);
+    }
+    let fetched = fetch_remote_subscription(app, &item.id, &item.url, client).await?;
+    atomic_write(
+        &subscription_yaml_path(data_dir, &item.id),
+        fetched.text.as_bytes(),
+    )?;
+    item.updated_at_ms = now_ms();
+    item.node_count = Some(fetched.node_count);
+    item.source_path = None;
+    item.subscription_userinfo = fetched.userinfo;
+    let saved = save_subscription(data_dir, item)?;
+    select_subscription(data_dir, &saved.id)?;
+    Ok(saved)
+}
+
+/// 订阅下载用的 HTTP client：超时 30s、UA=`clash.meta`、最多跟随 5 次重定向。
 pub fn build_http_client(settings: &MihomoConfig) -> reqwest::Client {
     let _ = settings;
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
-        .user_agent("UsefulTool/2B (mihomo subscription)")
+        .user_agent(SUBSCRIPTION_USER_AGENT)
+        .redirect(reqwest::redirect::Policy::limited(
+            SUBSCRIPTION_MAX_REDIRECTS,
+        ))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -649,8 +838,8 @@ pub fn parse_traffic_line(line: &str) -> Option<TrafficSample> {
 
 fn is_builtin_proxy_name(name: &str) -> bool {
     matches!(
-        name,
-        "GLOBAL" | "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE"
+        name.trim().to_ascii_uppercase().as_str(),
+        "GLOBAL" | "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE" | "PASS-RULE"
     )
 }
 
@@ -692,6 +881,7 @@ pub fn parse_clash_proxies(payload: &JsonValue) -> ClashProxySnapshot {
                 all: all
                     .iter()
                     .filter_map(JsonValue::as_str)
+                    .filter(|name| !is_builtin_proxy_name(name))
                     .map(str::to_string)
                     .collect(),
             });
@@ -724,6 +914,128 @@ pub fn parse_clash_proxies(payload: &JsonValue) -> ClashProxySnapshot {
             .map(|g| g.name.clone());
     }
     snapshot
+}
+
+/// 未启动 mihomo 时从订阅 YAML 静态解析 `proxies` / `proxy-groups` 作为预览。
+pub fn parse_clash_yaml_preview(text: &str) -> Result<ClashProxySnapshot, String> {
+    let value: serde_yaml::Value =
+        serde_yaml::from_str(text).map_err(|e| format!("E_CLASH_YAML: {e}"))?;
+    let mapping = value
+        .as_mapping()
+        .ok_or_else(|| "E_CLASH_YAML: 顶层必须是 mapping".to_string())?;
+    let lookup = |key: &str| mapping.get(serde_yaml::Value::String(key.to_string()));
+    let mut snapshot = ClashProxySnapshot::default();
+
+    if let Some(proxies) = lookup("proxies").and_then(|v| v.as_sequence()) {
+        for item in proxies {
+            let Some(m) = item.as_mapping() else { continue };
+            let name = m
+                .get(serde_yaml::Value::String("name".into()))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if name.is_empty() || is_builtin_proxy_name(name) {
+                continue;
+            }
+            let protocol = m
+                .get(serde_yaml::Value::String("type".into()))
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_ascii_lowercase();
+            snapshot.nodes.push(ProxyNodeInfo {
+                name: name.to_string(),
+                protocol,
+                latency_ms: None,
+                alive: true,
+                group: None,
+            });
+        }
+    }
+
+    if let Some(groups) = lookup("proxy-groups").and_then(|v| v.as_sequence()) {
+        for item in groups {
+            let Some(m) = item.as_mapping() else { continue };
+            let name = m
+                .get(serde_yaml::Value::String("name".into()))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            let kind = m
+                .get(serde_yaml::Value::String("type".into()))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Selector")
+                .to_string();
+            let all: Vec<String> = m
+                .get(serde_yaml::Value::String("proxies".into()))
+                .and_then(|v| v.as_sequence())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .filter(|n| !is_builtin_proxy_name(n))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let now = all.first().cloned().unwrap_or_default();
+            snapshot.groups.push(ProxyGroupInfo {
+                name: name.to_string(),
+                kind,
+                now,
+                all,
+            });
+        }
+    }
+
+    let groups = snapshot.groups.clone();
+    for node in &mut snapshot.nodes {
+        node.group = groups
+            .iter()
+            .find(|g| g.all.iter().any(|n| n == &node.name))
+            .map(|g| g.name.clone());
+    }
+    Ok(snapshot)
+}
+
+/// `/providers/proxies` 的外部节点集合并进快照（带去重与内置项过滤）。
+pub fn merge_provider_snapshot(snapshot: &mut ClashProxySnapshot, payload: &JsonValue) {
+    let Some(providers) = payload.get("providers").and_then(JsonValue::as_object) else {
+        return;
+    };
+    for (provider_name, provider) in providers {
+        let Some(proxies) = provider.get("proxies").and_then(JsonValue::as_array) else {
+            continue;
+        };
+        for item in proxies {
+            let name = item
+                .get("name")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            if name.is_empty()
+                || is_builtin_proxy_name(&name)
+                || snapshot.nodes.iter().any(|n| n.name == name)
+            {
+                continue;
+            }
+            let latency = history_latency(item);
+            snapshot.nodes.push(ProxyNodeInfo {
+                name,
+                protocol: item
+                    .get("type")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("unknown")
+                    .to_ascii_lowercase(),
+                latency_ms: latency,
+                alive: item
+                    .get("alive")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(true),
+                group: Some(provider_name.clone()),
+            });
+        }
+    }
 }
 
 /// 选一个「主策略组」：优先 Proxy 组，其次第一个 now 非空的组。
@@ -857,6 +1169,28 @@ impl ClashClient {
             .await
             .map_err(|e| clash_request_error("GET /proxies", &e))?;
         clash_json_response(resp, "GET /proxies").await
+    }
+
+    /// GET /providers/proxies：proxy-providers 异步加载后的外部节点集。
+    pub async fn get_providers_proxies(&self) -> Result<JsonValue, String> {
+        let resp = self
+            .request(reqwest::Method::GET, "/providers/proxies")
+            .send()
+            .await
+            .map_err(|e| clash_request_error("GET /providers/proxies", &e))?;
+        clash_json_response(resp, "GET /providers/proxies").await
+    }
+
+    /// PUT /configs?force=true  {"path": "<runtime-config.yaml>"}：热重载配置。
+    pub async fn reload_config(&self, path: &std::path::Path) -> Result<(), String> {
+        let body = json!({ "path": path.to_string_lossy() });
+        let resp = self
+            .request(reqwest::Method::PUT, "/configs?force=true")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| clash_request_error("PUT /configs?force=true", &e))?;
+        clash_expect_ok(resp, "PUT /configs?force=true").await
     }
 
     pub async fn get_proxy_names(&self) -> Result<Vec<String>, String> {
@@ -1423,7 +1757,10 @@ fn write_runtime_config_file(data_dir: &Path, text: &str) -> Result<PathBuf, Str
 /// 从 Clash REST 拉最新 proxies / configs / traffic 并写入全局运行态。
 pub async fn refresh_state_from_clash(client: &ClashClient) -> Result<ProxyState, String> {
     let payload = client.get_proxies().await?;
-    let snapshot = parse_clash_proxies(&payload);
+    let mut snapshot = parse_clash_proxies(&payload);
+    if let Ok(providers) = client.get_providers_proxies().await {
+        merge_provider_snapshot(&mut snapshot, &providers);
+    }
     let configs = client.get_configs().await.unwrap_or(JsonValue::Null);
     let mode = configs
         .get("mode")
@@ -1672,6 +2009,17 @@ pub fn proxy_get_state(state: State<'_, AppState>) -> ProxyState {
     let mut st = proxy_state_snapshot();
     apply_config_to_proxy_state(&mut st, &snapshot.config);
     refresh_derived_flags(&mut st, &state.data_dir);
+    // 未启动时用当前激活订阅 YAML 做静态预览，避免节点列表空白或只剩占位行。
+    if !st.running && st.nodes.is_empty() {
+        if let Ok((_, text)) =
+            merged_runtime_config_text(&state.data_dir, &snapshot.config, st.tun_enabled)
+        {
+            if let Ok(preview) = parse_clash_yaml_preview(&text) {
+                st.nodes = preview.nodes;
+                st.groups = preview.groups;
+            }
+        }
+    }
     st
 }
 
@@ -2063,6 +2411,67 @@ pub fn proxy_cleanup_stale(
 // 9) 订阅管理 Tauri 命令
 // ---------------------------------------------------------------------------
 
+fn schedule_provider_refresh(app: AppHandle, client: ClashClient) {
+    tauri::async_runtime::spawn(async move {
+        let mut elapsed = 0u64;
+        for target in [1u64, 3, 6] {
+            let sleep = target.saturating_sub(elapsed);
+            if sleep > 0 {
+                tokio::time::sleep(Duration::from_secs(sleep)).await;
+            }
+            elapsed = target;
+            if refresh_state_from_clash(&client).await.is_ok() {
+                emit_proxy_status(&app, &proxy_state_snapshot());
+            }
+        }
+    });
+}
+
+/// 订阅内容变化后：重新生成 runtime-config.yaml；运行中热重载（失败回退重启），
+/// 未运行则把静态预览写进运行态并 emit；运行中重载成功后补刷 provider 节点。
+async fn reload_runtime_after_subscription(
+    app: &AppHandle,
+    data_dir: &Path,
+    cfg: &AppConfig,
+) -> Result<(), String> {
+    let tun_enabled = runtime_lock().state.tun_enabled;
+    let (_, text) = merged_runtime_config_text(data_dir, cfg, tun_enabled)?;
+    let path = write_runtime_config_file(data_dir, &text)?;
+    let running = runtime_lock().state.running;
+    if !running {
+        if let Ok(preview) = parse_clash_yaml_preview(&text) {
+            let mut guard = runtime_lock();
+            guard.state.nodes = preview.nodes;
+            guard.state.groups = preview.groups;
+            guard.state.updated_at_ms = now_ms();
+        }
+        emit_proxy_status(app, &proxy_state_snapshot());
+        return Ok(());
+    }
+    let client = ClashClient::from_config(&cfg.engine_settings.mihomo);
+    match client.reload_config(&path).await {
+        Ok(()) => {
+            log_proxy(Some(app), "INFO", "订阅已热重载（PUT /configs?force=true）");
+            let _ = refresh_state_from_clash(&client).await;
+            emit_proxy_status(app, &proxy_state_snapshot());
+            schedule_provider_refresh(app.clone(), client);
+            Ok(())
+        }
+        Err(err) => {
+            log_proxy(
+                Some(app),
+                "WARN",
+                &format!("热重载失败，回退重启 mihomo: {err}"),
+            );
+            let sm = app.state::<SidecarManager>();
+            let _ = proxy_stop_inner(Some(app), data_dir, &sm);
+            proxy_start_inner(Some(app), data_dir, cfg, &sm)
+                .await
+                .map(|_| ())
+        }
+    }
+}
+
 #[tauri::command]
 pub fn proxy_subscriptions_list(
     state: State<'_, AppState>,
@@ -2073,7 +2482,8 @@ pub fn proxy_subscriptions_list(
 /// 保存订阅：可传完整的 `profile` 对象，也可用 id / name / url / yaml 平铺参数。
 /// 传了 `yaml` 就按本地 YAML 导入处理（写 profiles/<id>.yaml 并统计 nodeCount）。
 #[tauri::command]
-pub fn proxy_subscription_save(
+pub async fn proxy_subscription_save(
+    app: AppHandle,
     state: State<'_, AppState>,
     profile: Option<SubscriptionProfile>,
     id: Option<String>,
@@ -2119,6 +2529,20 @@ pub fn proxy_subscription_save(
         item.kind = "local".to_string();
         item.node_count = Some(node_count);
         item.updated_at_ms = now_ms();
+        let data_dir = state.data_dir.clone();
+        let saved = save_subscription(&data_dir, item)?;
+        let _ = select_subscription(&data_dir, &saved.id)?;
+        let cfg = state.snapshot().config;
+        let _ = reload_runtime_after_subscription(&app, &data_dir, &cfg).await;
+        return Ok(saved);
+    }
+    if item.kind == "url" && !item.url.trim().is_empty() {
+        let data_dir = state.data_dir.clone();
+        let cfg = state.snapshot().config;
+        let client = build_http_client(&cfg.engine_settings.mihomo);
+        let saved = save_remote_subscription_profile(Some(&app), &data_dir, &client, item).await?;
+        let _ = reload_runtime_after_subscription(&app, &data_dir, &cfg).await;
+        return Ok(saved);
     }
     save_subscription(&state.data_dir, item)
 }
@@ -2133,31 +2557,44 @@ pub fn proxy_subscription_delete(
 }
 
 #[tauri::command]
-pub fn proxy_subscription_select(
+pub async fn proxy_subscription_select(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<SubscriptionProfile, String> {
-    select_subscription(&state.data_dir, &id)
+    let data_dir = state.data_dir.clone();
+    let cfg = state.snapshot().config;
+    let selected = select_subscription(&data_dir, &id)?;
+    let _ = reload_runtime_after_subscription(&app, &data_dir, &cfg).await;
+    Ok(selected)
 }
 
 #[tauri::command]
 pub async fn proxy_subscription_update(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<SubscriptionProfile, String> {
     let cfg = state.snapshot().config;
     let client = build_http_client(&cfg.engine_settings.mihomo);
     let data_dir = state.data_dir.clone();
-    update_subscription_remote(&data_dir, &id, &client).await
+    let updated = update_subscription_remote_with_app(Some(&app), &data_dir, &id, &client).await?;
+    let _ = reload_runtime_after_subscription(&app, &data_dir, &cfg).await;
+    Ok(updated)
 }
 
 #[tauri::command]
-pub fn proxy_import_yaml(
+pub async fn proxy_import_yaml(
+    app: AppHandle,
     state: State<'_, AppState>,
     name: String,
     content: String,
 ) -> Result<SubscriptionProfile, String> {
-    import_local_yaml(&state.data_dir, &name, &content)
+    let data_dir = state.data_dir.clone();
+    let cfg = state.snapshot().config;
+    let saved = import_local_yaml(&data_dir, &name, &content)?;
+    let _ = reload_runtime_after_subscription(&app, &data_dir, &cfg).await;
+    Ok(saved)
 }
 
 // ---------------------------------------------------------------------------
@@ -2587,6 +3024,7 @@ mod tests {
             updated_at_ms: 12345,
             node_count: None,
             source_path: None,
+            subscription_userinfo: None,
         };
         let saved = save_subscription(&dir, profile).unwrap();
         assert_eq!(saved.updated_at_ms, 12345);
@@ -2658,6 +3096,7 @@ mod tests {
             updated_at_ms: 99,
             node_count: Some(5),
             source_path: Some("C:\\x.yaml".into()),
+            subscription_userinfo: None,
         };
         let json = serde_json::to_value(&profile).unwrap();
         assert_eq!(json["updatedAtMs"], 99);
@@ -2668,16 +3107,85 @@ mod tests {
     }
 
     #[test]
-    fn normalize_subscription_payload_decodes_base64() {
+    fn subscription_validation_requires_clash_yaml() {
         use base64::Engine as _;
         let plain = "proxies:\n  - name: A\n    type: ss\n";
+        assert_eq!(validate_clash_subscription(plain).unwrap(), 1);
+        // Base64 机场订阅不再自动解码：必须由后端返回明确错误码，而不是静默保存。
         let encoded = base64::engine::general_purpose::STANDARD.encode(plain);
+        let err = validate_clash_subscription(&encoded).unwrap_err();
+        assert!(err.starts_with(E_SUBSCRIPTION_NOT_CLASH_YAML), "{err}");
+        let err = validate_clash_subscription("hello: [unclosed").unwrap_err();
+        assert!(err.starts_with(E_SUBSCRIPTION_NOT_CLASH_YAML), "{err}");
+        let err = validate_clash_subscription("rules:\n  - MATCH,DIRECT\n").unwrap_err();
+        assert!(err.starts_with(E_SUBSCRIPTION_NOT_CLASH_YAML), "{err}");
+        // 仅含 proxy-providers 的订阅合法（节点由 provider 异步加载）。
         assert_eq!(
-            normalize_subscription_payload(&encoded).unwrap(),
-            plain.trim()
+            validate_clash_subscription(
+                "proxy-providers:\n  p:\n    type: http\n    url: https://example.invalid/p.yaml\n    path: ./p.yaml\n"
+            )
+            .unwrap(),
+            0
         );
-        assert_eq!(normalize_subscription_payload(plain).unwrap(), plain.trim());
-        assert!(normalize_subscription_payload("hello: [unclosed").is_err());
+    }
+
+    #[test]
+    fn subscription_userinfo_header_parses_known_fields() {
+        let info = parse_subscription_userinfo(
+            "upload=1024; download=2048; total=4096; expire=1767225600",
+        )
+        .unwrap();
+        assert_eq!(info.upload, 1024);
+        assert_eq!(info.download, 2048);
+        assert_eq!(info.total, 4096);
+        assert_eq!(info.expire, 1_767_225_600);
+        assert!(parse_subscription_userinfo("").is_none());
+        assert!(parse_subscription_userinfo("upload=abc; foo=bar").is_none());
+    }
+
+    #[test]
+    fn clash_yaml_preview_builds_groups_and_filters_builtin_nodes() {
+        let yaml = "proxies:\n  - name: HK 01\n    type: ss\n  - name: DIRECT\n    type: direct\nproxy-groups:\n  - name: Proxy\n    type: select\n    proxies:\n      - HK 01\n      - DIRECT\n";
+        let snapshot = parse_clash_yaml_preview(yaml).unwrap();
+        assert_eq!(snapshot.nodes.len(), 1);
+        assert_eq!(snapshot.nodes[0].name, "HK 01");
+        assert_eq!(snapshot.nodes[0].protocol, "ss");
+        assert_eq!(snapshot.nodes[0].group.as_deref(), Some("Proxy"));
+        assert_eq!(snapshot.groups.len(), 1);
+        assert_eq!(snapshot.groups[0].kind, "select");
+        assert_eq!(snapshot.groups[0].all, vec!["HK 01"]);
+        assert_eq!(snapshot.groups[0].now, "HK 01");
+    }
+
+    #[test]
+    fn provider_snapshot_merges_unique_nodes_with_group_and_latency() {
+        let mut snapshot = ClashProxySnapshot {
+            nodes: vec![ProxyNodeInfo {
+                name: "A".into(),
+                protocol: "ss".into(),
+                latency_ms: Some(10),
+                alive: true,
+                group: Some("Proxy".into()),
+            }],
+            groups: Vec::new(),
+        };
+        let payload = json!({
+            "providers": {
+                "机场 Provider": {
+                    "proxies": [
+                        {"name":"A","type":"ss","alive":true},
+                        {"name":"B","type":"vmess","alive":false,"history":[{"delay":120}]}
+                    ]
+                }
+            }
+        });
+        merge_provider_snapshot(&mut snapshot, &payload);
+        assert_eq!(snapshot.nodes.len(), 2);
+        let added = snapshot.nodes.iter().find(|n| n.name == "B").unwrap();
+        assert_eq!(added.protocol, "vmess");
+        assert_eq!(added.latency_ms, Some(120));
+        assert!(!added.alive);
+        assert_eq!(added.group.as_deref(), Some("机场 Provider"));
     }
 
     // -------- Loopback mock server for ClashClient --------

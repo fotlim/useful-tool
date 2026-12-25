@@ -224,7 +224,9 @@ export function MemoryWidget({ definition, width, editing, onAction, onNavigate 
   const { toast } = useApp()
   const [percent, setPercent] = useState(MEMORY_INITIAL_PERCENT)
   const [telemetryLabel, setTelemetryLabel] = useState<string | null>(null)
-  const released = percent < MEMORY_INITIAL_PERCENT
+  const [cacheLabel, setCacheLabel] = useState<string | null>(null)
+  const [releasedLabel, setReleasedLabel] = useState<string | null>(null)
+  const released = releasedLabel !== null || (!isTauri() && percent < MEMORY_INITIAL_PERCENT)
   const wide = width >= 2
   const used = telemetryLabel ?? memoryUsedGb(percent)
 
@@ -232,10 +234,11 @@ export function MemoryWidget({ definition, width, editing, onAction, onNavigate 
     if (!isTauri()) return
     let active = true
     let stop: (() => void) | undefined
-    const apply = (t: { usagePercent: number; usedMb: number; totalMb: number }) => {
+    const apply = (t: { usagePercent: number; usedMb: number; totalMb: number; systemCacheMb?: number }) => {
       if (!active) return
       setPercent(Math.round(t.usagePercent * 10) / 10)
       setTelemetryLabel(`${(t.usedMb / 1024).toFixed(1)} / ${(t.totalMb / 1024).toFixed(1)} GB`)
+      if (typeof t.systemCacheMb === 'number') setCacheLabel(`${(t.systemCacheMb / 1024).toFixed(1)} GB`)
     }
     void bridge.memory.getTelemetry().then(apply).catch(() => undefined)
     void bridge.memory.onTelemetry(apply).then((off) => (stop = off)).catch(() => undefined)
@@ -253,7 +256,11 @@ export function MemoryWidget({ definition, width, editing, onAction, onNavigate 
         .then((result) => {
           setPercent(Math.round(result.after.usagePercent * 10) / 10)
           setTelemetryLabel(`${(result.after.usedMb / 1024).toFixed(1)} / ${(result.after.totalMb / 1024).toFixed(1)} GB`)
-          toast(`已释放 ${(result.freedMb / 1024).toFixed(1)} GB · 真实 Win32 内存清理`)
+          if (typeof result.after.systemCacheMb === 'number') setCacheLabel(`${(result.after.systemCacheMb / 1024).toFixed(1)} GB`)
+          const freedGb = (result.freedMb / 1024).toFixed(1)
+          const standbyGb = ((result.standbyFreedMb ?? 0) / 1024).toFixed(1)
+          setReleasedLabel(`${freedGb} GB`)
+          toast(`已释放 ${freedGb} GB · 待机/系统缓存 ${standbyGb} GB · MemReduct 级 Win32 清理`)
         })
         .catch((err) => toast(`内存清理失败：${String(err)}`, 'error'))
       return
@@ -299,10 +306,10 @@ export function MemoryWidget({ definition, width, editing, onAction, onNavigate 
               {used} / {MEMORY_TOTAL_GB} GB
             </div>
             <div className="mt-0.5 flex items-center gap-2 text-[11.5px] leading-4 text-muted">
-              <span>已用 · 系统缓存 2.4 GB</span>
+              <span>已用 · 系统缓存 {cacheLabel ?? '2.4 GB'}</span>
               {released && (
                 <span className="font-medium" style={{ color: 'var(--widget-accent)' }}>
-                  已释放 2.4 GB
+                  已释放 {releasedLabel ?? '2.4 GB'}
                 </span>
               )}
             </div>
@@ -627,10 +634,47 @@ export function ClipboardWidget({ definition, width, height, editing, onAction, 
   const wide = width >= 2
   const tall = height >= 2
   const count = wide && tall ? 6 : tall ? 5 : 3
-  const items = CLIPBOARD_ITEMS.slice(0, count)
+  const [liveItems, setLiveItems] = useState<Array<{ id: string; type: ClipType; preview: string; meta: string }> | null>(null)
 
-  const paste = (index: number, preview: string) => {
+  useEffect(() => {
+    if (!isTauri()) return
+    let active = true
+    let stop: (() => void) | undefined
+    const apply = (rows: Array<{ id: string; kind: string; preview: string; content: string; source: string; timestampMs: number }>) => {
+      if (!active) return
+      const kindOf = (kind: string): ClipType => (kind === 'link' ? 'link' : kind === 'code' ? 'code' : kind === 'image' ? 'image' : 'text')
+      setLiveItems(
+        rows.slice(0, count).map((row) => {
+          const minutes = Math.max(0, Math.round((Date.now() - row.timestampMs) / 60000))
+          const time = minutes < 1 ? '刚刚' : minutes < 60 ? `${minutes} 分钟前` : `${Math.floor(minutes / 60)} 小时前`
+          return {
+            id: row.id,
+            type: kindOf(row.kind),
+            preview: row.preview || row.content,
+            meta: `${row.source || 'unknown'} · ${time}`,
+          }
+        }),
+      )
+    }
+    void bridge.clipboard.list({ limit: count }).then(apply).catch(() => undefined)
+    void bridge.clipboard.onUpdated((rows) => apply(rows)).then((off) => (stop = off)).catch(() => undefined)
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [count])
+
+  const items = liveItems ?? CLIPBOARD_ITEMS.slice(0, count)
+
+  const paste = (index: number, preview: string, id?: string) => {
     fireWidgetAction(onAction, 'paste-item', { index })
+    if (id && isTauri()) {
+      void bridge.clipboard
+        .paste(id)
+        .then(() => toast(`已回贴：${preview}`))
+        .catch((err: unknown) => toast(`回贴失败：${String(err)}`, 'error'))
+      return
+    }
     toast(`已回贴：${preview}`)
   }
 
@@ -644,7 +688,7 @@ export function ClipboardWidget({ definition, width, height, editing, onAction, 
               type="button"
               data-testid={`clipboard-item-${index}`}
               data-widget-action="paste-item"
-              onClick={() => paste(index, item.preview)}
+              onClick={() => paste(index, item.preview, (item as { id?: string }).id)}
               className="flex min-w-0 flex-col justify-center gap-1 rounded-md border border-hairline-soft bg-surface-soft px-2 py-1.5 text-left transition-colors hover:bg-surface-card"
             >
               <span className="flex min-w-0 items-center gap-1.5">
@@ -672,7 +716,7 @@ export function ClipboardWidget({ definition, width, height, editing, onAction, 
               type="button"
               data-testid={`clipboard-item-${index}`}
               data-widget-action="paste-item"
-              onClick={() => paste(index, item.preview)}
+              onClick={() => paste(index, item.preview, (item as { id?: string }).id)}
               className="flex min-w-0 flex-1 items-center gap-2.5 py-1.5 text-left first:pt-0 last:pb-0"
             >
               <ClipTypeIcon type={item.type} />

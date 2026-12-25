@@ -29,6 +29,10 @@ use tauri::{AppHandle, Emitter};
 
 pub const COMPONENT_EVENT: &str = "useful-tool://component-progress";
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// OpenList 4.2.10 上游 LICENSE 原文地址（随组件安装同步落盘到 `<componentRoot>/openlist/LICENSE`）。
+pub const OPENLIST_LICENSE_URL: &str =
+    "https://raw.githubusercontent.com/OpenListTeam/OpenList/v4.2.10/LICENSE";
+const OPENLIST_LICENSE_TIMEOUT: Duration = Duration::from_secs(30);
 
 static VERSION_PATTERN: Lazy<regex::Regex> =
     Lazy::new(|| regex::Regex::new(r"\d+\.\d+\.\d+").expect("valid version regex"));
@@ -206,15 +210,19 @@ pub fn core_component_specs() -> Vec<ComponentSpec> {
             ),
             "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288",
         ),
-        spec(
-            "openlist",
-            "OpenList",
-            "4.1.0",
-            "网盘挂载 · WebDAV · 端口 5244",
-            "core",
-            "openlist.exe",
-            42.6,
-            "https://github.com/OpenListTeam/OpenList/releases",
+        // openlist：2026-12-25 官方 GitHub release asset digest 实测确认。
+        pinned(
+            spec(
+                "openlist",
+                "OpenList",
+                "4.2.10",
+                "网盘挂载 · WebDAV · 端口 5244",
+                "core",
+                "openlist.exe",
+                57.2,
+                "https://github.com/OpenListTeam/OpenList/releases/download/v4.2.10/openlist-windows-amd64.zip",
+            ),
+            "e5317fb186a541558421ffebd4b0b9579d0292f9e884025f0b85994bbf6c7c81",
         ),
         pinned(
             spec(
@@ -255,15 +263,19 @@ pub fn core_component_specs() -> Vec<ComponentSpec> {
             ),
             "c96332ba0de89a3e4a3d20c1f0a66a8912d681d0f85a2ea3d7faaefdb1520685",
         ),
-        spec(
-            "pandoc",
-            "pandoc",
-            "3.6.4",
-            "文档格式转换（重型，按需下载）",
-            "heavy",
-            "pandoc.exe",
-            32.0,
-            "https://github.com/jgm/pandoc/releases",
+        // pandoc：2026-12-25 官方 GitHub release asset digest 实测确认。
+        pinned(
+            spec(
+                "pandoc",
+                "pandoc",
+                "3.15",
+                "文档格式转换（重型，按需下载）",
+                "heavy",
+                "pandoc.exe",
+                44.1,
+                "https://github.com/jgm/pandoc/releases/download/3.15/pandoc-3.15-windows-x86_64.zip",
+            ),
+            "e2a4ef90759932b574f4e4afcf624b7f8b9b14cbba8744e86266a9096d351247",
         ),
     ]
 }
@@ -338,6 +350,11 @@ fn normalize_component_root(component_root: &str, exe_dir: &Path) -> PathBuf {
 
 pub fn component_root_dir(config: &AppConfig) -> PathBuf {
     normalize_component_root(&config.component_root, &current_exe_dir())
+}
+
+/// OpenList 上游 LICENSE 的落盘路径：`<componentRoot>/openlist/LICENSE`。
+pub fn openlist_license_path(config: &AppConfig) -> PathBuf {
+    component_root_dir(config).join("openlist").join("LICENSE")
 }
 
 fn strip_verbatim_prefix(path: &str) -> String {
@@ -773,6 +790,56 @@ fn finalize_staged(staged: &Path, target: &Path) -> Result<(), String> {
     }
 }
 
+/// 把许可证文本原子写入 `path`：先写同目录 `<name>.tmp`，再 rename 替换目标。
+fn save_license_file(path: &Path, content: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create license dir: {e}"))?;
+    }
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp = PathBuf::from(tmp_os);
+    let write_result = (|| -> Result<(), String> {
+        let mut file = File::create(&tmp).map_err(|e| format!("create license temp: {e}"))?;
+        file.write_all(content)
+            .map_err(|e| format!("write license temp: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("sync license temp: {e}"))?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = finalize_staged(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// 拉取 OpenList 上游 LICENSE，并原子写入 `<dir>/LICENSE`。
+async fn fetch_openlist_license(client: &reqwest::Client, dir: &Path) -> Result<PathBuf, String> {
+    let response = client
+        .get(OPENLIST_LICENSE_URL)
+        .timeout(OPENLIST_LICENSE_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| format!("download openlist LICENSE: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "download openlist LICENSE: HTTP {}",
+            response.status()
+        ));
+    }
+    let content = response
+        .bytes()
+        .await
+        .map_err(|e| format!("read openlist LICENSE: {e}"))?;
+    let path = dir.join("LICENSE");
+    save_license_file(&path, &content)?;
+    Ok(path)
+}
+
 fn percent_complete(downloaded: u64, total: u64) -> f64 {
     if total == 0 {
         0.0
@@ -859,12 +926,11 @@ async fn build_download_client(config: &AppConfig) -> Result<reqwest::Client, St
 
 async fn fetch_component_package(
     app: &AppHandle,
-    config: &AppConfig,
+    client: &reqwest::Client,
     spec: &ComponentSpec,
     part: &Path,
     cancel: &AtomicBool,
 ) -> Result<(String, u64, u64), String> {
-    let client = build_download_client(config).await?;
     let response = client
         .get(&spec.url)
         .send()
@@ -986,9 +1052,10 @@ async fn download_component(
         .insert(id.to_string(), cancel.clone());
     let _cancel_guard = CancelGuard { id: id.to_string() };
 
-    let outcome: Result<(String, u64, u64), String> = async {
+    let outcome: Result<(reqwest::Client, String, u64, u64), String> = async {
+        let client = build_download_client(config).await?;
         let (actual, downloaded, total) =
-            fetch_component_package(app, config, &spec, &part, &cancel).await?;
+            fetch_component_package(app, &client, &spec, &part, &cancel).await?;
         if is_cancelled(&cancel) {
             return Err(format!("E_CANCELLED: {} 下载已取消", spec.id));
         }
@@ -1005,13 +1072,13 @@ async fn download_component(
         stage_downloaded_package(&part, &spec.url, &staged, &spec.file_name)
             .map_err(|e| format!("extract {id}: {e}"))?;
         finalize_staged(&staged, &target)?;
-        Ok((actual, downloaded, total))
+        Ok((client, actual, downloaded, total))
     }
     .await;
 
     let _ = std::fs::remove_dir_all(&cache_dir);
 
-    let (actual, downloaded, total) = match outcome {
+    let (client, actual, downloaded, total) = match outcome {
         Ok(values) => values,
         Err(err) => {
             let _ = std::fs::remove_file(&staged);
@@ -1022,6 +1089,24 @@ async fn download_component(
     let final_size = std::fs::metadata(&target)
         .map(|meta| meta.len())
         .unwrap_or(total);
+    if id == "openlist" {
+        match fetch_openlist_license(&client, &dir).await {
+            Ok(license_path) => crate::logger::log_with_app(
+                app,
+                "INFO",
+                "components",
+                &format!("openlist LICENSE 已保存 · {}", license_path.display()),
+            ),
+            Err(err) => crate::logger::log_with_app(
+                app,
+                "WARN",
+                "components",
+                &format!(
+                    "openlist.exe 已安装，但 LICENSE 拉取/保存失败（未回滚 exe，许可证缺失）: {err}"
+                ),
+            ),
+        };
+    }
     emit_progress(
         app,
         &spec.id,
@@ -1209,8 +1294,26 @@ mod tests {
             find("ffmpeg").sha256.as_deref(),
             Some("c96332ba0de89a3e4a3d20c1f0a66a8912d681d0f85a2ea3d7faaefdb1520685")
         );
-        assert_eq!(find("pandoc").version, "3.6.4");
-        assert_eq!(find("openlist").version, "4.1.0");
+        assert_eq!(find("pandoc").version, "3.15");
+        assert_eq!(find("pandoc").size_mb, 44.1);
+        assert_eq!(
+            find("pandoc").url,
+            "https://github.com/jgm/pandoc/releases/download/3.15/pandoc-3.15-windows-x86_64.zip"
+        );
+        assert_eq!(
+            find("pandoc").sha256.as_deref(),
+            Some("e2a4ef90759932b574f4e4afcf624b7f8b9b14cbba8744e86266a9096d351247")
+        );
+        assert_eq!(find("openlist").version, "4.2.10");
+        assert_eq!(find("openlist").size_mb, 57.2);
+        assert_eq!(
+            find("openlist").url,
+            "https://github.com/OpenListTeam/OpenList/releases/download/v4.2.10/openlist-windows-amd64.zip"
+        );
+        assert_eq!(
+            find("openlist").sha256.as_deref(),
+            Some("e5317fb186a541558421ffebd4b0b9579d0292f9e884025f0b85994bbf6c7c81")
+        );
     }
 
     #[test]
@@ -1484,6 +1587,37 @@ mod tests {
     }
 
     #[test]
+    fn zip_unpack_handles_openlist_and_pandoc_release_layouts() {
+        let dir = temp_dir("zip-openlist-pandoc");
+
+        let openlist_archive = dir.join("openlist-windows-amd64.zip");
+        let openlist_staged = dir.join("openlist.exe.new");
+        write_zip(
+            &openlist_archive,
+            &[
+                ("LICENSE", b"license-text"),
+                ("openlist.exe", b"openlist-bin"),
+            ],
+        );
+        extract_zip_package(&openlist_archive, &openlist_staged, "openlist.exe").unwrap();
+        assert_eq!(std::fs::read(&openlist_staged).unwrap(), b"openlist-bin");
+
+        let pandoc_archive = dir.join("pandoc-3.15-windows-x86_64.zip");
+        let pandoc_staged = dir.join("pandoc.exe.new");
+        write_zip(
+            &pandoc_archive,
+            &[
+                ("pandoc-3.15/pandoc-lua.exe", b"pandoc-lua-bin"),
+                ("pandoc-3.15/pandoc.exe", b"pandoc-bin"),
+            ],
+        );
+        extract_zip_package(&pandoc_archive, &pandoc_staged, "pandoc.exe").unwrap();
+        assert_eq!(std::fs::read(&pandoc_staged).unwrap(), b"pandoc-bin");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn zip_without_exe_reports_clear_error() {
         let dir = temp_dir("zip-no-exe");
         let archive = dir.join("payload.zip");
@@ -1519,6 +1653,39 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         assert!(!staged.exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_license_file_writes_content_atomically() {
+        let dir = temp_dir("license-atomic");
+        let path = dir.join("LICENSE");
+        std::fs::write(&path, b"old license").unwrap();
+
+        save_license_file(&path, b"OpenList License\n").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"OpenList License\n");
+        assert!(!dir.join("LICENSE.tmp").exists());
+
+        let fresh = dir.join("openlist").join("LICENSE");
+        save_license_file(&fresh, b"fresh license").unwrap();
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"fresh license");
+        assert!(!fresh.with_file_name("LICENSE.tmp").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn openlist_license_path_targets_component_root_openlist_license() {
+        let root = temp_dir("openlist-license-path");
+        let mut config = AppConfig::default();
+        config.component_root = root.to_string_lossy().into_owned();
+        assert_eq!(
+            openlist_license_path(&config),
+            root.join("openlist").join("LICENSE")
+        );
+        assert_eq!(
+            OPENLIST_LICENSE_URL,
+            "https://raw.githubusercontent.com/OpenListTeam/OpenList/v4.2.10/LICENSE"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

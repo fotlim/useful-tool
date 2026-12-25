@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRight,
   Check,
+  ChevronDown,
   Copy,
   FileDown,
   KeyRound,
@@ -50,6 +51,15 @@ import {
 
 type AuthPhase = 'online' | 'authenticating' | 'offline'
 type LogLevel = 'INFO' | 'WARN' | 'ERROR'
+
+/** Phase 2C hotfix：bridge.ts 的 CampusAuthStatus 尚未包含真实网卡字段，本页只读扩展。 */
+type CampusAuthStatusWithNetwork = CampusAuthStatus & {
+  localIp?: string
+  adapterName?: string
+  gatewayIp?: string
+  dnsServers?: string[]
+  macAddress?: string
+}
 
 interface AuthLog {
   time: string
@@ -125,14 +135,6 @@ const CAPTURE_TEMPLATES: CaptureTemplate[] = [
     url: 'http://10.14.0.1:8080/eportal/portal/login',
     fields: 'userName, userPass, userIP, service, wlanAcIp',
   },
-]
-
-const CONNECTION_ROWS: Array<[string, string]> = [
-  ['接入网卡', '以太网 2 · Realtek PCIe GbE'],
-  ['网关', '10.14.0.1'],
-  ['DNS', '10.14.0.2 · 223.5.5.5'],
-  ['会话到期', '18:31:59 · 剩余 3h 58m'],
-  ['MAC 地址', 'D8:BB:C1:4A:2E:71'],
 ]
 
 const CREDENTIAL_PATH = '%APPDATA%\\UsefulTool\\credentials.dat'
@@ -279,6 +281,7 @@ export function CampusAuth() {
   const [netBusy, setNetBusy] = useState(false)
   const [diagBusy, setDiagBusy] = useState<'probe' | 'login' | null>(null)
   const [diagLines, setDiagLines] = useState<string[]>([])
+  const [advancedOpen, setAdvancedOpen] = useState(false)
 
   const pushLog = (level: LogLevel, module: string, message: string) => {
     setLogs((prev) => [...prev.slice(-79), { time: nowTime(), level, module, message }])
@@ -646,6 +649,12 @@ export function CampusAuth() {
       .then((saved) => {
         setNetSettings(saved)
         toast('网络绑定设置已保存 · 立即生效', 'success')
+        if (isTauri()) {
+          void bridge.campusAuth
+            .getStatus()
+            .then((status) => reflectBackendStatus(status))
+            .catch(() => undefined)
+        }
       })
       .catch((error: unknown) => toast(`保存网络设置失败：${errorText(error)}`, 'error'))
       .finally(() => setNetBusy(false))
@@ -705,6 +714,7 @@ export function CampusAuth() {
 
   const meta = PHASE_META[phase]
   const realMode = isTauri()
+  const netStatus = backendStatus as CampusAuthStatusWithNetwork | null
   const backendState = realMode ? backendStatus?.state : undefined
   const badgeTone = phase === 'online' ? 'teal' : phase === 'authenticating' ? 'warning' : 'error'
   const stateLabel =
@@ -731,7 +741,7 @@ export function CampusAuth() {
     : phase === 'offline'
       ? '—'
       : '28 ms'
-  const localIpLabel = realMode ? '—' : '10.14.23.87'
+  const localIpLabel = realMode ? netStatus?.localIp || '—' : '10.14.23.87'
   const onlineDurationLabel = realMode ? (backendStatus?.lastLoginMs ? durationText(backendStatus.lastLoginMs) : '—') : '3h 24m'
   const lastUpdatedLabel = realMode ? (backendStatus?.lastLoginMs ? dateTimeText(backendStatus.lastLoginMs) : '—') : '2026-12-21 20:14'
   const loginStartLabel = realMode
@@ -743,6 +753,26 @@ export function CampusAuth() {
   const accountMask = realMode
     ? credentialInfo?.accountMasked || (credentialInfo?.hasCredentials === false ? '未设置' : '—')
     : maskAccount(account)
+  const currentPresetName = presetList.find((p) => p.id === presetId)?.name ?? presetId
+  const connectionRows: Array<[string, string]> = realMode
+    ? [
+        ['本机 IP', netStatus?.localIp || '—'],
+        ['接入网卡', netStatus?.adapterName || '—'],
+        ['默认网关', netStatus?.gatewayIp || '—'],
+        ['DNS', netStatus?.dnsServers && netStatus.dnsServers.length > 0 ? netStatus.dnsServers.join(' · ') : '—'],
+        ['MAC 地址', netStatus?.macAddress || '—'],
+        ['协议预设', currentPresetName],
+        ['认证网关', gatewayUrl || '—'],
+      ]
+    : [
+        ['本机 IP', '10.14.23.87'],
+        ['接入网卡', '以太网 2 · Realtek PCIe GbE'],
+        ['默认网关', '10.14.0.1'],
+        ['DNS', '10.14.0.2 · 223.5.5.5'],
+        ['MAC 地址', 'D8:BB:C1:4A:2E:71'],
+        ['协议预设', currentPresetName],
+        ['认证网关', gatewayUrl || '—'],
+      ]
 
   return (
     <>
@@ -822,7 +852,7 @@ export function CampusAuth() {
             <div className="px-4">
               <div className="type-caption-upper text-muted">本机 IP</div>
               <div className="ut-tnum mt-1 font-mono text-[20px] leading-[1.3] text-ink">{localIpLabel}</div>
-              <div className="mt-0.5 text-[12px] text-muted">{realMode ? '—' : '10.14.0.0/20'}</div>
+              <div className="mt-0.5 truncate text-[12px] text-muted">{realMode ? netStatus?.adapterName || '—' : '10.14.0.0/20'}</div>
             </div>
             <div className="px-4">
               <div className="type-caption-upper text-muted">已在线</div>
@@ -972,12 +1002,12 @@ export function CampusAuth() {
           <div className="mt-4 rounded-md border border-hairline-soft bg-surface-soft p-4" data-testid="campus-gateway-section">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <span className="type-caption text-ink">网关协议与网络绑定</span>
+                <span className="type-caption text-ink">网关协议与认证地址</span>
                 <p className="mt-0.5 text-[12px] text-muted">
-                  深信服 AC / Dr.COM / 自定义模板；探活、登录、注销全链路强制 no_proxy，可绑定校园网物理网卡避免串走手机共享网关。
+                  深信服 AC / Dr.COM / 自定义模板；选择协议预设与网关根地址，探活与网卡绑定收在高级网络选项里。
                 </p>
               </div>
-              <Badge tone="outline">{presetList.find((p) => p.id === presetId)?.name ?? presetId}</Badge>
+              <Badge tone="outline">{currentPresetName}</Badge>
             </div>
             <div className="mt-3 grid grid-cols-2 gap-4">
               <Field label="网关协议预设" htmlFor="campus-gateway-preset">
@@ -1016,88 +1046,119 @@ export function CampusAuth() {
                   </Button>
                 </div>
               </Field>
-              <Field label="探活地址" htmlFor="campus-probe-url" hint="204 在线 / 302 门户劫持 / 超时离线">
-                <Select
-                  id="campus-probe-url"
-                  data-testid="campus-probe-url"
-                  value={netSettings.probeUrl}
-                  onChange={(e) => saveNetSettings({ probeUrl: e.target.value })}
-                  disabled={netBusy}
-                >
-                  {probeList.map((p) => (
-                    <option key={p.id} value={p.url}>
-                      {p.name} · {p.url}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="绑定校园网网卡" htmlFor="campus-nic-select" hint="推荐选择学校有线/Wi-Fi 物理网卡；网卡断开时直接判离线">
-                <Select
-                  id="campus-nic-select"
-                  data-testid="campus-nic-select"
-                  value={netSettings.boundInterface ?? ''}
-                  onChange={(e) => saveNetSettings({ boundInterface: e.target.value || null })}
-                  disabled={netBusy}
-                >
-                  <option value="">自动 / 不绑定</option>
-                  {adapters.map((a) => (
-                    <option key={a.friendlyName} value={a.friendlyName}>
-                      {a.friendlyName} · {a.ipv4 || '无 IPv4'} · {a.isUp ? '已连接' : '已断开'}
-                      {a.isRndis ? ' · RNDIS 共享' : a.isVirtual ? ' · 虚拟网卡' : a.recommended ? ' · 推荐' : ''}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
             </div>
-            {netSettings.boundInterface && (!boundAdapter || !boundAdapter.isUp) && (
-              <p className="mt-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-warning">
-                {boundAdapter
-                  ? `绑定的网卡「${netSettings.boundInterface}」当前未连接，探活与认证将直接判离线（不会串走手机共享网关）。`
-                  : `未找到绑定的网卡「${netSettings.boundInterface}」，将安全离线降级。`}
-              </p>
-            )}
-            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={runDiagnoseProbe}
-                disabled={diagBusy !== null}
-                data-testid="campus-diagnose-probe"
+
+            <div className="mt-3 border-t border-hairline-soft pt-3">
+              <button
+                type="button"
+                data-testid="campus-advanced-toggle"
+                aria-label="高级网络选项"
+                aria-expanded={advancedOpen}
+                aria-controls="campus-advanced-panel"
+                onClick={() => setAdvancedOpen((value) => !value)}
+                className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-surface-soft"
               >
-                {diagBusy === 'probe' ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Activity className="h-3.5 w-3.5" />}
-                诊断探活
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={runDiagnoseLogin}
-                disabled={diagBusy !== null}
-                data-testid="campus-diagnose-login"
-              >
-                {diagBusy === 'login' ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
-                试登诊断
-              </Button>
-              <span className="text-[11.5px] text-muted-soft">脱敏摘要 + 原始响应解码，不输出明文密码/账号</span>
-            </div>
-            <div className="mt-3" data-testid="campus-diagnostic-terminal">
-              <TerminalWindow
-                title="campus-diagnose.log"
-                status={<span>{diagBusy ? '诊断中…' : `共 ${diagLines.length} 行`}</span>}
-              >
-                {diagLines.length === 0 ? (
-                  <div className="text-[12.5px] text-on-dark-soft">
-                    点击「诊断探活」或「试登诊断」查看绑定网卡、no_proxy、HTTP 状态与脱敏试登结果。
+                <span className="flex min-w-0 items-center gap-2">
+                  <ChevronDown
+                    className={cn('h-4 w-4 shrink-0 text-muted transition-transform', advancedOpen ? 'rotate-0' : '-rotate-90')}
+                  />
+                  <span className="type-caption text-ink">高级网络选项</span>
+                  <span className="truncate text-[11.5px] text-muted-soft">探活地址 · 绑定校园网网卡 · 诊断沙箱</span>
+                </span>
+                <span className="shrink-0 text-[11.5px] text-muted">{advancedOpen ? '收起' : '展开'}</span>
+              </button>
+
+              {advancedOpen && (
+                <div id="campus-advanced-panel" className="mt-3 space-y-3">
+                  <div className="grid grid-cols-2 gap-4">
+                    <Field label="探活地址" htmlFor="campus-probe-url" hint="204 在线 / 302 门户劫持 / 超时离线">
+                      <Select
+                        id="campus-probe-url"
+                        data-testid="campus-probe-url"
+                        value={netSettings.probeUrl}
+                        onChange={(e) => saveNetSettings({ probeUrl: e.target.value })}
+                        disabled={netBusy}
+                      >
+                        {probeList.map((p) => (
+                          <option key={p.id} value={p.url}>
+                            {p.name} · {p.url}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <div>
+                      <Field label="绑定校园网网卡" htmlFor="campus-nic-select" hint="推荐选择学校有线/Wi-Fi 物理网卡；网卡断开时直接判离线">
+                        <Select
+                          id="campus-nic-select"
+                          data-testid="campus-nic-select"
+                          value={netSettings.boundInterface ?? ''}
+                          onChange={(e) => saveNetSettings({ boundInterface: e.target.value || null })}
+                          disabled={netBusy}
+                        >
+                          <option value="">自动选择</option>
+                          {adapters.map((a) => (
+                            <option key={a.friendlyName} value={a.friendlyName}>
+                              {a.friendlyName} · {a.ipv4 || '无 IPv4'} · {a.isUp ? '已连接' : '已断开'}
+                              {a.isRndis ? ' · RNDIS 共享' : a.isVirtual ? ' · 虚拟网卡' : a.recommended ? ' · 推荐' : ''}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <p className="mt-1.5 text-[11.5px] text-muted-soft">仅在同时连手机热点或多网卡时需手动指定</p>
+                    </div>
                   </div>
-                ) : (
-                  <div className="space-y-1 text-[12px]">
-                    {diagLines.map((line, i) => (
-                      <div key={i} className="whitespace-pre-wrap break-all text-on-dark">
-                        {line}
-                      </div>
-                    ))}
+                  {netSettings.boundInterface && (!boundAdapter || !boundAdapter.isUp) && (
+                    <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-warning">
+                      {boundAdapter
+                        ? `绑定的网卡「${netSettings.boundInterface}」当前未连接，探活与认证将直接判离线（不会串走手机共享网关）。`
+                        : `未找到绑定的网卡「${netSettings.boundInterface}」，将安全离线降级。`}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={runDiagnoseProbe}
+                      disabled={diagBusy !== null}
+                      data-testid="campus-diagnose-probe"
+                    >
+                      {diagBusy === 'probe' ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Activity className="h-3.5 w-3.5" />}
+                      诊断探活
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={runDiagnoseLogin}
+                      disabled={diagBusy !== null}
+                      data-testid="campus-diagnose-login"
+                    >
+                      {diagBusy === 'login' ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+                      试登诊断
+                    </Button>
+                    <span className="text-[11.5px] text-muted-soft">脱敏摘要 + 原始响应解码，不输出明文密码/账号</span>
                   </div>
-                )}
-              </TerminalWindow>
+                  <div data-testid="campus-diagnostic-terminal">
+                    <TerminalWindow
+                      title="campus-diagnose.log"
+                      status={<span>{diagBusy ? '诊断中…' : `共 ${diagLines.length} 行`}</span>}
+                    >
+                      {diagLines.length === 0 ? (
+                        <div className="text-[12.5px] text-on-dark-soft">
+                          点击「诊断探活」或「试登诊断」查看绑定网卡、no_proxy、HTTP 状态与脱敏试登结果。
+                        </div>
+                      ) : (
+                        <div className="space-y-1 text-[12px]">
+                          {diagLines.map((line, i) => (
+                            <div key={i} className="whitespace-pre-wrap break-all text-on-dark">
+                              {line}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </TerminalWindow>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1190,7 +1251,7 @@ export function CampusAuth() {
             <h2 className="type-title-sm text-ink">连接详情</h2>
           </div>
           <dl className="mt-3 divide-y divide-hairline-soft text-[12.5px]">
-            {CONNECTION_ROWS.map(([k, v]) => (
+            {connectionRows.map(([k, v]) => (
               <div key={k} className="flex items-center justify-between gap-3 py-2 first:pt-0">
                 <dt className="shrink-0 text-muted">{k}</dt>
                 <dd className="truncate text-right text-ink">{v}</dd>

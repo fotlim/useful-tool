@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
+  ArchiveRestore,
   Bookmark,
   Check,
   CircleAlert,
   CircleCheck,
+  ExternalLink,
+  FileDown,
   Layers,
+  Pin,
+  PinOff,
   RefreshCw,
   Search,
   Sparkles,
@@ -15,29 +20,42 @@ import {
   Button,
   Card,
   Input,
+  Modal,
   PageHeader,
   Progress,
   Tabs,
   cn,
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
+import {
+  bridge,
+  isTauri,
+  type BookmarkBackupInfo,
+  type BookmarkEntry,
+  type BookmarkScanProgress,
+  type BookmarkScanSummary,
+  type BookmarkSource,
+  type PinnedBookmark,
+} from '../../lib/bridge'
 
-type BookmarkStatus = 'ok' | '404' | 'timeout'
-type BookmarkSource = 'Chrome' | 'Edge' | 'Firefox'
+type BookmarkStatus = 'ok' | '404' | 'timeout' | 'redirect' | 'dead' | 'restricted' | 'unknown'
 
 interface BookmarkItem {
-  id: number
+  id: number | string
   title: string
   url: string
   folder: string
   status: BookmarkStatus
-  source: BookmarkSource
+  source: string
   duplicate?: boolean
+  sourceId?: string
+  pinned?: boolean
+  httpStatus?: number | null
 }
 
 interface BrowserSource {
   id: string
-  name: BookmarkSource
+  name: string
   count: number
   meta: string
   path: string
@@ -113,6 +131,67 @@ const CATEGORIES = [
   { name: '未分类', count: 1014 },
 ]
 
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    return String((error as { message: unknown }).message)
+  }
+  return String(error ?? '未知错误')
+}
+
+function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let value = bytes
+  let index = 0
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024
+    index += 1
+  }
+  return `${index === 0 ? Math.round(value) : value.toFixed(1)} ${units[index]}`
+}
+
+function domainOf(url: string): string {
+  try {
+    return new URL(url).hostname
+  } catch {
+    return url
+  }
+}
+
+function mapSource(source: BookmarkSource): BrowserSource {
+  return {
+    id: source.id,
+    name: source.browser || source.name,
+    count: source.count,
+    meta: source.profile || source.kind,
+    path: source.path,
+    enabled: source.exists,
+  }
+}
+
+function mapEntry(entry: BookmarkEntry): BookmarkItem {
+  const status: BookmarkStatus =
+    entry.status === 'ok' ||
+    entry.status === 'redirect' ||
+    entry.status === 'dead' ||
+    entry.status === 'restricted'
+      ? entry.status
+      : 'unknown'
+  return {
+    id: entry.id,
+    title: entry.title || entry.url,
+    url: entry.url,
+    folder: entry.folder || '未分类',
+    status,
+    source: entry.source,
+    duplicate: entry.duplicate,
+    sourceId: entry.sourceId,
+    pinned: entry.pinned,
+    httpStatus: entry.httpStatus ?? null,
+  }
+}
+
 function CheckSquare({
   checked,
   onToggle,
@@ -150,10 +229,38 @@ function StatusBadge({ status }: { status: BookmarkStatus }) {
       </Badge>
     )
   }
+  if (status === 'redirect') {
+    return (
+      <Badge tone="teal" dot>
+        重定向
+      </Badge>
+    )
+  }
+  if (status === 'restricted') {
+    return (
+      <Badge tone="warning" dot>
+        受限
+      </Badge>
+    )
+  }
+  if (status === 'dead') {
+    return (
+      <Badge tone="error" dot>
+        失效
+      </Badge>
+    )
+  }
   if (status === '404') {
     return (
       <Badge tone="error" dot>
         404
+      </Badge>
+    )
+  }
+  if (status === 'unknown') {
+    return (
+      <Badge tone="outline" dot>
+        未检测
       </Badge>
     )
   }
@@ -166,45 +273,168 @@ function StatusBadge({ status }: { status: BookmarkStatus }) {
 
 export function Bookmarks() {
   const { toast } = useApp()
-  const [sources, setSources] = useState<BrowserSource[]>(INITIAL_SOURCES)
+  const tauri = isTauri()
+  const [sources, setSources] = useState<BrowserSource[]>(() => (isTauri() ? [] : INITIAL_SOURCES))
+  const [items, setItems] = useState<BookmarkItem[]>(() => (isTauri() ? [] : BOOKMARKS))
   const [scanning, setScanning] = useState(false)
   const [scanProgress, setScanProgress] = useState(0)
+  const [scanDetail, setScanDetail] = useState<{ scanned: number; total: number; currentUrl?: string } | null>(null)
+  const [summary, setSummary] = useState<BookmarkScanSummary | null>(null)
   const [tab, setTab] = useState('all')
   const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState<Set<number>>(new Set())
-  const [removedIds, setRemovedIds] = useState<Set<number>>(new Set())
+  const [selected, setSelected] = useState<Set<number | string>>(new Set())
+  const [removedIds, setRemovedIds] = useState<Set<number | string>>(new Set())
+  const [pinned, setPinned] = useState<PinnedBookmark[]>([])
+  const [backups, setBackups] = useState<BookmarkBackupInfo[]>([])
+  const [backupOpen, setBackupOpen] = useState(false)
+  const [backupLoading, setBackupLoading] = useState(false)
+  const [exporting, setExporting] = useState(false)
 
   const selectedSources = sources.filter((s) => s.enabled)
   const selectedTotal = selectedSources.reduce((sum, s) => sum + s.count, 0)
   const stats = useMemo(() => {
+    if (tauri) {
+      const total = summary?.total ?? items.length
+      const ok = summary
+        ? summary.ok + summary.redirect
+        : items.filter((item) => item.status === 'ok' || item.status === 'redirect').length
+      const dead = summary
+        ? summary.dead + summary.restricted
+        : items.filter(
+            (item) =>
+              item.status === 'dead' ||
+              item.status === 'restricted' ||
+              item.status === '404' ||
+              item.status === 'timeout',
+          ).length
+      const dup = summary?.duplicates ?? items.filter((item) => item.duplicate).length
+      return { total, dead, dup, ok }
+    }
     const total = selectedTotal
     const dead = Math.round((total * 37) / 2847)
     const dup = Math.round((total * 128) / 2847)
     return { total, dead, dup, ok: total - dead }
-  }, [selectedTotal])
+  }, [selectedTotal, tauri, summary, items])
+
+  const refreshItems = async () => {
+    const entries = await bridge.bookmarks.getItems()
+    setItems(entries.map(mapEntry))
+    return entries
+  }
+
+  const reloadAll = async () => {
+    const [found, entries] = await Promise.all([bridge.bookmarks.discoverSources(), bridge.bookmarks.load()])
+    setSources(found.map(mapSource))
+    setItems(entries.map(mapEntry))
+    setSummary(null)
+  }
+
+  useEffect(() => {
+    if (!tauri) return
+    let cancelled = false
+    const unsubs: Array<() => void> = []
+    const register = (pending: Promise<() => void>) => {
+      void pending
+        .then((off) => {
+          if (cancelled) off()
+          else unsubs.push(off)
+        })
+        .catch(() => undefined)
+    }
+
+    register(
+      bridge.bookmarks.onScanProgress((progress: BookmarkScanProgress) => {
+        if (cancelled) return
+        setScanProgress(progress.total > 0 ? Math.round((progress.scanned / progress.total) * 100) : 0)
+        setScanDetail({ scanned: progress.scanned, total: progress.total, currentUrl: progress.currentUrl ?? undefined })
+        if (!progress.done) setScanning(true)
+      }),
+    )
+    register(
+      bridge.bookmarks.onPinned((pins) => {
+        if (!cancelled) setPinned(pins)
+      }),
+    )
+
+    void (async () => {
+      try {
+        const found = await bridge.bookmarks.discoverSources()
+        if (!cancelled) setSources(found.map(mapSource))
+      } catch (err) {
+        if (!cancelled) toast(`读取书签来源失败：${errorText(err)}`, 'error')
+      }
+      try {
+        let entries = await bridge.bookmarks.getItems()
+        if (entries.length === 0) entries = await bridge.bookmarks.load()
+        if (!cancelled) setItems(entries.map(mapEntry))
+      } catch {
+        /* 尚未加载书签 */
+      }
+      try {
+        const lastSummary = await bridge.bookmarks.getScanSummary()
+        if (!cancelled && lastSummary) setSummary(lastSummary)
+      } catch {
+        /* 尚未扫描 */
+      }
+      try {
+        const pins = await bridge.bookmarks.getPinned()
+        if (!cancelled) setPinned(pins)
+      } catch {
+        /* 置顶不可用 */
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      for (const off of unsubs) off()
+    }
+  }, [tauri, toast])
 
   const toggleSource = (id: string) => {
     setSources((prev) => prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)))
   }
 
   useEffect(() => {
-    if (!scanning) return
+    if (!scanning || tauri) return
     const timer = window.setInterval(() => {
       setScanProgress((p) => Math.min(100, p + 2))
     }, 30)
     return () => window.clearInterval(timer)
-  }, [scanning])
+  }, [scanning, tauri])
 
   useEffect(() => {
-    if (scanning && scanProgress >= 100) {
+    if (!tauri && scanning && scanProgress >= 100) {
       setScanning(false)
       toast(`扫描完成 · 共 ${stats.total} 条书签：可用 ${stats.ok}，失效 ${stats.dead}，重复 ${stats.dup}`, 'success')
     }
-  }, [scanning, scanProgress, stats, toast])
+  }, [scanning, scanProgress, stats, toast, tauri])
 
   const startScan = () => {
     if (selectedSources.length === 0) {
       toast('请至少选择一个浏览器来源', 'warning')
+      return
+    }
+    if (tauri) {
+      setScanProgress(0)
+      setScanDetail({ scanned: 0, total: selectedTotal })
+      setScanning(true)
+      toast(`开始扫描 ${selectedSources.map((s) => s.name).join(' / ')} · ${selectedTotal} 条书签`, 'info')
+      void (async () => {
+        try {
+          const result = await bridge.bookmarks.startScan({ sourceIds: selectedSources.map((s) => s.id) })
+          setSummary(result)
+          setScanProgress(100)
+          setScanning(false)
+          await refreshItems()
+          toast(
+            `扫描完成 · 共 ${result.total} 条书签：可用 ${result.ok + result.redirect}，失效 ${result.dead + result.restricted}，重复 ${result.duplicates}`,
+            'success',
+          )
+        } catch (err) {
+          setScanning(false)
+          toast(`扫描失败：${errorText(err)}`, 'error')
+        }
+      })()
       return
     }
     setScanProgress(0)
@@ -212,10 +442,10 @@ export function Bookmarks() {
     toast(`开始扫描 ${selectedSources.map((s) => s.name).join(' / ')} · ${selectedTotal} 条书签`, 'info')
   }
 
-  const baseList = useMemo(() => BOOKMARKS.filter((b) => !removedIds.has(b.id)), [removedIds])
+  const baseList = useMemo(() => items.filter((b) => !removedIds.has(b.id)), [items, removedIds])
   const visibleBookmarks = useMemo(() => {
     let list = baseList
-    if (tab === 'dead') list = list.filter((b) => b.status !== 'ok')
+    if (tab === 'dead') list = list.filter((b) => b.status !== 'ok' && b.status !== 'redirect' && b.status !== 'unknown')
     if (tab === 'dupes') list = list.filter((b) => b.duplicate)
     const q = query.trim().toLowerCase()
     if (q) list = list.filter((b) => `${b.title} ${b.url} ${b.folder} ${b.source}`.toLowerCase().includes(q))
@@ -224,7 +454,7 @@ export function Bookmarks() {
 
   const allVisibleChecked = visibleBookmarks.length > 0 && visibleBookmarks.every((b) => selected.has(b.id))
 
-  const toggleSelected = (id: number) => {
+  const toggleSelected = (id: number | string) => {
     setSelected((prev) => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
@@ -247,11 +477,154 @@ export function Bookmarks() {
       toast('请先勾选要清理的书签', 'warning')
       return
     }
+    if (tauri) {
+      const grouped = new Map<string, { sourceName: string; ids: string[] }>()
+      for (const id of Array.from(selected)) {
+        const item = items.find((entry) => String(entry.id) === String(id))
+        if (!item?.sourceId) continue
+        const bucket = grouped.get(item.sourceId) ?? { sourceName: item.source, ids: [] }
+        bucket.ids.push(String(item.id))
+        grouped.set(item.sourceId, bucket)
+      }
+      if (grouped.size === 0) {
+        toast('选中的书签缺少来源信息，请刷新后重试', 'warning')
+        return
+      }
+      void (async () => {
+        let removed = 0
+        let blocked = 0
+        for (const [sourceId, bucket] of Array.from(grouped.entries())) {
+          try {
+            const result = await bridge.bookmarks.cleanSelected({ sourceId, bookmarkIds: bucket.ids })
+            removed += result.removed
+          } catch (err) {
+            const message = errorText(err)
+            if (message.includes('E_BROWSER_RUNNING')) {
+              blocked += 1
+              toast(`「${bucket.sourceName}」正在运行，无法清理：请先关闭浏览器后重试`, 'warning')
+            } else {
+              toast(`清理「${bucket.sourceName}」失败：${message}`, 'error')
+            }
+          }
+        }
+        try {
+          await refreshItems()
+        } catch {
+          /* 忽略刷新失败 */
+        }
+        if (removed > 0) {
+          setSelected(new Set<number | string>())
+          setSummary(null)
+          toast(`已清理 ${removed} 条书签 · 已自动备份`, 'success')
+        } else if (blocked > 0) {
+          toast('未清理任何书签：请先关闭浏览器再重试', 'warning')
+        }
+      })()
+      return
+    }
     const ids = Array.from(selected)
     setRemovedIds((prev) => new Set([...prev, ...ids]))
-    setSelected(new Set())
+    setSelected(new Set<number | string>())
     toast(`已清理 ${ids.length} 条书签 · 已从浏览器书签中移除`, 'success')
   }
+
+  const openBookmark = (item: BookmarkItem) => {
+    if (!tauri) {
+      toast('已在浏览器打开书签（原型演示）', 'info')
+      return
+    }
+    void bridge.bookmarks
+      .openUrl(item.url)
+      .then(() => toast('已在默认浏览器打开书签', 'info'))
+      .catch((err) => toast(`打开书签失败：${errorText(err)}`, 'error'))
+  }
+
+  const isPinnedItem = (item: BookmarkItem) =>
+    pinned.some((pin) => pin.id === String(item.id)) || Boolean(item.pinned)
+
+  const togglePin = (item: BookmarkItem) => {
+    if (!tauri) {
+      toast('置顶书签仅在桌面版可用', 'info')
+      return
+    }
+    const bookmark: PinnedBookmark = {
+      id: String(item.id),
+      title: item.title,
+      url: item.url,
+      domain: domainOf(item.url),
+      addedAtMs: Date.now(),
+    }
+    void bridge.bookmarks
+      .togglePinned(bookmark)
+      .then((pins) => {
+        setPinned(pins)
+        toast(isPinnedItem(item) ? '已取消置顶' : '已置顶书签', 'success')
+      })
+      .catch((err) => toast(`更新置顶失败：${errorText(err)}`, 'error'))
+  }
+
+  const removePinned = (pin: PinnedBookmark) => {
+    void bridge.bookmarks
+      .togglePinned(pin)
+      .then((pins) => {
+        setPinned(pins)
+        toast('已取消置顶', 'info')
+      })
+      .catch((err) => toast(`更新置顶失败：${errorText(err)}`, 'error'))
+  }
+
+  const openPinned = (pin: PinnedBookmark) => {
+    void bridge.bookmarks
+      .openUrl(pin.url)
+      .then(() => toast('已在默认浏览器打开书签', 'info'))
+      .catch((err) => toast(`打开书签失败：${errorText(err)}`, 'error'))
+  }
+
+  const openBackupDialog = () => {
+    setBackupOpen(true)
+    setBackupLoading(true)
+    void bridge.bookmarks
+      .listBackups()
+      .then(setBackups)
+      .catch((err) => toast(`读取备份失败：${errorText(err)}`, 'error'))
+      .finally(() => setBackupLoading(false))
+  }
+
+  const restoreBackup = (backup: BookmarkBackupInfo) => {
+    void bridge.bookmarks
+      .restoreBackup(backup.path)
+      .then(async () => {
+        toast(`已恢复备份：${backup.fileName}`, 'success')
+        await reloadAll()
+        setBackupOpen(false)
+      })
+      .catch((err) => toast(`恢复备份失败：${errorText(err)}`, 'error'))
+  }
+
+  const exportHtml = () => {
+    if (!tauri) {
+      toast('导出 HTML 仅在桌面版可用', 'info')
+      return
+    }
+    setExporting(true)
+    void bridge.bookmarks
+      .exportHtml({})
+      .then((path) => toast(`已导出书签 HTML：${path}`, 'success'))
+      .catch((err) => toast(`导出失败：${errorText(err)}`, 'error'))
+      .finally(() => setExporting(false))
+  }
+
+  const categoryList = useMemo(() => {
+    if (!tauri) return CATEGORIES
+    const counts = new Map<string, number>()
+    for (const item of items) {
+      const name = item.folder.trim() || '未分类'
+      counts.set(name, (counts.get(name) ?? 0) + 1)
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count)
+  }, [tauri, items])
 
   const tabItems = [
     { id: 'all', label: '全部书签', count: stats.total },
@@ -267,14 +640,33 @@ export function Bookmarks() {
         title="书签管理"
         description="统一扫描 Chrome、Edge、Firefox 的本地书签，找出死链与重复项，再按主题重新整理。"
         actions={
-          <Badge tone="outline" className="h-10 px-4">
-            只读扫描 · 不改浏览器数据
-          </Badge>
+          <>
+            {tauri && (
+              <>
+                <Button variant="secondary" onClick={openBackupDialog}>
+                  <ArchiveRestore className="h-4 w-4" />
+                  备份恢复
+                </Button>
+                <Button variant="secondary" onClick={exportHtml} disabled={exporting}>
+                  <FileDown className="h-4 w-4" />
+                  {exporting ? '导出中…' : '导出 HTML'}
+                </Button>
+              </>
+            )}
+            <Badge tone="outline" className="h-10 px-4">
+              {tauri ? '扫描只读 · 清理会写回' : '只读扫描 · 不改浏览器数据'}
+            </Badge>
+          </>
         }
       />
 
       <section className="grid grid-cols-12 items-stretch gap-4">
         <div className="col-span-8 grid grid-cols-3 gap-3">
+          {tauri && sources.length === 0 && (
+            <p className="col-span-3 rounded-lg border border-dashed border-hairline px-4 py-6 text-center text-[12.5px] text-muted">
+              未发现可用的浏览器书签文件。请确认 Chrome / Edge / Firefox 至少使用过一次。
+            </p>
+          )}
           {sources.map((s) => (
             <Card
               key={s.id}
@@ -287,7 +679,7 @@ export function Bookmarks() {
               <div className="flex items-start justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-card text-[15px] font-semibold text-ink">
-                    {s.name[0]}
+                    {(s.name || '?')[0]}
                   </span>
                   <div className="min-w-0">
                     <div className="type-title-sm text-ink">{s.name}</div>
@@ -308,7 +700,7 @@ export function Bookmarks() {
                 {s.path}
               </p>
               <div className="mt-auto flex items-center justify-between pt-2 text-[11px] text-muted-soft">
-                <span>上次同步 12 分钟前</span>
+                <span>{tauri ? (s.enabled ? '本地浏览器数据' : '未找到书签文件') : '上次同步 12 分钟前'}</span>
                 <span className={s.enabled ? 'text-primary' : undefined}>{s.enabled ? '已选择' : '未选择'}</span>
               </div>
             </Card>
@@ -337,7 +729,8 @@ export function Bookmarks() {
                 </div>
                 <Progress value={scanProgress} className="mt-2" />
                 <div className="ut-tnum mt-1 text-[11px] text-muted-soft">
-                  已检查 {Math.round((selectedTotal * scanProgress) / 100)} / {selectedTotal} 条链接
+                  已检查 {scanDetail ? scanDetail.scanned : Math.round((selectedTotal * scanProgress) / 100)} /{' '}
+                  {scanDetail ? scanDetail.total : selectedTotal} 条链接
                 </div>
               </div>
             ) : (
@@ -352,10 +745,55 @@ export function Bookmarks() {
               <RefreshCw className={cn('h-4 w-4', scanning && 'animate-spin')} />
               {scanning ? '正在扫描…' : '开始扫描'}
             </Button>
-            <p className="mt-2 text-center text-[11px] text-muted-soft">上次扫描：今天 09:42 · 用时 1.6 秒</p>
+            <p className="mt-2 text-center text-[11px] text-muted-soft">
+              {tauri
+                ? summary
+                  ? `上次扫描：${summary.total} 条 · 用时 ${(summary.elapsedMs / 1000).toFixed(1)} 秒`
+                  : '尚未扫描'
+                : '上次扫描：今天 09:42 · 用时 1.6 秒'}
+            </p>
           </div>
         </Card>
       </section>
+
+      {tauri && pinned.length > 0 && (
+        <section className="mt-4" aria-label="置顶书签">
+          <Card className="p-4">
+            <div className="flex items-center gap-2">
+              <Pin className="h-4 w-4 text-muted" />
+              <h2 className="type-title-sm text-ink">置顶书签</h2>
+              <Badge>{pinned.length}</Badge>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {pinned.map((pin) => (
+                <div
+                  key={pin.id}
+                  className="flex items-center gap-1 rounded-pill border border-hairline bg-canvas py-1 pl-3 pr-1.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => openPinned(pin)}
+                    className="flex min-w-0 items-center gap-2 text-[12.5px] text-ink hover:text-primary"
+                    title={pin.url}
+                  >
+                    <span className="max-w-[220px] truncate">{pin.title}</span>
+                    <span className="text-[11px] text-muted-soft">{pin.domain}</span>
+                    <ExternalLink className="h-3 w-3 shrink-0 text-muted-soft" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`取消置顶 ${pin.title}`}
+                    onClick={() => removePinned(pin)}
+                    className="rounded-full p-1 text-muted-soft hover:bg-surface-soft hover:text-error"
+                  >
+                    <PinOff className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </Card>
+        </section>
+      )}
 
       <section className="mt-4 grid grid-cols-4 gap-4" aria-label="扫描结果">
         <Card className="flex items-start gap-4 px-5 py-4">
@@ -377,6 +815,7 @@ export function Bookmarks() {
             <div className="ut-tnum type-display-sm text-ink">{stats.ok}</div>
             <div className="text-[11.5px] text-muted-soft">
               {stats.total > 0 ? ((stats.ok / stats.total) * 100).toFixed(1) : '0.0'}% 可正常访问
+              {tauri ? '（含重定向）' : ''}
             </div>
           </div>
         </Card>
@@ -387,7 +826,7 @@ export function Bookmarks() {
           <div>
             <div className="type-caption-upper text-muted">失效</div>
             <div className="ut-tnum type-display-sm text-ink">{stats.dead}</div>
-            <div className="text-[11.5px] text-muted-soft">404 · 超时</div>
+            <div className="text-[11.5px] text-muted-soft">{tauri ? '死链 · 受限' : '404 · 超时'}</div>
           </div>
         </Card>
         <Card className="flex items-start gap-4 px-5 py-4">
@@ -431,20 +870,27 @@ export function Bookmarks() {
               <div>
                 <h3 className="type-title-md text-ink">分类整理</h3>
                 <p className="mt-1 text-[12.5px] text-muted">
-                  按域名与标题关键词自动归类 · 8 个分类 · 已归类 1833 条，未分类 1014 条。
+                  {tauri
+                    ? `按浏览器书签文件夹归类 · ${categoryList.length} 个分类 · 共 ${items.length} 条书签。`
+                    : '按域名与标题关键词自动归类 · 8 个分类 · 已归类 1833 条，未分类 1014 条。'}
                 </p>
               </div>
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => toast('已按分类建议整理 1014 条未分类书签', 'success')}
+                onClick={() =>
+                  toast(
+                    tauri ? '分类整理为只读预览，不会写回浏览器书签' : '已按分类建议整理 1014 条未分类书签',
+                    tauri ? 'info' : 'success',
+                  )
+                }
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 一键归类
               </Button>
             </div>
             <div className="mt-5 flex flex-wrap gap-2.5">
-              {CATEGORIES.map((c) => (
+              {categoryList.map((c) => (
                 <button
                   key={c.name}
                   type="button"
@@ -458,13 +904,13 @@ export function Bookmarks() {
               ))}
             </div>
             <div className="mt-5 grid grid-cols-4 gap-3">
-              {CATEGORIES.slice(0, 4).map((c) => (
+              {categoryList.slice(0, 4).map((c) => (
                 <div key={c.name} className="rounded-md border border-hairline-soft bg-surface-soft px-3 py-2.5">
                   <div className="flex items-center justify-between text-[12.5px] text-ink">
                     <span>{c.name}</span>
                     <span className="ut-tnum text-muted">{c.count}</span>
                   </div>
-                  <Progress value={Math.round((c.count / 2847) * 100)} className="mt-2" height={4} />
+                  <Progress value={Math.round((c.count / (tauri ? stats.total || 1 : 2847)) * 100)} className="mt-2" height={4} />
                 </div>
               ))}
             </div>
@@ -513,11 +959,32 @@ export function Bookmarks() {
                     </td>
                     <td className="px-3 py-2.5">
                       <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate text-[13px] text-ink">{b.title}</span>
+                        {tauri ? (
+                          <button
+                            type="button"
+                            onClick={() => openBookmark(b)}
+                            className="truncate text-left text-[13px] text-ink hover:text-primary"
+                            title={b.url}
+                          >
+                            {b.title}
+                          </button>
+                        ) : (
+                          <span className="truncate text-[13px] text-ink">{b.title}</span>
+                        )}
                         {b.duplicate && (
                           <span className="shrink-0 rounded-pill border border-hairline px-2 py-0.5 text-[10px] text-muted">
                             重复
                           </span>
+                        )}
+                        {tauri && (
+                          <button
+                            type="button"
+                            aria-label={`${isPinnedItem(b) ? '取消置顶' : '置顶'} ${b.title}`}
+                            onClick={() => togglePin(b)}
+                            className="shrink-0 rounded p-0.5 text-muted-soft hover:bg-surface-soft hover:text-primary"
+                          >
+                            {isPinnedItem(b) ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                          </button>
                         )}
                       </div>
                     </td>
@@ -545,15 +1012,65 @@ export function Bookmarks() {
             </table>
             <div className="flex items-center justify-between border-t border-hairline-soft px-5 py-2.5 text-[12px] text-muted">
               <span>
-                显示 {visibleBookmarks.length} 条示例 · 共 {stats.total} 条书签
+                显示 {visibleBookmarks.length} 条{tauri ? '' : '示例'} · 共 {stats.total} 条书签
               </span>
               <span className="text-muted-soft">
-                {tab === 'dead' ? '404 与超时的链接' : tab === 'dupes' ? 'URL 归一化后重复' : '按最近访问排序'}
+                {tab === 'dead'
+                  ? tauri
+                    ? '死链 · 受限'
+                    : '404 与超时的链接'
+                  : tab === 'dupes'
+                    ? 'URL 归一化后重复'
+                    : tauri
+                      ? '按浏览器书签顺序'
+                      : '按最近访问排序'}
               </span>
             </div>
           </>
         )}
       </Card>
+
+      {tauri && (
+        <Modal
+          open={backupOpen}
+          onClose={() => setBackupOpen(false)}
+          title="书签备份"
+          description="清理书签前会自动备份原始文件；可在这里恢复到任意备份点。"
+          width={680}
+          footer={
+            <Button variant="secondary" onClick={() => setBackupOpen(false)}>
+              关闭
+            </Button>
+          }
+        >
+          {backupLoading ? (
+            <p className="text-[13px] text-muted">正在读取备份…</p>
+          ) : backups.length === 0 ? (
+            <p className="text-[13px] text-muted">暂无备份。执行一次清理后会自动生成备份。</p>
+          ) : (
+            <div className="space-y-2">
+              {backups.map((backup) => (
+                <div
+                  key={backup.path}
+                  className="flex items-center justify-between gap-3 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-[13px] text-ink">{backup.fileName}</div>
+                    <div className="truncate text-[11.5px] text-muted-soft">
+                      {backup.browser} · {backup.profile} · {new Date(backup.timestampMs).toLocaleString()} ·{' '}
+                      {formatSize(backup.sizeBytes)}
+                    </div>
+                  </div>
+                  <Button variant="secondary" size="sm" onClick={() => restoreBackup(backup)}>
+                    <ArchiveRestore className="h-3.5 w-3.5" />
+                    恢复
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Modal>
+      )}
     </>
   )
 }

@@ -11,11 +11,11 @@ Phase 2 的候选无头引擎，通过独立进程 / HTTP 本地 API 隔离调�
 |---|---|---|---|
 | mihomo (Clash.Meta) | https://github.com/MetaCubeX/mihomo | GPL-3.0 | 独立进程 + 本地 Clash REST 控制 API；不静态链接、不复制源码 |
 | aria2 | https://github.com/aria2/aria2 | GPL-2.0-or-later | 独立 `aria2c.exe` + JSON-RPC (127.0.0.1:6800)；不链接 libaria2 |
-| **OpenList** | https://github.com/OpenListTeam/OpenList | **AGPL-3.0** | **独立可执行进程只经 localhost HTTP API 通信，见 §2** |
+| **OpenList v4.2.10** | https://github.com/OpenListTeam/OpenList | **AGPL-3.0** | **独立可执行进程只经 localhost HTTP API 通信，见 §2** |
 | yt-dlp | https://github.com/yt-dlp/yt-dlp | Unlicense | 独立 CLI 子进程（stdout JSON / 进度） |
 | ncmdump | https://github.com/taurusxin/ncmdump | MIT | 独立 CLI 子进程，文件由本地传给其参数 |
 | FFmpeg | https://www.ffmpeg.org / https://github.com/BtbN/FFmpeg-Builds | LGPL-2.1-or-later（具体构建可能含 GPL 组件） | 仅重型按需下载的独立 `ffmpeg.exe`，经命令行调用；分发时随附对应构建 LICENSE |
-| Pandoc | https://github.com/jgm/pandoc | GPL-2.0-or-later | 仅重型按需下载的独立 `pandoc.exe`，命令行调用 |
+| Pandoc 3.15 | https://github.com/jgm/pandoc | GPL-2.0-or-later | 仅重型按需下载的独立 `pandoc.exe`，命令行调用 |
 | TranslucentTB（可选扩展，Phase 1.8 登记） | https://github.com/TranslucentTB/TranslucentTB | GPL-3.0 | **可选扩展预留，见 §2A**：独立 `TranslucentTB.exe`，独立进程隔离，仅对应插件启用时按需下载；不静态/动态链接 |
 
 > 以上许可证名称是对上游项目的概述，不构成法律意见；发布前以每个下载版本自带的
@@ -28,7 +28,7 @@ Phase 2 的候选无头引擎，通过独立进程 / HTTP 本地 API 隔离调�
 1. **不静态/动态链接**：`src-tauri` 不依赖 OpenList 的源码 crate、不 `include!` 其源码、不复制其任何源码到本仓库。
 2. **独立进程**：OpenList 只以官方发布的独立 `openlist.exe` 运行，启动参数为本地回环监听 `127.0.0.1:5244`；由 `src-tauri/src/sidecar.rs` 的 Job Object 管理生命周期。
 3. **仅 HTTP API 互调**：前端/宿主通过本地 HTTP（`http://127.0.0.1:5244`）访问 OpenList 的公开 API；不修改其进程内存、不做函数级调用。
-4. **许可证随附**：用户首次下载 `openlist.exe` 时，组件管理器会同时下载并保存其 `LICENSE` 原文到 `bin/OpenList/LICENSE`；`THIRD_PARTY_NOTICES` 保留上游链接与版本。
+4. **许可证随附**：用户首次下载 `openlist.exe` 时，组件管理器会同时下载并保存其 `LICENSE` 原文到 `<componentRoot>/openlist/LICENSE`（默认即 `bin/openlist/LICENSE`）；`THIRD_PARTY_NOTICES` 保留上游链接与版本。
 5. **分发义务**：若将来对 OpenList 做了修改，必须按其 AGPL-3.0 提供对应源码与修改说明；当前 Phase 1 没有做任何修改。
 6. 若把 OpenList 源码、头文件或修改版纳入本仓库，视为违规改动，需先经许可评审。
 

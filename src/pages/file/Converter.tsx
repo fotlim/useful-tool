@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   CheckCircle2,
+  CircleAlert,
   Download,
   FileAudio,
   FileImage,
@@ -32,9 +33,17 @@ import {
 } from '../../components/ui'
 import { useApp } from '../../lib/app-context'
 import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
+import {
+  bridge,
+  isTauri,
+  type ConvertRequest,
+  type ConvertTask,
+  type ConverterEngineStatus,
+  type ConverterFileInfo,
+} from '../../lib/bridge'
 
-type FileKind = 'image' | 'audio' | 'doc'
-type QueueStatus = 'pending' | 'converting' | 'done'
+type FileKind = 'image' | 'audio' | 'video' | 'doc' | 'data'
+type QueueStatus = 'pending' | 'converting' | 'done' | 'failed' | 'cancelled' | 'skipped'
 
 interface QueueItem {
   id: string
@@ -45,7 +54,23 @@ interface QueueItem {
   target: string
   status: QueueStatus
   progress: number
+  path?: string
+  outputPath?: string | null
+  suggestedTargets?: string[]
+  speedText?: string
+  etaSec?: number | null
+  error?: string | null
+  message?: string | null
+  sizeBytes?: number
 }
+
+interface EngineDownloadState {
+  status: 'idle' | 'downloading' | 'done' | 'error'
+  percent: number
+  message?: string
+}
+
+type EngineId = 'ffmpeg' | 'pandoc'
 
 const SAMPLE_FILES: Array<{ name: string; size: string; kind: FileKind; from: string; target: string }> = [
   { name: '屏幕截图-2026-12-24.png', size: '2.4 MB', kind: 'image', from: 'PNG', target: 'JPG' },
@@ -56,23 +81,279 @@ const SAMPLE_FILES: Array<{ name: string; size: string; kind: FileKind; from: st
 const FORMAT_OPTIONS: Record<FileKind, string[]> = {
   image: ['JPG', 'WebP', 'AVIF', 'BMP'],
   audio: ['MP3', 'WAV', 'FLAC', 'AAC', 'OGG'],
+  video: ['MP4', 'MKV', 'WebM', 'GIF'],
   doc: ['PDF', 'HTML', 'TXT', 'Markdown'],
+  data: ['JSON', 'YAML', 'TOML', 'CSV'],
 }
 
-const KIND_LABEL: Record<FileKind, string> = { image: '图片', audio: '音频', doc: '文档' }
+const KIND_LABEL: Record<FileKind, string> = {
+  image: '图片',
+  audio: '音频',
+  video: '视频',
+  doc: '文档',
+  data: '数据',
+}
+
+const ENGINE_META: Record<EngineId, { name: string; sizeLabel: string; description: string }> = {
+  ffmpeg: { name: 'FFmpeg', sizeLabel: '186 MB', description: '图片 / 音频 / 视频格式转换' },
+  pandoc: { name: 'Pandoc', sizeLabel: '44.1 MB', description: '文档格式转换' },
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    return String((error as { message: unknown }).message)
+  }
+  return String(error ?? '未知错误')
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let index = 0
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024
+    index += 1
+  }
+  const text = index === 0 || value >= 100 ? Math.round(value).toString() : value.toFixed(1)
+  return `${text} ${units[index]}`
+}
+
+function kindOf(raw: string): FileKind {
+  const value = raw.trim().toLowerCase()
+  if (value === 'image' || value === 'audio' || value === 'video' || value === 'doc' || value === 'data') {
+    return value
+  }
+  return 'doc'
+}
+
+function statusOf(raw: string): QueueStatus {
+  const value = raw.trim().toLowerCase()
+  if (
+    value === 'pending' ||
+    value === 'converting' ||
+    value === 'done' ||
+    value === 'failed' ||
+    value === 'cancelled' ||
+    value === 'skipped'
+  ) {
+    return value
+  }
+  return 'pending'
+}
+
+function mapConvertTask(task: ConvertTask): QueueItem {
+  return {
+    id: task.id,
+    name: task.fileName,
+    size: formatBytes(task.sizeBytes),
+    kind: kindOf(task.kind),
+    from: (task.fromFormat || '').toUpperCase() || '—',
+    target: (task.targetFormat || '').toUpperCase() || '—',
+    status: statusOf(task.status),
+    progress: Math.max(0, Math.min(100, Math.round(task.progress || 0))),
+    path: task.sourcePath,
+    outputPath: task.outputPath ?? null,
+    speedText: task.speedText || '',
+    etaSec: task.etaSec ?? null,
+    error: task.error ?? null,
+    message: task.message ?? null,
+    sizeBytes: task.sizeBytes,
+  }
+}
+
+function mapProbe(info: ConverterFileInfo): QueueItem {
+  const kind = kindOf(info.kind)
+  const suggested = info.suggestedTargets?.length ? info.suggestedTargets : FORMAT_OPTIONS[kind]
+  const from = (info.ext || '').toUpperCase()
+  const target = suggested.find((option) => option.toLowerCase() !== from.toLowerCase()) ?? suggested[0] ?? '—'
+  return {
+    id: `probe-${info.path}`,
+    name: info.name,
+    size: formatBytes(info.sizeBytes),
+    kind,
+    from,
+    target,
+    status: 'pending',
+    progress: 0,
+    path: info.path,
+    suggestedTargets: suggested,
+    sizeBytes: info.sizeBytes,
+  }
+}
+
+function upsertTask(prev: QueueItem[], task: ConvertTask): QueueItem[] {
+  const mapped = mapConvertTask(task)
+  const index = prev.findIndex((item) => item.id === mapped.id)
+  if (index === -1) return [...prev, mapped]
+  const next = [...prev]
+  next[index] = mapped
+  return next
+}
+
+function EngineCard({
+  engineId,
+  icon,
+  available,
+  version,
+  path,
+  download,
+  onDownload,
+}: {
+  engineId: EngineId
+  icon: ReactNode
+  available: boolean
+  version?: string | null
+  path?: string | null
+  download: EngineDownloadState
+  onDownload: () => void
+}) {
+  const meta = ENGINE_META[engineId]
+  const downloading = download.status === 'downloading'
+  return (
+    <Card
+      className={cn('p-4 transition-colors', !available && !downloading && 'cursor-pointer hover:bg-surface-soft')}
+      onClick={!available && !downloading ? onDownload : undefined}
+    >
+      <div className="flex items-start gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-card text-ink">{icon}</span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="type-title-sm text-ink">{meta.name}</span>
+            {downloading ? (
+              <Badge tone="warning" dot>
+                下载中
+              </Badge>
+            ) : available ? (
+              <Badge tone="success" dot>
+                已安装
+              </Badge>
+            ) : (
+              <Badge tone="warning" dot>
+                未安装
+              </Badge>
+            )}
+          </div>
+          <p className="mt-0.5 text-[12.5px] text-muted">
+            {available ? `${version || '已就绪'} · ${meta.sizeLabel}` : `${meta.description} · 按需下载 ${meta.sizeLabel}`}
+          </p>
+          {available && path && <p className="mt-0.5 truncate font-mono text-[10.5px] text-muted-soft">{path}</p>}
+          {!available && download.status === 'error' && (
+            <p className="mt-1 text-[11.5px] text-error">{download.message || '下载失败'}</p>
+          )}
+        </div>
+      </div>
+      {downloading && (
+        <>
+          <Progress value={download.percent} className="mt-3" />
+          <div className="mt-1.5 flex justify-between text-[11.5px] text-muted">
+            <span className="ut-tnum">{Math.round((parseFloat(meta.sizeLabel) * download.percent) / 100)} / {meta.sizeLabel}</span>
+            <span className="ut-tnum">{Math.round(download.percent)}%</span>
+          </div>
+        </>
+      )}
+      {!available && !downloading && (
+        <div className="mt-3 flex items-center justify-between">
+          <span className="text-[12px] text-muted">点击卡片下载引擎</span>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={(event) => {
+              event.stopPropagation()
+              onDownload()
+            }}
+          >
+            <Download className="h-3.5 w-3.5" />
+            下载 {meta.sizeLabel}
+          </Button>
+        </div>
+      )}
+    </Card>
+  )
+}
 
 export function Converter() {
-  const { toast } = useApp()
+  const { toast, config } = useApp()
+  const tauri = isTauri()
   const [queue, setQueue] = useState<QueueItem[]>([])
   const [running, setRunning] = useState(false)
+  const [starting, setStarting] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [ffmpeg, setFfmpeg] = useState<'missing' | 'downloading' | 'ready'>('missing')
   const [ffmpegProgress, setFfmpegProgress] = useState(0)
-  const [outDir, setOutDir] = useState('D:\\UsefulTool\\output')
+  const [outDir, setOutDir] = useState(() => (isTauri() ? config.moduleDirs.converterOutput : 'D:\\UsefulTool\\output'))
   const [keepStructure, setKeepStructure] = useState(true)
   const [openAfter, setOpenAfter] = useState(false)
+  const [engine, setEngine] = useState<ConverterEngineStatus | null>(null)
+  const [engineError, setEngineError] = useState<string | null>(null)
+  const [engineDownloads, setEngineDownloads] = useState<Record<EngineId, EngineDownloadState>>({
+    ffmpeg: { status: 'idle', percent: 0 },
+    pandoc: { status: 'idle', percent: 0 },
+  })
+
+  const busy = tauri ? starting || queue.some((item) => item.status === 'converting') : running
+
+  const refreshEngineStatus = async () => {
+    try {
+      const status = await bridge.converter.engineStatus()
+      setEngine(status)
+      setEngineError(null)
+    } catch (err) {
+      setEngineError(errorText(err))
+    }
+  }
+
+  const addPaths = async (paths: string[]) => {
+    if (paths.length === 0) return
+    try {
+      const infos = await bridge.converter.probePaths(paths)
+      if (infos.length === 0) {
+        toast('没有识别到可转换的文件', 'warning')
+        return
+      }
+      const mapped = infos.map(mapProbe)
+      setQueue((prev) => {
+        const existing = new Set(prev.map((item) => item.path).filter((path): path is string => Boolean(path)))
+        return [...prev, ...mapped.filter((item) => !item.path || !existing.has(item.path))]
+      })
+      toast(`已加入 ${mapped.length} 个文件`, 'success')
+    } catch (err) {
+      toast(`读取文件失败：${errorText(err)}`, 'error')
+    }
+  }
+
+  const pickRealFiles = async () => {
+    try {
+      const paths = await bridge.app.pickFiles({ multiple: true, title: '选择要转换的文件' })
+      await addPaths(paths)
+    } catch (err) {
+      toast(`选择文件失败：${errorText(err)}`, 'error')
+    }
+  }
+
+  const startEngineDownload = (id: EngineId) => {
+    if (engineDownloads[id].status === 'downloading') return
+    setEngineDownloads((prev) => ({ ...prev, [id]: { status: 'downloading', percent: 0 } }))
+    toast(`开始下载 ${ENGINE_META[id].name} · ${ENGINE_META[id].sizeLabel}`, 'info')
+    void bridge.components
+      .download(id)
+      .then(async () => {
+        setEngineDownloads((prev) => ({ ...prev, [id]: { status: 'done', percent: 100 } }))
+        await refreshEngineStatus()
+        toast(`${ENGINE_META[id].name} 已安装 · 转换引擎已就绪`, 'success')
+      })
+      .catch((err) => {
+        setEngineDownloads((prev) => ({ ...prev, [id]: { status: 'error', percent: 0, message: errorText(err) } }))
+        toast(`${ENGINE_META[id].name} 下载失败：${errorText(err)}`, 'error')
+      })
+  }
 
   const addSamples = () => {
+    if (tauri) {
+      void pickRealFiles()
+      return
+    }
     const existing = new Set(queue.map((q) => q.name))
     const fresh = SAMPLE_FILES.filter((s) => !existing.has(s.name))
     if (fresh.length === 0) {
@@ -97,14 +378,58 @@ export function Converter() {
   }
 
   const removeItem = (id: string) => {
+    if (tauri) {
+      const target = queue.find((item) => item.id === id)
+      if (!target) return
+      void (async () => {
+        try {
+          if (target.status === 'pending' || target.status === 'converting') {
+            await bridge.converter.cancel(id)
+            toast('已取消该转换任务', 'info')
+          } else {
+            await bridge.converter.removeTask(id)
+            toast('已从转换队列移除', 'info')
+          }
+          setQueue((await bridge.converter.getQueue()).map(mapConvertTask))
+        } catch (err) {
+          toast(`移除任务失败：${errorText(err)}`, 'error')
+        }
+      })()
+      return
+    }
     setQueue((prev) => prev.filter((q) => q.id !== id))
     toast('已从转换队列移除', 'info')
   }
 
   const clearQueue = () => {
+    if (tauri) {
+      void (async () => {
+        try {
+          const active = queue.filter((item) => item.status === 'pending' || item.status === 'converting').length
+          if (active > 0) await bridge.converter.cancel()
+          const snapshot = await bridge.converter.clearFinished()
+          setQueue(snapshot.map(mapConvertTask))
+          setRunning(false)
+          toast(active > 0 ? `已取消 ${active} 个任务并清空队列` : '已清空已完成的转换任务', 'info')
+        } catch (err) {
+          toast(`清空队列失败：${errorText(err)}`, 'error')
+        }
+      })()
+      return
+    }
     setQueue([])
     setRunning(false)
     toast('已清空转换队列', 'info')
+  }
+
+  const cancelAll = () => {
+    void bridge.converter
+      .cancel()
+      .then((snapshot) => {
+        setQueue(snapshot.map(mapConvertTask))
+        toast('已取消全部转换任务', 'info')
+      })
+      .catch((err) => toast(`取消失败：${errorText(err)}`, 'error'))
   }
 
   const startAll = () => {
@@ -116,13 +441,44 @@ export function Converter() {
       toast('队列中的文件已全部转换完成', 'info')
       return
     }
+    if (tauri) {
+      const pendingItems = queue.filter((item) => item.status !== 'done' && item.status !== 'converting')
+      const requests: ConvertRequest[] = pendingItems
+        .filter((item) => Boolean(item.path))
+        .map((item) => ({
+          inputPath: item.path as string,
+          targetFormat: item.target.toLowerCase(),
+          outputDir: outDir.trim() || undefined,
+          conflictPolicy: 'rename',
+          sameSource: false,
+        }))
+      if (requests.length === 0) {
+        toast('队列中的文件缺少源路径，请重新选择文件', 'warning')
+        return
+      }
+      setStarting(true)
+      toast(`开始转换 ${requests.length} 个文件…`, 'info')
+      void (async () => {
+        try {
+          const enqueued = await bridge.converter.enqueue(requests)
+          setQueue(enqueued.map(mapConvertTask))
+          const snapshot = await bridge.converter.start()
+          setQueue(snapshot.map(mapConvertTask))
+        } catch (err) {
+          toast(`开始转换失败：${errorText(err)}`, 'error')
+        } finally {
+          setStarting(false)
+        }
+      })()
+      return
+    }
     setQueue((prev) => prev.map((q) => (q.status === 'done' ? q : { ...q, status: 'pending' as const, progress: 0 })))
     setRunning(true)
     toast(`开始转换 ${queue.filter((q) => q.status !== 'done').length} 个文件…`, 'info')
   }
 
   useEffect(() => {
-    if (!running) return
+    if (!running || tauri) return
     const timer = window.setInterval(() => {
       setQueue((prev) => {
         if (prev.length === 0) return prev
@@ -141,10 +497,10 @@ export function Converter() {
       })
     }, 120)
     return () => window.clearInterval(timer)
-  }, [running])
+  }, [running, tauri])
 
   useEffect(() => {
-    if (!running) return
+    if (!running || tauri) return
     if (queue.length === 0) {
       setRunning(false)
       return
@@ -153,22 +509,81 @@ export function Converter() {
       setRunning(false)
       toast(`转换完成 · ${queue.length} 个文件已输出到 ${outDir}`, 'success')
     }
-  }, [running, queue, outDir, toast])
+  }, [running, queue, outDir, toast, tauri])
 
   useEffect(() => {
-    if (ffmpeg !== 'downloading') return
+    if (tauri || ffmpeg !== 'downloading') return
     const timer = window.setInterval(() => {
       setFfmpegProgress((p) => Math.min(100, p + 4))
     }, 120)
     return () => window.clearInterval(timer)
-  }, [ffmpeg])
+  }, [ffmpeg, tauri])
 
   useEffect(() => {
-    if (ffmpeg === 'downloading' && ffmpegProgress >= 100) {
+    if (!tauri && ffmpeg === 'downloading' && ffmpegProgress >= 100) {
       setFfmpeg('ready')
       toast('FFmpeg 已安装 · 186 MB · 音视频转换已就绪', 'success')
     }
-  }, [ffmpeg, ffmpegProgress, toast])
+  }, [ffmpeg, ffmpegProgress, toast, tauri])
+
+  useEffect(() => {
+    if (!tauri) return
+    let cancelled = false
+    const unsubs: Array<() => void> = []
+    const register = (pending: Promise<() => void>) => {
+      void pending
+        .then((off) => {
+          if (cancelled) off()
+          else unsubs.push(off)
+        })
+        .catch(() => undefined)
+    }
+
+    register(
+      bridge.converter.onTask((task) => {
+        if (!cancelled) setQueue((prev) => upsertTask(prev, task))
+      }),
+    )
+    register(
+      bridge.converter.onQueue((tasks) => {
+        if (!cancelled) setQueue(tasks.map(mapConvertTask))
+      }),
+    )
+    register(
+      bridge.components.onProgress((progress) => {
+        if (cancelled) return
+        if (progress.id !== 'ffmpeg' && progress.id !== 'pandoc') return
+        const id = progress.id
+        setEngineDownloads((prev) => ({
+          ...prev,
+          [id]: {
+            status: progress.phase === 'error' ? 'error' : progress.phase === 'done' ? 'done' : 'downloading',
+            percent: Math.max(0, Math.min(100, Number(progress.percent) || 0)),
+            message: progress.message,
+          },
+        }))
+      }),
+    )
+    register(
+      bridge.onDragDrop(({ paths }) => {
+        void addPaths(paths)
+      }),
+    )
+
+    void refreshEngineStatus()
+    void bridge.converter
+      .getQueue()
+      .then((tasks) => {
+        if (!cancelled) setQueue(tasks.map(mapConvertTask))
+      })
+      .catch(() => undefined)
+
+    return () => {
+      cancelled = true
+      for (const off of unsubs) off()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tauri])
 
   const startFfmpegDownload = () => {
     if (ffmpeg !== 'missing') return
@@ -177,8 +592,26 @@ export function Converter() {
     toast('开始下载 FFmpeg · 186 MB', 'info')
   }
 
-  const presentKinds = (['image', 'audio', 'doc'] as FileKind[]).filter((k) => queue.some((q) => q.kind === k))
+  const openOutput = (taskId?: string) => {
+    if (!tauri) {
+      toast('已在文件管理器打开输出目录（原型演示）', 'info')
+      return
+    }
+    void bridge.converter
+      .openOutput(taskId)
+      .then(() => toast('已打开输出目录', 'info'))
+      .catch((err) => toast(`打开输出目录失败：${errorText(err)}`, 'error'))
+  }
+
+  const presentKinds = (['image', 'audio', 'video', 'doc', 'data'] as FileKind[]).filter((k) =>
+    queue.some((q) => q.kind === k),
+  )
   const allDone = queue.length > 0 && queue.every((q) => q.status === 'done')
+  const missingEngines: EngineId[] = []
+  if (tauri && engine) {
+    if (!engine.ffmpegAvailable) missingEngines.push('ffmpeg')
+    if (!engine.pandocAvailable) missingEngines.push('pandoc')
+  }
 
   return (
     <>
@@ -201,12 +634,46 @@ export function Converter() {
         }
       />
 
+      {tauri && engine && missingEngines.length > 0 && (
+        <Card className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Download className="h-4 w-4 text-error" />
+            <span className="type-title-sm text-ink">缺少转换引擎</span>
+          </div>
+          <p className="min-w-0 flex-1 text-[12.5px] text-muted">
+            未安装：{missingEngines.map((id) => ENGINE_META[id].name).join(' / ')}。下载安装后会自动刷新可用状态。
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {missingEngines.map((id) => (
+              <Button
+                key={id}
+                variant="secondary"
+                size="sm"
+                onClick={() => startEngineDownload(id)}
+                disabled={engineDownloads[id].status === 'downloading'}
+              >
+                <Download className="h-3.5 w-3.5" />
+                {engineDownloads[id].status === 'downloading'
+                  ? `${ENGINE_META[id].name} ${Math.round(engineDownloads[id].percent)}%`
+                  : `下载 ${ENGINE_META[id].name}`}
+              </Button>
+            ))}
+          </div>
+        </Card>
+      )}
+      {tauri && engineError && (
+        <Card className="mb-4 flex items-center gap-2 px-4 py-3 text-[12.5px] text-error">
+          <CircleAlert className="h-4 w-4 shrink-0" />
+          引擎状态读取失败：{engineError}
+        </Card>
+      )}
+
       <section className="grid grid-cols-12 items-start gap-4">
         <div className="col-span-8 space-y-4">
           <div
             role="button"
             tabIndex={0}
-            aria-label="拖拽或点击添加示例文件"
+            aria-label={tauri ? '选择要转换的文件' : '拖拽或点击添加示例文件'}
             onClick={addSamples}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
@@ -242,7 +709,9 @@ export function Converter() {
                 </span>
               ))}
             </div>
-            <p className="mt-2 text-[11px] text-muted-soft">点击会加入 3 个示例文件：PNG / M4A / DOCX</p>
+            <p className="mt-2 text-[11px] text-muted-soft">
+              {tauri ? '点击选择本地文件，支持一次选择多个' : '点击会加入 3 个示例文件：PNG / M4A / DOCX'}
+            </p>
           </div>
 
           <Card className="overflow-hidden">
@@ -252,15 +721,21 @@ export function Converter() {
                 <Badge>{queue.length} 个文件</Badge>
               </div>
               <div className="flex items-center gap-2">
+                {tauri && queue.some((item) => item.status === 'pending' || item.status === 'converting') && (
+                  <Button variant="ghost" size="sm" onClick={cancelAll} disabled={!busy && !queue.some((item) => item.status === 'pending')}>
+                    <X className="h-3.5 w-3.5" />
+                    取消全部
+                  </Button>
+                )}
                 {queue.length > 0 && (
-                  <Button variant="ghost" size="sm" onClick={clearQueue} disabled={running}>
+                  <Button variant="ghost" size="sm" onClick={clearQueue} disabled={busy}>
                     <Trash2 className="h-3.5 w-3.5" />
                     清空
                   </Button>
                 )}
-                <Button variant="primary" size="sm" onClick={startAll} disabled={queue.length === 0 || running}>
-                  {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-                  {running ? '转换中…' : '开始全部转换'}
+                <Button variant="primary" size="sm" onClick={startAll} disabled={queue.length === 0 || busy}>
+                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                  {busy ? '转换中…' : '开始全部转换'}
                 </Button>
               </div>
             </div>
@@ -328,9 +803,35 @@ export function Converter() {
                   </thead>
                   <tbody>
                     {queue.map((item) => {
-                      const KindIcon = item.kind === 'image' ? FileImage : item.kind === 'audio' ? FileAudio : FileText
-                      const statusTone = item.status === 'done' ? 'success' : item.status === 'converting' ? 'warning' : 'neutral'
-                      const statusText = item.status === 'done' ? '已完成' : item.status === 'converting' ? '转换中' : '等待'
+                      const KindIcon =
+                        item.kind === 'image'
+                          ? FileImage
+                          : item.kind === 'audio'
+                            ? FileAudio
+                            : item.kind === 'video'
+                              ? Film
+                              : FileText
+                      const statusTone =
+                        item.status === 'done'
+                          ? 'success'
+                          : item.status === 'failed'
+                            ? 'error'
+                            : item.status === 'converting'
+                              ? 'warning'
+                              : 'neutral'
+                      const statusText =
+                        item.status === 'done'
+                          ? '已完成'
+                          : item.status === 'converting'
+                            ? '转换中'
+                            : item.status === 'failed'
+                              ? '失败'
+                              : item.status === 'cancelled'
+                                ? '已取消'
+                                : item.status === 'skipped'
+                                  ? '已跳过'
+                                  : '等待'
+                      const targetOptions = item.suggestedTargets?.length ? item.suggestedTargets : FORMAT_OPTIONS[item.kind]
                       return (
                         <tr key={item.id} className="border-b border-hairline-soft last:border-b-0 hover:bg-surface-soft">
                           <td className="px-5 py-2.5">
@@ -340,7 +841,11 @@ export function Converter() {
                               </span>
                               <div className="min-w-0">
                                 <div className="truncate text-[13px] text-ink">{item.name}</div>
-                                <div className="ut-tnum text-[11px] text-muted-soft">{item.size}</div>
+                                <div className="ut-tnum text-[11px] text-muted-soft">
+                                  {item.size}
+                                  {item.speedText && item.status === 'converting' ? ` · ${item.speedText}` : ''}
+                                  {item.error ? ` · ${item.error}` : ''}
+                                </div>
                               </div>
                             </div>
                           </td>
@@ -358,7 +863,7 @@ export function Converter() {
                                   disabled={item.status === 'converting'}
                                   onChange={(e) => updateTarget(item.id, e.target.value)}
                                 >
-                                  {FORMAT_OPTIONS[item.kind].map((opt) => (
+                                  {targetOptions.map((opt) => (
                                     <option key={opt} value={opt}>
                                       {opt}
                                     </option>
@@ -376,7 +881,7 @@ export function Converter() {
                             <div className="flex items-center gap-2">
                               <Progress
                                 value={item.progress}
-                                tone={item.status === 'done' ? 'success' : 'primary'}
+                                tone={item.status === 'done' ? 'success' : item.status === 'failed' ? 'error' : 'primary'}
                                 className="flex-1"
                               />
                               <span className="ut-tnum w-9 shrink-0 text-right text-[12px] text-muted">
@@ -404,6 +909,10 @@ export function Converter() {
                   <div className="flex items-center gap-2 border-t border-hairline-soft bg-surface-soft px-5 py-2.5 text-[12.5px] text-body">
                     <CheckCircle2 className="h-4 w-4 text-accent-teal" />
                     全部 {queue.length} 个文件转换完成 · 已输出到 <span className="font-mono text-[12px] text-ink">{outDir}</span>
+                    <Button variant="ghost" size="sm" className="ml-auto" onClick={() => openOutput()}>
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      打开输出目录
+                    </Button>
                   </div>
                 )}
               </>
@@ -415,6 +924,30 @@ export function Converter() {
           <section>
             <SectionHeading title="转换引擎" description="本地运行；缺少的引擎按需下载。" />
             <div className="space-y-3">
+              {tauri ? (
+                <>
+                  <EngineCard
+                    engineId="ffmpeg"
+                    icon={<Film className="h-5 w-5" strokeWidth={1.7} />}
+                    available={Boolean(engine?.ffmpegAvailable)}
+                    version={engine?.ffmpegVersion}
+                    path={engine?.ffmpegPath}
+                    download={engineDownloads.ffmpeg}
+                    onDownload={() => startEngineDownload('ffmpeg')}
+                  />
+                  <EngineCard
+                    engineId="pandoc"
+                    icon={<FileText className="h-5 w-5" strokeWidth={1.7} />}
+                    available={Boolean(engine?.pandocAvailable)}
+                    version={engine?.pandocVersion}
+                    path={engine?.pandocPath}
+                    download={engineDownloads.pandoc}
+                    onDownload={() => startEngineDownload('pandoc')}
+                  />
+                  {!engine && !engineError && <p className="text-[12px] text-muted">正在检测转换引擎…</p>}
+                </>
+              ) : (
+                <>
               {ffmpeg === 'missing' && (
                 <Card
                   className="cursor-pointer p-4 transition-colors hover:bg-surface-soft"
@@ -512,11 +1045,13 @@ export function Converter() {
                         已安装
                       </Badge>
                     </div>
-                    <p className="mt-0.5 text-[12.5px] text-muted">文档转换引擎 · 32 MB</p>
-                    <p className="text-[11.5px] text-muted-soft">Pandoc 3.6.4 · 已就绪</p>
+                    <p className="mt-0.5 text-[12.5px] text-muted">文档转换引擎 · 44.1 MB</p>
+                    <p className="text-[11.5px] text-muted-soft">Pandoc 3.15 · 已就绪</p>
                   </div>
                 </div>
               </Card>
+                </>
+              )}
             </div>
           </section>
 
@@ -538,12 +1073,34 @@ export function Converter() {
                   size="icon"
                   className="h-10 w-10 rounded-md"
                   aria-label="选择输出目录"
-                  onClick={() => toast('已选择输出目录（原型演示）', 'info')}
+                  onClick={() => {
+                    if (!tauri) {
+                      toast('已选择输出目录（原型演示）', 'info')
+                      return
+                    }
+                    void bridge.app
+                      .pickDirectory(outDir)
+                      .then((picked) => {
+                        if (picked) {
+                          setOutDir(picked)
+                          toast(`输出目录已设为 ${picked}`, 'success')
+                        }
+                      })
+                      .catch((err) => toast(`选择输出目录失败：${errorText(err)}`, 'error'))
+                  }}
                 >
                   <FolderOpen className="h-4 w-4" />
                 </Button>
               </div>
             </Field>
+            {tauri && (
+              <div className="mt-2 flex justify-end">
+                <Button variant="ghost" size="sm" onClick={() => openOutput()}>
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  打开输出目录
+                </Button>
+              </div>
+            )}
             <div className="mt-4 space-y-2.5">
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[12.5px] text-ink">保持原目录结构</span>

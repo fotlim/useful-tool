@@ -295,6 +295,14 @@ pub struct MemoryCleanResult {
     pub after: MemoryTelemetry,
     /// `max(0, before.used_mb - after.used_mb)`：真实测得的已用内存降幅（MB）。
     pub freed_mb: u64,
+    /// 待机/系统缓存释放量（MB）：优先取 helper 的 `cacheFreedMb`，缺省按
+    /// before/after 的 `system_cache_mb` 差值兜底。
+    #[serde(default)]
+    pub cache_freed_mb: u64,
+    /// 待机列表估算释放量（MB）：优先取 helper 的 `standbyFreedMb`，缺省按
+    /// before/after 的 `standby_estimate_mb` 差值兜底。
+    #[serde(default)]
+    pub standby_freed_mb: u64,
     /// 本次请求清理的区域（来自 `AppConfig.memoryClean.areas`）。
     pub areas: Vec<String>,
     /// helper `data.areasStatus` 原样透传（可能为数组 / 对象）；helper 未返回时为 null。
@@ -324,6 +332,18 @@ pub fn build_memory_clean_result(
 ) -> MemoryCleanResult {
     let freed_mb = compute_freed_mb(&before, &after);
     let timestamp_ms = after.timestamp_ms;
+    let cache_freed_mb = data
+        .get("cacheFreedMb")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_else(|| before.system_cache_mb.saturating_sub(after.system_cache_mb));
+    let standby_freed_mb = data
+        .get("standbyFreedMb")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_else(|| {
+            before
+                .standby_estimate_mb
+                .saturating_sub(after.standby_estimate_mb)
+        });
     let success = data
         .get("success")
         .and_then(serde_json::Value::as_bool)
@@ -348,6 +368,8 @@ pub fn build_memory_clean_result(
         before,
         after,
         freed_mb,
+        cache_freed_mb,
+        standby_freed_mb,
         areas,
         areas_status,
         status,
@@ -544,8 +566,10 @@ fn memory_clean_with_areas(app: &AppHandle, areas: &[String]) -> Result<MemoryCl
                 "INFO",
                 "memory",
                 &format!(
-                    "内存清理完成：释放 {} MB（{}% → {}%），耗时 {} ms",
+                    "内存清理完成：已用物理内存释放 {} MB，待机/系统缓存释放 {} MB（缓存差值 {} MB），占用 {}% → {}%，耗时 {} ms",
                     result.freed_mb,
+                    result.standby_freed_mb,
+                    result.cache_freed_mb,
                     result.before.usage_percent,
                     result.after.usage_percent,
                     result.elapsed_ms
@@ -861,6 +885,67 @@ mod tests {
         assert_eq!(result.status, "ok");
         assert_eq!(result.message, "done");
         assert_eq!(result.elapsed_ms, 42);
+    }
+
+    #[test]
+    fn clean_result_reports_cache_and_standby_freed_mb() {
+        let before = MemoryTelemetry {
+            used_mb: 1000,
+            system_cache_mb: 800,
+            standby_estimate_mb: 400,
+            cache_mb: 800,
+            standby_mb: 400,
+            ..Default::default()
+        };
+        let after = MemoryTelemetry {
+            used_mb: 700,
+            system_cache_mb: 300,
+            standby_estimate_mb: 150,
+            cache_mb: 300,
+            standby_mb: 150,
+            ..Default::default()
+        };
+        let data = serde_json::json!({
+            "status": "done",
+            "freedMb": 300,
+            "cacheFreedMb": 500,
+            "standbyFreedMb": 250
+        });
+        let result = build_memory_clean_result(
+            before.clone(),
+            after.clone(),
+            vec!["working_set".into()],
+            &data,
+            200,
+        );
+        assert_eq!(result.freed_mb, 300);
+        assert_eq!(result.cache_freed_mb, 500);
+        assert_eq!(result.standby_freed_mb, 250);
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["cacheFreedMb"], 500);
+        assert_eq!(value["standbyFreedMb"], 250);
+
+        // Helper 未返回差值时按 before/after 遥测差值兜底。
+        let fallback = build_memory_clean_result(
+            before.clone(),
+            after.clone(),
+            vec!["system_file_cache".into()],
+            &serde_json::json!({}),
+            0,
+        );
+        assert_eq!(fallback.cache_freed_mb, 500);
+        assert_eq!(fallback.standby_freed_mb, 250);
+
+        // 释放量增大时按 0 截断，不出现负数或下溢。
+        let increased = build_memory_clean_result(
+            after,
+            before,
+            vec![],
+            &serde_json::json!({"cacheFreedMb": 0, "standbyFreedMb": 0}),
+            0,
+        );
+        assert_eq!(increased.cache_freed_mb, 0);
+        assert_eq!(increased.standby_freed_mb, 0);
     }
 
     #[test]
