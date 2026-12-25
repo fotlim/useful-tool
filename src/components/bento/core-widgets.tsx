@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Code2, Image as ImageIcon, Link2, Type } from 'lucide-react'
 import { ENGINE_IDS, ENGINE_LABELS } from '../../lib/app-config'
 import { useApp } from '../../lib/app-context'
+import { bridge, isTauri } from '../../lib/bridge'
 import { PLUGIN_META, PLUGIN_ROUTE_KEYS } from '../../lib/routes'
 import { pluginPolicyViolation } from '../../lib/plugin-policy'
 import { RingGauge } from '../charts'
@@ -139,12 +140,41 @@ function memoryUsedGb(percent: number): string {
 export function MemoryWidget({ definition, width, editing, onAction, onNavigate }: WidgetViewProps) {
   const { toast } = useApp()
   const [percent, setPercent] = useState(MEMORY_INITIAL_PERCENT)
+  const [telemetryLabel, setTelemetryLabel] = useState<string | null>(null)
   const released = percent < MEMORY_INITIAL_PERCENT
   const wide = width >= 2
-  const used = memoryUsedGb(percent)
+  const used = telemetryLabel ?? memoryUsedGb(percent)
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let active = true
+    let stop: (() => void) | undefined
+    const apply = (t: { usagePercent: number; usedMb: number; totalMb: number }) => {
+      if (!active) return
+      setPercent(Math.round(t.usagePercent * 10) / 10)
+      setTelemetryLabel(`${(t.usedMb / 1024).toFixed(1)} / ${(t.totalMb / 1024).toFixed(1)} GB`)
+    }
+    void bridge.memory.getTelemetry().then(apply).catch(() => undefined)
+    void bridge.memory.onTelemetry(apply).then((off) => (stop = off)).catch(() => undefined)
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [])
 
   const release = () => {
     fireWidgetAction(onAction, 'release-memory')
+    if (isTauri()) {
+      void bridge.memory
+        .cleanNow()
+        .then((result) => {
+          setPercent(Math.round(result.after.usagePercent * 10) / 10)
+          setTelemetryLabel(`${(result.after.usedMb / 1024).toFixed(1)} / ${(result.after.totalMb / 1024).toFixed(1)} GB`)
+          toast(`已释放 ${(result.freedMb / 1024).toFixed(1)} GB · 真实 Win32 内存清理`)
+        })
+        .catch((err) => toast(`内存清理失败：${String(err)}`, 'error'))
+      return
+    }
     if (!released) {
       setPercent(MEMORY_RELEASED_PERCENT)
       toast('已释放 2.4 GB · 工作集与系统缓存已清理')

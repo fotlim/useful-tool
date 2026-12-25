@@ -2,11 +2,15 @@
 //! Phase 1.5: interaction/experience foundation. Business engines stay in Phase 2.
 
 pub mod app_state;
+pub mod campus_auth;
 pub mod components;
 pub mod helper_client;
 pub mod logger;
+pub mod memory;
+pub mod network_tools;
 pub mod plugins;
 pub mod sidecar;
+pub mod startup;
 pub mod tray;
 pub mod window_commands;
 
@@ -31,12 +35,50 @@ pub fn run() {
             Some(vec!["--silent".into()]),
         ))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        crate::memory::shortcut_memory_clean(app);
+                    }
+                })
+                .build(),
+        )
         .manage(app_state::AppState::new())
         .manage(sidecar::SidecarManager::new())
         .invoke_handler(tauri::generate_handler![
             app_state::app_get_snapshot,
             app_state::app_set_config,
             app_state::app_reset_config,
+            memory::memory_get_telemetry,
+            memory::memory_clean_now,
+            memory::memory_history_command,
+            campus_auth::campus_auth_save_credentials,
+            campus_auth::campus_auth_credential_info,
+            campus_auth::campus_auth_clear_credentials,
+            campus_auth::campus_auth_get_template,
+            campus_auth::campus_auth_save_template,
+            campus_auth::campus_auth_template_export,
+            campus_auth::campus_auth_template_import,
+            campus_auth::campus_auth_get_status,
+            campus_auth::campus_auth_disconnect,
+            campus_auth::campus_auth_login,
+            startup::startup_scan,
+            startup::startup_scan_items,
+            startup::startup_summary,
+            startup::startup_set_enabled,
+            startup::startup_open_location,
+            startup::startup_get_own_autostart,
+            startup::startup_set_own_autostart,
+            network_tools::network_ports,
+            network_tools::network_kill_process,
+            network_tools::network_run_repair,
+            network_tools::hosts_profiles_list,
+            network_tools::hosts_profiles_save,
+            network_tools::hosts_profiles_preview,
+            network_tools::hosts_profiles_apply,
+            network_tools::hosts_profiles_restore,
+            network_tools::hosts_read_current,
             logger::logs_query,
             logger::logs_clear,
             sidecar::sidecar_list,
@@ -57,7 +99,7 @@ pub fn run() {
                 app.handle(),
                 "INFO",
                 "app",
-                "Useful Tool 启动 · Phase 1.5 体验底座",
+                "Useful Tool 启动 · Phase 2A 系统维护与网络底座",
             );
             if let Err(err) = tray::setup_tray(app) {
                 logger::log_with_app(
@@ -68,6 +110,22 @@ pub fn run() {
                 );
             } else {
                 logger::log_with_app(app.handle(), "INFO", "tray", "托盘菜单已就绪");
+            }
+            memory::start_memory_monitor(app.handle().clone());
+            campus_auth::start_campus_guard_supervisor(app.handle().clone());
+            use tauri_plugin_global_shortcut::GlobalShortcutExt;
+            if let Err(err) = app.global_shortcut().register("Ctrl+Shift+M") {
+                logger::log_with_app(
+                    app.handle(),
+                    "WARN",
+                    "memory",
+                    &format!("全局快捷键 Ctrl+Shift+M 注册失败: {err}"),
+                );
+            }
+            if startup::launched_with_silent() {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
             }
             Ok(())
         })

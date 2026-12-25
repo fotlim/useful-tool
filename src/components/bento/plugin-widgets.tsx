@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../../lib/app-context'
+import { bridge, isTauri } from '../../lib/bridge'
 import { StatusDot, cn } from '../ui'
 import { WIDGET_BUTTON_CLASS, WidgetShell, fireWidgetAction } from './widget-shell'
 import type { WidgetViewProps } from './widget-definitions'
@@ -29,12 +30,40 @@ export function CampusAuthWidget({ definition, width, editing, onAction, onNavig
     [],
   )
 
+  useEffect(() => {
+    if (!isTauri()) return
+    let active = true
+    let stop: (() => void) | undefined
+    const apply = (s: { state: string }) => {
+      if (!active) return
+      setStatus(s.state === 'online' ? 'connected' : s.state === 'connecting' ? 'reconnecting' : 'disconnected')
+      setHeartbeat(s.state === 'online' ? 28 : null)
+    }
+    void bridge.campusAuth.getStatus().then(apply).catch(() => undefined)
+    void bridge.campusAuth.onStatus(apply).then((off) => (stop = off)).catch(() => undefined)
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [])
+
   const reconnect = () => {
     if (timer.current !== null) window.clearTimeout(timer.current)
     fireWidgetAction(onAction, 'reconnect')
     setStatus('reconnecting')
     setHeartbeat(null)
     toast('正在重连校园网…', 'info')
+    if (isTauri()) {
+      void bridge.campusAuth
+        .login()
+        .then((s) => {
+          setStatus(s.state === 'online' ? 'connected' : 'disconnected')
+          setHeartbeat(s.state === 'online' ? 28 : null)
+          toast(s.state === 'online' ? '校园网已重新认证' : `校园网：${s.message}`)
+        })
+        .catch((err) => toast(`校园网重连失败：${String(err)}`, 'error'))
+      return
+    }
     timer.current = window.setTimeout(() => {
       timer.current = null
       setStatus('connected')
@@ -52,6 +81,7 @@ export function CampusAuthWidget({ definition, width, editing, onAction, onNavig
     setStatus('disconnected')
     setHeartbeat(null)
     toast('已断开校园网认证', 'info')
+    if (isTauri()) void bridge.campusAuth.disconnect().catch(() => undefined)
   }
 
   const dotColor = status === 'connected' ? 'success' : status === 'reconnecting' ? 'warning' : 'error'
@@ -135,6 +165,12 @@ export function NetworkToolsWidget({ definition, width, editing, onAction, onNav
     if (dnsCount !== 0) setDnsCount(0)
     fireWidgetAction(onAction, 'flush-dns')
     toast('DNS 缓存已刷新')
+    if (isTauri()) {
+      void bridge.network
+        .runRepair(['dns'])
+        .then(() => toast('DNS 缓存已刷新（真实 net.flush_dns）'))
+        .catch((err) => toast(`刷新 DNS 失败：${String(err)}`, 'error'))
+    }
   }
 
   const switchHosts = () => {
@@ -142,6 +178,12 @@ export function NetworkToolsWidget({ definition, width, editing, onAction, onNav
     setHostsMode(next)
     fireWidgetAction(onAction, 'switch-hosts', { profile: next })
     toast(`Hosts 方案已切换：${next}`)
+    if (isTauri()) {
+      void bridge.network
+        .hostsProfilesApply()
+        .then((result) => toast(result.success ? result.message || 'Hosts 已应用' : `Hosts：${result.message}`))
+        .catch((err) => toast(`Hosts 切换失败：${String(err)}`, 'error'))
+    }
   }
 
   const buttons = (
@@ -538,11 +580,36 @@ export function BookmarksWidget({ definition, width, height, editing, onAction, 
 export function StartupManagerWidget({ definition, width, editing, onAction, onNavigate }: WidgetViewProps) {
   const { toast } = useApp()
   const [scans, setScans] = useState(0)
+  const [liveSummary, setLiveSummary] = useState<{ total: number; enabled: number; risky: number } | null>(null)
+  const summaryText = liveSummary ? `${liveSummary.total} 项 · ${liveSummary.enabled} 启用` : '24 项 · 13 启用'
+  const riskText = liveSummary ? `${liveSummary.risky} 项需留意` : '3 项需留意'
+
+  useEffect(() => {
+    if (!isTauri()) return
+    void bridge.startup
+      .summary()
+      .then((summary) => setLiveSummary(summary))
+      .catch(() => undefined)
+  }, [])
 
   const rescan = () => {
     setScans((count) => count + 1)
     fireWidgetAction(onAction, 'rescan-startup')
     toast('已重新扫描 24 个启动项')
+    if (isTauri()) {
+      void bridge.startup
+        .scan()
+        .then((items) => {
+          const next = {
+            total: items.length,
+            enabled: items.filter((item) => item.enabled).length,
+            risky: items.filter((item) => item.riskLevel !== 'none').length,
+          }
+          setLiveSummary(next)
+          toast(`已重新扫描 ${next.total} 个启动项`)
+        })
+        .catch((err) => toast(`扫描启动项失败：${String(err)}`, 'error'))
+    }
   }
 
   const button = (
@@ -562,9 +629,9 @@ export function StartupManagerWidget({ definition, width, editing, onAction, onN
       <WidgetShell definition={definition} onNavigate={onNavigate} editing={editing}>
         <div className="flex h-full min-h-0 items-center gap-3">
           <div className="min-w-0 flex-1">
-            <div className="ut-tnum type-display-sm leading-none text-ink">24 项 · 13 启用</div>
+            <div className="ut-tnum type-display-sm leading-none text-ink">{summaryText}</div>
             <div className="mt-1 truncate text-[11.5px] leading-4 text-muted">
-              3 项需留意 · 注册表 Run / 启动文件夹{scans > 0 ? ` · 已扫描 ${scans} 次` : ''}
+              {riskText} · 注册表 Run / 启动文件夹{scans > 0 ? ` · 已扫描 ${scans} 次` : ''}
             </div>
           </div>
           {button}
@@ -577,8 +644,8 @@ export function StartupManagerWidget({ definition, width, editing, onAction, onN
     <WidgetShell definition={definition} onNavigate={onNavigate} editing={editing}>
       <div className="flex h-full min-h-0 flex-col justify-between gap-1">
         <div>
-          <div className="ut-tnum text-[22px] font-medium leading-7 text-ink">24 项 · 13 启用</div>
-          <div className="text-[11.5px] leading-4 text-muted">3 项需留意{scans > 0 ? ` · 已扫描 ${scans} 次` : ''}</div>
+          <div className="ut-tnum text-[22px] font-medium leading-7 text-ink">{summaryText}</div>
+          <div className="text-[11.5px] leading-4 text-muted">{riskText}{scans > 0 ? ` · 已扫描 ${scans} 次` : ''}</div>
         </div>
         <div className="flex justify-end">{button}</div>
       </div>

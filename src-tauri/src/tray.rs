@@ -168,13 +168,14 @@ fn build_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let show = MenuItem::with_id(app, "tray-show", "显示/隐藏主窗口", true, None::<&str>)?;
     let toggle_proxy =
         MenuItem::with_id(app, "tray-toggle-proxy", "系统代理开关", true, None::<&str>)?;
-    let release_memory = MenuItem::with_id(
-        app,
-        "tray-release-memory",
-        "一键释放内存",
-        true,
-        None::<&str>,
-    )?;
+    let memory_now = crate::memory::sample_memory_telemetry();
+    let memory_label = if memory_now.total_mb > 0 {
+        format!("一键释放内存 · 已用 {:.0}%", memory_now.usage_percent)
+    } else {
+        "一键释放内存".to_string()
+    };
+    let release_memory =
+        MenuItem::with_id(app, "tray-release-memory", memory_label, true, None::<&str>)?;
     let clipboard = MenuItem::with_id(app, "tray-clipboard", "打开剪贴板", true, None::<&str>)?;
     let separator_top = PredefinedMenuItem::separator(app)?;
 
@@ -184,10 +185,15 @@ fn build_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let top_items: Vec<CheckMenuItem<R>> = top
         .iter()
         .map(|entry| {
+            let label = if entry.key == "useful.campus-auth:campus-status" {
+                crate::campus_auth::status_label()
+            } else {
+                entry.label.clone()
+            };
             CheckMenuItem::with_id(
                 app,
                 tray_plugin_menu_id(&entry.key),
-                &entry.label,
+                &label,
                 true,
                 entry.kind == "toggle",
                 None::<&str>,
@@ -197,10 +203,15 @@ fn build_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let more_items: Vec<CheckMenuItem<R>> = more
         .iter()
         .map(|entry| {
+            let label = if entry.key == "useful.campus-auth:campus-status" {
+                crate::campus_auth::status_label()
+            } else {
+                entry.label.clone()
+            };
             CheckMenuItem::with_id(
                 app,
                 tray_plugin_menu_id(&entry.key),
-                &entry.label,
+                &label,
                 true,
                 entry.kind == "toggle",
                 None::<&str>,
@@ -315,6 +326,54 @@ fn emit_plugin_tray_action(app: &AppHandle, key: &str) {
             entry.action_id.as_deref().unwrap_or("")
         ),
     );
+    // Phase 2A：真实点击执行 — 校园网「立即重连」与网络工具「快速刷新 DNS」。
+    if entry.plugin_id == "useful.campus-auth" && entry.action_id.as_deref() == Some("reconnect") {
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let data_dir = app2.state::<crate::app_state::AppState>().data_dir.clone();
+            match crate::campus_auth::campus_auth_login_for_data_dir(&data_dir).await {
+                Ok(status) => {
+                    crate::logger::log_with_app(
+                        &app2,
+                        "INFO",
+                        "campus-auth",
+                        &format!("托盘立即重连成功：{}", status.message),
+                    );
+                }
+                Err(err) => {
+                    crate::logger::log_with_app(
+                        &app2,
+                        "WARN",
+                        "campus-auth",
+                        &format!("托盘立即重连失败：{err}"),
+                    );
+                }
+            }
+            crate::campus_auth::emit_status(&app2);
+        });
+    } else if entry.action_id.as_deref() == Some("flush-dns") {
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            match crate::helper_client::call_helper("net.flush_dns", serde_json::json!({})) {
+                Ok(_) => {
+                    crate::logger::log_with_app(
+                        &app2,
+                        "INFO",
+                        "network-tools",
+                        "托盘快速刷新 DNS 成功",
+                    );
+                }
+                Err(err) => {
+                    crate::logger::log_with_app(
+                        &app2,
+                        "WARN",
+                        "network-tools",
+                        &format!("托盘快速刷新 DNS 失败：{err}"),
+                    );
+                }
+            }
+        });
+    }
 }
 
 fn show_main_window(app: &AppHandle) {

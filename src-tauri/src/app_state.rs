@@ -773,7 +773,9 @@ pub fn app_set_config(
         *guard = config.normalize();
         state.save(&guard)?;
     }
-    Ok(state.snapshot())
+    let snapshot = state.snapshot();
+    crate::campus_auth::sync_guard_with_config(&snapshot.config);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -786,7 +788,9 @@ pub fn app_reset_config(state: State<'_, AppState>) -> Result<AppSnapshot, Strin
         *guard = AppConfig::default();
         state.save(&guard)?;
     }
-    Ok(state.snapshot())
+    let snapshot = state.snapshot();
+    crate::campus_auth::sync_guard_with_config(&snapshot.config);
+    Ok(snapshot)
 }
 
 #[cfg(test)]

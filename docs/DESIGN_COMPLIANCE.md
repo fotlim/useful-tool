@@ -1,4 +1,4 @@
-# Useful Tool · 设计合规与信息架构（Phase 0 → Phase 1.8）
+# Useful Tool · 设计合规与信息架构（Phase 0 → Phase 2A）
 
 > 唯一设计依据：`docs/DESIGN.md`（`C:\Users\LinOcean\Downloads\DESIGN.md` 的逐字归档副本，v: alpha，589 行；SHA-256 一致）。
 > 本文只记录「从规范到桌面原型」的映射规则，不新增品牌色，不引入第二套视觉语言。
@@ -168,3 +168,9 @@
 - **编辑态遮挡精修（3 处）**：`+ 添加卡片` 不再图标/文字双加号，按钮文本为纯「添加卡片」。编辑态不再用任何 `position:absolute` 控件覆盖卡面：`BentoCanvas` 的 `bento-edit-bar-*` 流式顶部条自带拖拽手柄 + 卡片标题（`bento-edit-title-*`，超长省略并有 title）+ 尺寸胶囊 + 画笔 + `×` 移出按钮；`widget-shell` 在 `editing=true` 时隐藏原普通顶栏/副标题；底部 `bento-edit-footer-*` 流式页脚放 `微调 ← ↑ ↓ →` 与缩放角标。容器是 flex column，bar/shell/footer 三段互不重叠；1×1 窄卡下标题、pill、画笔、移除的 BoundingBox 与任何文本 0 交叠。视觉仍沿 DESIGN.md 的 1px hairline、暖米/暖炭语义与 12px 文字。
 - **动态托盘（v1.4）**：`trayItems` 是 manifest 声明式字段（单插件 ≤2），有三段结构：顶部核心区（固定 4 条，0 插件也完整）、中部插件动态区（>4 可见项自动折叠至 `更多插件操作 ▸` 二级子菜单）、底部系统区（全局设置 / 安全退出）。`#/settings` 的「托盘菜单配置器」保留暖炭黑托盘菜单预览材质（`bg-surface-dark`、`text-on-dark`/`text-on-dark-soft`、`text-accent-teal`、`text-error` 安全退出），左 390px 预览 + 右配置列；核心常驻 4 项只读，已启用插件 tray 项 5 行支持 Switch 显隐、↑↓ 排序、恢复默认，视觉与既有设置卡片/SectionHeading/Badge/Switch 同源。
 - **进阶底座**：`system.wallpaper` 追加为唯一 v1.4 权限（普通用户、opt-in、审计、不涉 UAC）；`mail:imap-smtp`、`sidecar:translucenttb` 仅白名单登记不写业务。`#/components` 新增独立「可选扩展组件」区（`component-extension-translucenttb`，非 7 核心计数）：明确标出 GPL-3.0 独立进程隔离、按需下载、支持本机路径指定、仅在对应插件启用时生效、不计入 7 个核心默认引擎健康告警；`THIRD_PARTY_NOTICES.md` §2A 列明 GPL-3.0 边界与不静态/动态链接。
+
+## 9. Phase 2A · 系统维护与网络底座真实原生能力
+
+- **提权与双模边界不变**：主窗仍普通权限；`ut-helper --pipe <name>` 经一次性 Named Pipe（当前用户 SID + Administrators DACL）与 `ShellExecuteExW(runas, SW_HIDE)` 完成单条 NDJSON 交换；`ERROR_CANCELLED`→`E_UAC_DECLINED` 不重试。所有新增 Tauri Command/Event 仍收口 `src/lib/bridge.ts` 的 `memory` / `campusAuth` / `startup` / `network` 命名空间，浏览器 `isTauri()===false` 时原 76 项 UI 演示零回归。
+- **四模块真实化**：`memory.rs` GlobalMemoryStatusEx+GetPerformanceInfo（可见2s/托盘10s）→ `memory_get_telemetry` / `memory_clean_now`（五区+前后差+历史）→ `MemoryCleaner` page、`core.memory` Bento 卡与托盘摘要统一；`campus_auth.rs` 独立 Dr.COM（DPAPI、模板、204/302 探活、2→4→8→16→32→60退避、guard 只随 enabled&&policy）→ CampusAuth 页 + `useful.campus-auth` Bento/托盘；`startup.rs` 四源注册表/启动夹 + StartupApproved 12-byte 位；`network_tools.rs` GetExtendedTcpTable/UdpTable 端口（不调 netstat）+ hosts profiles。
+- **UI 表现沿用 Token**：页面只把真实数据挂到既有 DESIGN 控件与 testid，不新增视觉体系；内存精度数字仍 `.ut-tnum`，新增真实 source 徽标为 `data-testid="memory-live-source" data-source="tauri|demo"`。真实 UI 仅在 isTauri 分支启用，非 Tauri 演示文本逐字保留。

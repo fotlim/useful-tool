@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context'
 import { MEMORY_AREA_IDS, MEMORY_AREA_LABELS, type MemoryAreaId, type MemoryCleanConfig } from '../../lib/app-config'
+import { bridge, isTauri, type MemoryCleanResult, type MemoryHistoryEntry, type MemoryTelemetry } from '../../lib/bridge'
 import {
   Badge,
   Button,
@@ -92,13 +93,71 @@ const TRIGGER_TONE: Record<Trigger, 'coral' | 'amber' | 'neutral'> = {
   定时清理: 'neutral',
 }
 
+const roundPercent = (value: number) => Math.round(value * 10) / 10
+
+const formatFreedMb = (freedMb: number) => {
+  if (!Number.isFinite(freedMb) || freedMb <= 0) return '0 MB'
+  return freedMb >= 1024 ? `${(freedMb / 1024).toFixed(1)} GB` : `${Math.round(freedMb)} MB`
+}
+
+const pad2 = (value: number) => String(value).padStart(2, '0')
+
+const formatHistoryTime = (timestampMs: number) => {
+  const date = new Date(timestampMs)
+  if (Number.isNaN(date.getTime())) return '刚刚'
+  const hhmm = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+  const now = new Date()
+  if (date.toDateString() === now.toDateString()) return `今天 ${hhmm}`
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (date.toDateString() === yesterday.toDateString()) return `昨天 ${hhmm}`
+  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${hhmm}`
+}
+
+const formatClockTime = (timestampMs: number) => {
+  const date = new Date(timestampMs)
+  if (Number.isNaN(date.getTime())) return '--:--:--'
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+}
+
+const historyFromResult = (result: MemoryCleanResult): HistoryEntry => ({
+  id: `live-${result.timestampMs}`,
+  time: '刚刚',
+  trigger: '手动释放',
+  freed: formatFreedMb(result.freedMb),
+  before: roundPercent(result.before.usagePercent),
+  after: roundPercent(result.after.usagePercent),
+  duration: result.elapsedMs != null ? `${(result.elapsedMs / 1000).toFixed(1)} s` : '—',
+})
+
+const mapMemoryHistory = (rows: MemoryHistoryEntry[], totalMb: number): HistoryEntry[] =>
+  [...rows]
+    .sort((a, b) => b.timestampMs - a.timestampMs)
+    .slice(0, 3)
+    .map((row, index) => {
+      const after = roundPercent(row.percent)
+      const delta = totalMb > 0 ? (row.freedMb / totalMb) * 100 : 0
+      return {
+        id: `live-${row.timestampMs}-${index}`,
+        time: formatHistoryTime(row.timestampMs),
+        trigger: '手动释放' as const,
+        freed: formatFreedMb(row.freedMb),
+        before: roundPercent(Math.min(100, after + delta)),
+        after,
+        duration: '—',
+      }
+    })
+
 export function MemoryCleaner() {
   const { toast, config, updateConfig } = useApp()
   const [phase, setPhase] = useState<Phase>('idle')
   const [percent, setPercent] = useState(37)
   const [step, setStep] = useState(0)
   const [history, setHistory] = useState<HistoryEntry[]>(INITIAL_HISTORY)
+  const [realTelemetry, setRealTelemetry] = useState<MemoryTelemetry | null>(null)
+  const [cleanResult, setCleanResult] = useState<MemoryCleanResult | null>(null)
   const timers = useRef<number[]>([])
+  const phaseRef = useRef<Phase>('idle')
   const { autoClean, threshold, schedule } = config.memoryClean
   const selectedAreas = config.memoryClean.areas
   const selectedCount = selectedAreas.length
@@ -109,10 +168,64 @@ export function MemoryCleaner() {
   const afterPercent = Math.round((afterUsedGb / TOTAL_GB) * 1000) / 10
   const releaseMid1 = Math.round(37 - (37 - afterPercent) * 0.4)
   const releaseMid2 = Math.round(37 - (37 - afterPercent) * 0.8)
+  const live = isTauri() && realTelemetry ? realTelemetry : null
+  const liveResult = isTauri() && cleanResult ? cleanResult : null
+  const totalGb = live ? live.totalMb / 1024 : TOTAL_GB
+  const displayAfterPercent = liveResult ? roundPercent(liveResult.after.usagePercent) : afterPercent
+  const displayBeforePercent = liveResult ? roundPercent(liveResult.before.usagePercent) : 37
+  const displayFreedLabel = liveResult ? formatFreedMb(liveResult.freedMb) : reclaimLabel
 
   useEffect(() => {
     return () => {
       for (const t of timers.current) window.clearTimeout(t)
+    }
+  }, [])
+
+  useEffect(() => {
+    phaseRef.current = phase
+  }, [phase])
+
+  /* Phase 2A：Tauri 桌面端接入真实内存遥测；纯浏览器演示模式保持原样。 */
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    let unsubscribe: (() => void) | undefined
+
+    const applyTelemetry = (next: MemoryTelemetry) => {
+      if (cancelled) return
+      setRealTelemetry(next)
+      if (phaseRef.current !== 'releasing') setPercent(roundPercent(next.usagePercent))
+    }
+
+    void (async () => {
+      let totalMb = 0
+      try {
+        const next = await bridge.memory.getTelemetry()
+        if (cancelled) return
+        applyTelemetry(next)
+        totalMb = next.totalMb
+      } catch {
+        /* 遥测不可用时保留演示数据 */
+      }
+      try {
+        const rows = await bridge.memory.history()
+        if (!cancelled) setHistory(mapMemoryHistory(rows, totalMb))
+      } catch {
+        /* 历史不可用时保留演示数据 */
+      }
+    })()
+
+    void bridge.memory
+      .onTelemetry((next) => applyTelemetry(next))
+      .then((off) => {
+        if (cancelled) off()
+        else unsubscribe = off
+      })
+      .catch(() => undefined)
+
+    return () => {
+      cancelled = true
+      unsubscribe?.()
     }
   }, [])
 
@@ -145,6 +258,48 @@ export function MemoryCleaner() {
     }
     setPhase('releasing')
     setStep(0)
+
+    if (isTauri()) {
+      timers.current.push(window.setTimeout(() => setStep(1), 320))
+      timers.current.push(window.setTimeout(() => setStep(2), 640))
+      timers.current.push(
+        window.setTimeout(() => {
+          void bridge.app
+            .setConfig(config)
+            .catch(() => undefined)
+            .then(() => bridge.memory.cleanNow(selectedAreas))
+            .then((result) => {
+              if (result.success === false) {
+                const message = result.message || '内存清理失败'
+                setPhase('idle')
+                setStep(0)
+                toast(message, message.toUpperCase().includes('UAC') ? 'warning' : 'error')
+                return
+              }
+              setCleanResult(result)
+              setRealTelemetry(result.after)
+              setPercent(roundPercent(result.after.usagePercent))
+              setPhase('released')
+              toast(`已释放 ${formatFreedMb(result.freedMb)}`)
+              setHistory((prev) => [historyFromResult(result), ...prev].slice(0, 3))
+              void bridge.memory
+                .history()
+                .then((rows) => {
+                  if (rows.length > 0) setHistory(mapMemoryHistory(rows, result.after.totalMb))
+                })
+                .catch(() => undefined)
+            })
+            .catch((error: unknown) => {
+              const message = error instanceof Error ? error.message : String(error)
+              setPhase('idle')
+              setStep(0)
+              toast(message || '内存清理失败', message.toUpperCase().includes('UAC') ? 'warning' : 'error')
+            })
+        }, 1150),
+      )
+      return
+    }
+
     timers.current.push(window.setTimeout(() => setStep(1), 320))
     timers.current.push(window.setTimeout(() => { setStep(2); setPercent(releaseMid1) }, 640))
     timers.current.push(window.setTimeout(() => setPercent(releaseMid2), 880))
@@ -163,6 +318,24 @@ export function MemoryCleaner() {
     )
   }
 
+  const handleRefresh = () => {
+    if (!isTauri()) {
+      toast(`内存状态已刷新：当前占用 ${percent}%`, 'info')
+      return
+    }
+    void bridge.memory
+      .getTelemetry()
+      .then((next) => {
+        setRealTelemetry(next)
+        if (phaseRef.current !== 'releasing') setPercent(roundPercent(next.usagePercent))
+        toast(`内存状态已刷新：当前占用 ${roundPercent(next.usagePercent)}%`, 'info')
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        toast(`刷新失败：${message}`, 'error')
+      })
+  }
+
   const handleAutoToggle = (next: boolean) => {
     patchMemoryClean({ autoClean: next })
     toast(next ? `自动清理已开启：内存超过 ${threshold}% 时自动释放` : '自动清理已关闭', 'info')
@@ -173,8 +346,16 @@ export function MemoryCleaner() {
     if (next !== 'off') toast(`定时清理已设置：${SCHEDULE_HINT[next]}`, 'info')
   }
 
-  const usedGb = phase === 'released' ? afterUsedGb : BASE_USED_GB
-  const freeGb = TOTAL_GB - usedGb
+  const usedGb = live ? live.usedMb / 1024 : phase === 'released' ? afterUsedGb : BASE_USED_GB
+  const freeGb = live ? live.availableMb / 1024 : TOTAL_GB - usedGb
+  const processLabel = live ? live.processCount.toLocaleString('en-US') : isTauri() ? '—' : '184'
+  const handleLabel = live ? (live.handleCount ?? 0).toLocaleString('en-US') : isTauri() ? '—' : '52,118'
+  const commitLabel = live
+    ? `${((live.commitMb ?? 0) / 1024).toFixed(1)} / ${((live.commitLimitMb ?? 0) / 1024).toFixed(1)} GB`
+    : isTauri()
+      ? '—'
+      : '14.2 / 36.0 GB'
+  const snapshotLabel = live ? formatClockTime(live.timestampMs) : isTauri() ? '—' : '14:32:08'
 
   return (
     <>
@@ -184,13 +365,13 @@ export function MemoryCleaner() {
         description="看清每一 GB 的去向。选择要清理的 Win32 内存区域，一键回收闲置内存，把被占用的物理内存还给系统。"
         actions={
           <>
-            <Button variant="secondary" onClick={() => toast(`内存状态已刷新：当前占用 ${percent}%`, 'info')}>
+            <Button variant="secondary" onClick={handleRefresh}>
               <RefreshCw className="h-4 w-4" />
               刷新状态
             </Button>
             <Button variant="primary" onClick={handleRelease} disabled={phase === 'releasing'}>
               {phase === 'releasing' ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-              {phase === 'releasing' ? '正在释放…' : phase === 'released' ? `已释放 ${reclaimLabel}` : '一键释放内存'}
+              {phase === 'releasing' ? '正在释放…' : phase === 'released' ? `已释放 ${displayFreedLabel}` : '一键释放内存'}
             </Button>
           </>
         }
@@ -207,9 +388,11 @@ export function MemoryCleaner() {
               <div className="type-caption-upper text-on-dark-soft">物理内存 · PHYSICAL MEMORY</div>
               <h2 className="mt-1 type-title-md text-on-dark">内存占用总览</h2>
             </div>
-            <Badge tone="teal" dot className="bg-transparent text-accent-teal">
-              实时监测
-            </Badge>
+            <span data-testid="memory-live-source" data-source={isTauri() ? 'tauri' : 'demo'}>
+              <Badge tone="teal" dot className="bg-transparent text-accent-teal">
+                实时监测
+              </Badge>
+            </span>
           </div>
 
           <div className="relative mt-5 flex flex-wrap items-center gap-x-8 gap-y-4">
@@ -228,13 +411,13 @@ export function MemoryCleaner() {
             <div className="min-w-[240px] flex-1">
               <div className="type-caption-upper text-on-dark-soft">已用 / 总内存</div>
               <div className="ut-tnum mt-1 type-display-md text-on-dark">
-                {usedGb.toFixed(1)} / {TOTAL_GB} GB
+                {usedGb.toFixed(1)} / {totalGb.toFixed(1)} GB
               </div>
               <div className="mt-4 grid grid-cols-3 gap-2.5">
                 {[
                   { label: '已用', value: `${usedGb.toFixed(1)} GB` },
                   { label: '可用', value: `${freeGb.toFixed(1)} GB` },
-                  { label: '总量', value: `${TOTAL_GB} GB` },
+                  { label: '总量', value: `${totalGb.toFixed(1)} GB` },
                 ].map((s) => (
                   <div key={s.label} className="rounded-md bg-surface-dark-elevated px-3 py-2">
                     <div className="type-caption-upper text-on-dark-soft">{s.label}</div>
@@ -245,8 +428,10 @@ export function MemoryCleaner() {
               <div className="mt-3 flex items-center gap-2 text-[12px] text-on-dark-soft">
                 <span className="h-1.5 w-1.5 rounded-full bg-accent-teal" aria-hidden />
                 {phase === 'released'
-                  ? `本轮已回收 ${reclaimLabel} · 占用已降至 ${afterPercent}%`
-                  : `可回收 ${reclaimLabel} · 约当前占用的 ${reclaimGb > 0 ? Math.round((reclaimGb / BASE_USED_GB) * 100) : 0}%`}
+                  ? `本轮已回收 ${displayFreedLabel} · 占用已降至 ${displayAfterPercent}%`
+                  : isTauri()
+                    ? `实时遥测已接入 · 点击「一键释放内存」按所选 ${selectedCount} 个区域回收`
+                    : `可回收 ${reclaimLabel} · 约当前占用的 ${reclaimGb > 0 ? Math.round((reclaimGb / BASE_USED_GB) * 100) : 0}%`}
               </div>
             </div>
           </div>
@@ -265,7 +450,7 @@ export function MemoryCleaner() {
             ) : phase === 'released' ? (
               <div className="flex items-center gap-2 text-[13px] text-on-dark">
                 <CheckCircle2 className="h-4 w-4 text-accent-teal" />
-                已释放 {reclaimLabel} · 内存占用 37% → {afterPercent}% · 刚刚
+                已释放 {displayFreedLabel} · 内存占用 {displayBeforePercent}% → {displayAfterPercent}% · 刚刚
               </div>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -281,11 +466,11 @@ export function MemoryCleaner() {
           <div className="relative mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 text-[11.5px] text-on-dark-soft">
             <span className="inline-flex items-center gap-1.5">
               <Cpu className="h-3.5 w-3.5" />
-              进程 184
+              进程 {processLabel}
             </span>
-            <span>句柄 52,118</span>
-            <span>提交 14.2 / 36.0 GB</span>
-            <span className="ml-auto">快照 14:32:08</span>
+            <span>句柄 {handleLabel}</span>
+            <span>提交 {commitLabel}</span>
+            <span className="ml-auto">快照 {snapshotLabel}</span>
           </div>
         </Card>
 
@@ -426,10 +611,16 @@ export function MemoryCleaner() {
             title="释放明细"
             description={
               phase === 'released'
-                ? `本轮已回收 ${reclaimLabel} · 按来源拆分为 ${selectedCount} 类`
-                : `本次预计可回收 ${reclaimLabel} · 按来源拆分为 ${selectedCount} 类`
+                ? `本轮已回收 ${displayFreedLabel} · 按来源拆分为 ${selectedCount} 类`
+                : isTauri()
+                  ? `已勾选 ${selectedCount} 类区域 · 实际释放量以清理结果为准`
+                  : `本次预计可回收 ${reclaimLabel} · 按来源拆分为 ${selectedCount} 类`
             }
-            action={<span className="ut-tnum type-title-sm text-ink">合计 {reclaimLabel}</span>}
+            action={
+              <span className="ut-tnum type-title-sm text-ink">
+                合计 {isTauri() && !liveResult ? '—' : displayFreedLabel}
+              </span>
+            }
           />
           <div className="mt-2 space-y-5">
             {selectedBreakdown.map((b) => {
@@ -465,7 +656,11 @@ export function MemoryCleaner() {
                 .join(' → ')}
             </span>
             <span className="ut-tnum">
-              {reclaimLabel} ≈ 释放前已用 11.8 GB 的 {reclaimGb > 0 ? ((reclaimGb / BASE_USED_GB) * 100).toFixed(1) : '0.0'}%
+              {isTauri()
+                ? liveResult
+                  ? `实测释放 ${displayFreedLabel}`
+                  : '释放后按实测结果回填'
+                : `${reclaimLabel} ≈ 释放前已用 11.8 GB 的 ${reclaimGb > 0 ? ((reclaimGb / BASE_USED_GB) * 100).toFixed(1) : '0.0'}%`}
             </span>
           </div>
         </Card>
@@ -503,6 +698,11 @@ export function MemoryCleaner() {
           description="最近 3 次释放记录 · 按时间倒序"
           action={<span className="text-[12px] text-muted-soft">共 {history.length} 条</span>}
         />
+        {history.length === 0 && (
+          <p className="rounded-lg border border-hairline-soft bg-surface-soft p-4 text-[12px] text-muted">
+            暂无释放记录
+          </p>
+        )}
         <div className="grid grid-cols-3 gap-3">
           {history.map((h) => (
             <div key={h.id} className="rounded-lg border border-hairline-soft bg-surface-soft p-4">
@@ -527,7 +727,9 @@ export function MemoryCleaner() {
       </Card>
 
       <p className="mt-6 text-center text-[11.5px] text-muted-soft">
-        Phase 1.5 · 五类可清理区域与清理规则保存到 AppConfig；内存数值为本地演示数据，不代表已接入系统清理能力。
+        {isTauri()
+          ? 'Phase 2A · 内存遥测来自 Windows GlobalMemoryStatusEx / GetPerformanceInfo；清理通过 ut-helper 提权执行。'
+          : 'Phase 1.5 · 五类可清理区域与清理规则保存到 AppConfig；内存数值为本地演示数据，不代表已接入系统清理能力。'}
       </p>
     </>
   )

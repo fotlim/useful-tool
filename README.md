@@ -4,7 +4,7 @@
 > 唯一视觉依据：[docs/DESIGN.md](./docs/DESIGN.md)（`C:\Users\LinOcean\Downloads\DESIGN.md` 的逐字归档副本）。
 > GitHub：https://github.com/fotlim/useful-tool
 
-**当前阶段：Phase 1.8 — 动态托盘菜单、进阶插件底座预留与编辑态精修。** 在 Phase 1.7 的 Bento 工作台与 `dashboardWidgets` 契约之上：PLUGIN_SPEC 升 v1.4（`trayItems` + 三段式动态托盘 + `system.wallpaper` / `mail:imap-smtp` / `sidecar:translucenttb` 白名单 + TranslucentTB 可选扩展），设置页托盘菜单预览升级为可定制配置器，并修复 1×1 窄卡编辑态遮挡。具体业务引擎仍留待 Phase 2 接入。
+**当前阶段：Phase 2A — 系统维护与网络底座真实原生能力。** 正式进入 Phase 2：`ut-helper` 真实 UAC Named Pipe 提权链 + Win32 白名单动作；`memory.rs` 真实内存遥测/清理、`campus_auth.rs` 独立 Dr.COM 方案、`startup.rs` 开机自启、`network_tools.rs` 原生端口与 Hosts 多方案。Mihomo / Aria2 / yt-dlp / ncmdump / OpenList / 格式转换 / 书签 / 剪贴板仍留待 Phase 2B / 2C。
 
 ![工作台 · 浅色](./screenshots/01-dashboard-light.png)
 
@@ -74,11 +74,25 @@
 | 设置页托盘菜单配置器 | `src/components/TrayMenuConfigurator.tsx` · `src/pages/platform/Settings.tsx` | 暖炭三段式实时预览；核心常驻 4 只读、已启用插件 tray 5 行：Switch 显隐 → `trayMenu.hidden`、↑↓ 排序 → `trayMenu.order`；`更多插件操作`可展开；恢复默认；`AppConfig.trayMenu`（Rust+TS+localStorage）持久化且旧 config 兼容。 |
 | 进阶插件底座预留 | `src-tauri/src/plugins.rs` · `src-tauri/src/components.rs` · `src/pages/platform/Components.tsx` · `THIRD_PARTY_NOTICES.md` | 7 个二线插件仅规范/登记不写业务；`system.wallpaper`（普通用户、opt-in、审计）；`mail:imap-smtp` / `sidecar:translucenttb` 绑定说明；`component_specs()` 新增 `translucenttb` 可选扩展（kind extension、optional、GPL-3.0、requiresPlugin useful.translucenttb、isolatedProcess）—— `core_component_specs()` 仍7个、不计核心健康告警；#/components 独立区显示 GPL-3.0 独立进程隔离等标注。 |
 
+## Phase 2A 交付一览
+
+| 改造 | 落点 | 关键结果 |
+|---|---|---|
+| ut-helper 真实 UAC Named Pipe 链路 | `crates/ut-helper/src/main.rs` · `src-tauri/src/helper_client.rs` · `docs/HELPER_PROTOCOL.md` | `--stdio` 保留；新增 `--pipe <name>` 单次 NDJSON 往返；`helper_client::call_helper_elevated` 创建随机 `\\.\pipe\useful-tool-helper-<uuid>`（当前用户 SID + Administrators DACL）、`ShellExecuteExW(runas, SW_HIDE)`、`ERROR_CANCELLED→E_UAC_DECLINED` 不重试；白名单 13 actions（新增 `net.clear_arp`）。 |
+| ut-helper Win32 白名单动作 | `crates/ut-helper/src/main.rs` | `memory.clean` 五区真 Win32（SeProfileSingleProcessPrivilege/SeIncreaseQuotaPrivilege、EmptyWorkingSet、NtSetSystemInformation 待机/低优先级/修改页、SetSystemFileCacheSize）返回前后内存差；`net.flush_dns/reset_winsock/reset_tcpip/reset_proxy/reset_network_adapter/clear_arp` 固定绝对路径参数数组无 shell；`hosts.apply/restore` 自动 `hosts.bak-<ts>` 备份原子写/回滚；`autostart.set_hklm` 只允许4个 root 含 `startup_approved_run32`；`proxy.tun_*` 保持2B骨架。 |
+| 核心 `memory.rs` 真实内存遥测与调度 | `src-tauri/src/memory.rs` · `src/pages/system/MemoryCleaner.tsx` · `core.memory` Bento | `GlobalMemoryStatusEx`+`GetPerformanceInfo`（真实 total/used/usage/cache/standby estimate）2s可见→10s托盘；`memory_clean_now` → `memory.clean` + 前后差 + 50条真实历史 + 2s/10s事件；阈值/定时自动清理+120s防抖、E_UAC_DECLINED暂停当前周期；全局快捷键 Ctrl+Shift+M 用 tauri-plugin-global-shortcut；托盘核心区「一键释放内存·已用 x%」实时刷新。 |
+| 预装插件 `campus_auth.rs` 独立 Dr.COM 方案 | `src-tauri/src/campus_auth.rs` · `src/pages/network/CampusAuth.tsx` · `useful.campus-auth` Bento/托盘 | 独立设计不引用 campus-net；DPAPI(`CryptProtectData`) 密文 `<dataDir>/secrets/campus-auth.dpapi`+仅掩码；Dr.COM 默认模板/变量替换/成功规则/cURL抓包→模板/JSON导入导出；Tokio supervisor 仅 enabled&&policy allowed，204/302探活、2→4→8→16→32→60 退避、托盘通知+日志+`useful-tool://campus-auth-status`；托盘文案实时「校园网在线状态·已认证」且立即重连真实执行。 |
+| 预装插件 `startup.rs` 开机自启 | `src-tauri/src/startup.rs` · `src/pages/system/Startup.tsx` · `useful.startup-manager` Bento | 真读 HKCU/HKLM/WOW6432 Run + 用户/公共 Startup 文件夹 + StartupApproved(Run/Run32/StartupFolder) 二进制位编解码；HKCU写 StartupApproved、HKLM经helper；explorer /select 定位；缺失/Temp 风险徽章；`--silent` 自启 HKCU Run 并启动隐藏主窗；Bento真实统计+rescan。 |
+| 预装插件 `network_tools.rs` 网络工具 | `src-tauri/src/network_tools.rs` · `src/pages/network/NetworkTools.tsx` · `useful.network-tools` Bento/托盘 | 6修复项映射 helper（dns/winsock/tcpip/arp/winhttp/adapter）+ 逐项实时 `network-repair-progress`；`GetExtendedTcpTable`/`GetExtendedUdpTable` 原生监听端口（无 netstat）含 IPv4/6、PID/进程路径、isOwnApp/isSidecar/isSystemCritical、安全 kill 硬拒PID≤4/自身；hosts-profiles.json 多方案合并预览→hosts.apply 备份→hosts.restore；托盘「快速刷新 DNS」真实执行。 |
+| 前端双模桥接 | `src/lib/bridge.ts` · `src/components/bento/{core-widgets,plugin-widgets}.tsx` | 新增15类型+ bridge.memory/campusAuth/startup/network 全部方法及 mockInvoke 回退；所有页面 isTauri 门控接真，非 Tauri 原演示行为 100% 保留；Bento core.memory 接遥测与 cleanNow，campus/startup/network 卡接真实动作。 |
+
+**Gate P2A**：`cargo fmt --all -- --check` 通过；`cargo check --workspace --all-targets` 0 error；`cargo test --workspace` **147 passed**（useful-tool lib 130 + ut-helper 17）0 failed——含 DPAPI 往返、模板替换/cURL、204/302 loopback状态机、回退序列、memory遥测、StartupApproved位编解码、Hosts合并、Named Pipe协议、新白名单、禁用 guard 停等专项；`pnpm typecheck` 0；`pnpm build` 2301 modules；`pnpm smoke` **76 / 76** 无回归；`cargo build --workspace` 与 `tauri build --debug --no-bundle` 成功（见下）。真实只读实测：内存 total 32664MB/used 21229MB/64.99%/cache 9749MB；端口 108 条 IPv4/IPv6；启动项 7条；hosts 可读。
+
 ### 铁律（Phase 1 底座，Phase 1.5 / 1.6 / 1.7 / 1.8 延续）
 
 - **界面同源**：Phase 1 零重写平移 Phase 0 定稿（含 `.bg-surface-dark` 作用域修复）；Phase 1.5 只做本指令的体验升级，继续只用 `tokens.css`。
 - **主进程绝不整体提权**：主窗口普通用户运行，确保 Tauri v2 `onDragDropEvent` 文件拖拽不被 UIPI 拦截；提权只走 `crates/ut-helper` 的固定白名单。
-- **严格控界**：只搭底座，不抢跑 Phase 2 业务。
+- **严格控界**：Phase 2A 只实装 ut-helper + 内存清理 / 校园网认证 / 开机自启 / 网络工具，其余一律留待 Phase 2B / 2C。
 - **双模桥接**：所有后端调用收口 `src/lib/bridge.ts`，浏览器下缓存内存演示数据，76 项 UI smoke 全过。
 
 ## 快速开始
@@ -185,7 +199,7 @@ useful-tool/
 │    ├─ 34–37                        ← 4 处定稿微调的放大确认（暗卡边界 / KPI 数字 / 侧栏 / 问候语）
 │    ├─ 38–44                        ← Phase 1.5 新图（插件管理台/动态侧栏/引擎抽屉/缩放 125%/开发规范/cURL/内存区域）
 │    └─ 45–50                        ← Phase 1.6 新图（侧栏槽位分布/11 项插件中心/信任模式开关/严格隔离拦截/工作台自适应/组件归属）
-├─ src/                             ← Phase 1.8 前端（动态托盘配置器 + Bento 工作台）
+├─ src/                             ← Phase 2A 前端（真实模块接线 + 双模桥接 + Bento 工作台）
 │  ├─ main.tsx / App.tsx / index.css / styles/tokens.css
 │  ├─ lib/{app-context.tsx,app-config.ts,plugin-policy.ts,curl.ts,routes.ts,bridge.ts}
 │  ├─ lib/widget-sdk.ts              ← PluginWidgetContract + window.usefulTool.widget
@@ -199,8 +213,8 @@ useful-tool/
 │  ├─ Cargo.toml / build.rs / tauri.conf.json
 │  ├─ capabilities/default.json
 │  ├─ icons/
-│  └─ src/{main.rs,lib.rs,app_state.rs,window_commands.rs,tray.rs,sidecar.rs,logger.rs,components.rs,plugins.rs,helper_client.rs}
-├─ crates/ut-helper/                 ← 独立提权辅助可执行骨架（UAC on demand）
+│  └─ src/{main.rs,lib.rs,app_state.rs,window_commands.rs,tray.rs,sidecar.rs,logger.rs,components.rs,plugins.rs,helper_client.rs,memory.rs,campus_auth.rs,startup.rs,network_tools.rs}
+├─ crates/ut-helper/                 ← 独立提权 helper（--pipe UAC Named Pipe + --stdio 测试）,真实 Win32 白名单动作
 ├─ plugins-builtin/                  ← 11 个预装插件 manifest（8 业务模块 + hash-check / lan-share / qr-kit）
 ├─ scripts/{shot.mjs,capture-finals.mjs,smoke.mjs}
 ├─ THIRD_PARTY_NOTICES.md            ← 三方许可 + OpenList AGPL-3.0 / TranslucentTB GPL-3.0 独立进程隔离
@@ -216,6 +230,6 @@ useful-tool/
 - 截图：`screenshots/` 65 个文件（headless Edge，1440×900 主图；长图 1200/1600×1440）；重拍 01–33 与既有 P1.5/P1.6/P1.7 图，新增 `60-phase18-edit-chrome.png`、`61-phase18-tray-configurator.png`、`62-phase18-tray-more-expanded.png`、`63-phase18-translucenttb-extension.png`。完整清单：`00-contact-sheet.png`、`00-states-contact-sheet.png`、`01-dashboard-light.png`、`02-dashboard-dark.png`、`03-campus-auth.png`、`04-proxy.png`、`05-network-tools.png`、`06-downloader.png`、`07-video.png`、`08-ncm-unlock.png`、`09-cloud-drive.png`、`10-converter.png`、`11-bookmarks.png`、`12-clipboard.png`、`13-memory-cleaner.png`、`14-startup.png`、`15-plugins.png`、`16-plugin-hash.png`、`17-plugin-lan.png`、`18-plugin-qr.png`、`19-components.png`、`20-logs.png`、`21-settings-light.png`、`22-settings-dark.png`、`23-design-system.png`、`24-command-palette.png`、`25-video-parsed.png`、`26-bookmarks-scan.png`、`27-ncm-added.png`、`28-converter-queue.png`、`29-components-downloading.png`、`30-downloader-drawer.png`、`31-plugin-hash-result.png`、`32-log-filter.png`、`33-memory-released.png`、`34-micro-dark-card-boundary.png`、`35-micro-kpi-numerals.png`、`36-micro-sidebar-reachable.png`、`37-micro-greeting-setting.png`、`38-phase15-plugins-management.png`、`39-phase15-extensions-sidebar.png`、`40-phase15-engine-settings-drawer.png`、`41-phase15-zoom-125.png`、`42-phase15-plugin-dev-spec.png`、`43-phase15-curl-preview.png`、`44-phase15-memory-areas.png`、`45-phase16-sidebar-slots.png`、`46-phase16-plugins-center.png`、`47-phase16-plugin-trust-mode.png`、`48-phase16-strict-blocked-local.png`、`49-phase16-dashboard-adaptive.png`、`50-phase16-components-ownership.png`、`51-phase17-bento-light.png`、`52-phase17-bento-dark.png`、`53-phase17-edit-drag-ghost.png`、`54-phase17-resize-badge.png`、`55-phase17-card-style-panel.png`、`56-phase17-canvas-beauty-panel.png`、`57-phase17-card-library.png`、`58-phase17-zero-plugin.png`、`59-phase17-telemetry-preset.png`、`60-phase18-edit-chrome.png`、`61-phase18-tray-configurator.png`、`62-phase18-tray-more-expanded.png`、`63-phase18-translucenttb-extension.png`。
 - Phase 1.8 Rust：`cargo fmt --all -- --check` 通过；`cargo check --workspace` 0 error；`cargo test --workspace` **83 passed**（useful-tool 76 + ut-helper 7）。新增覆盖 trayItems 合法加载/超2/非法 kind/缺 actionId 拒绝、托盘>4自动折叠、`system.wallpaper`、`mail:imap-smtp`、`sidecar:translucenttb` 白名单、AppConfig.trayMenu 持久化/旧配置兼容、TranslucentTB 可选扩展 flags。
 - Tauri CLI `2.13.1 info`：WebView2 `159.0.4402.78` ✔ · MSVC Visual Studio 生成工具 2022 ✔ · rustc 1.100.1 ✔。
-- Tauri CLI `tauri build --debug --no-bundle` 成功（Phase 1.8 最终源码）：产出 `target/debug/useful-tool.exe`，27,992,064 bytes。
+- Phase 2A 构建：`cargo build --manifest-path src-tauri/Cargo.toml --workspace` 成功；`tauri build --debug --no-bundle` 成功，最终 `target/debug/useful-tool.exe` **29,455,360 bytes**，同目录 `ut-helper.exe` **961,024 bytes**。
 
 > 说明：纯浏览器回退（`pnpm dev` / Playwright）中数据仍是内存演示数据，刷新重置、拖拽为模拟（`click to choose`）；在 Tauri 桌面容器内，前端经 `src/lib/bridge.ts` 走真实 `invoke` / `listen`，窗口控制与 `onDragDropEvent` 已接上。业务系统能力仍按 Phase 2 分批接入。

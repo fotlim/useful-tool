@@ -8,6 +8,7 @@ import {
   KeyRound,
   LoaderCircle,
   Lock,
+  LogOut,
   Router,
   ShieldCheck,
   TimerReset,
@@ -16,6 +17,8 @@ import {
   Zap,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context'
+import { bridge, isTauri, type CampusAuthStatus, type CampusAuthTemplate, type CampusCredentialInfo } from '../../lib/bridge'
+import { parseCurlCommand } from '../../lib/curl'
 import {
   Badge,
   Button,
@@ -135,6 +138,75 @@ function maskAccount(value: string): string {
   return `${compact.slice(0, 4)}****${compact.slice(-2)}`
 }
 
+function backendPhase(state: string): AuthPhase {
+  if (state === 'online') return 'online'
+  if (state === 'connecting') return 'authenticating'
+  return 'offline'
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function clockText(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '—'
+  const d = new Date(ms)
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
+}
+
+function dateTimeText(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '—'
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function durationText(lastLoginMs: number): string {
+  if (!lastLoginMs) return '—'
+  const minutes = Math.max(0, Math.floor((Date.now() - lastLoginMs) / 60000))
+  if (minutes < 60) return `${minutes}m`
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+}
+
+function templatePairsFromParams(data: string): Array<{ name: string; value: string }> {
+  const pairs: Array<{ name: string; value: string }> = []
+  new URLSearchParams(data).forEach((value, name) => {
+    const lower = name.toLowerCase()
+    if (/pass|pwd|密码/i.test(lower)) pairs.push({ name, value: '{{password}}' })
+    else if (/user|account|账号|学号/i.test(lower)) pairs.push({ name, value: '{{account}}' })
+    else pairs.push({ name, value })
+  })
+  return pairs
+}
+
+/** 浏览器 Copy as cURL 原文 → CampusAuthTemplate（本地解析，不执行内容，账号密码落成占位符）。 */
+function templateFromCurl(raw: string, base: CampusAuthTemplate): CampusAuthTemplate {
+  const parsed = parseCurlCommand(raw)
+  if (!parsed.ok) throw new Error(parsed.error)
+  let url = parsed.url
+  let query: Array<{ name: string; value: string }> = []
+  try {
+    const u = new URL(parsed.url)
+    query = templatePairsFromParams(u.search.replace(/^\?/, ''))
+    u.search = ''
+    url = u.toString()
+  } catch {
+    /* 保留原文 URL，交给后端校验 */
+  }
+  const form = parsed.data ? templatePairsFromParams(parsed.data) : []
+  const headers = Object.entries(parsed.headers).map(([name, value]) => ({ name, value }))
+  return {
+    ...base,
+    id: base.id || 'custom-curl',
+    name: '自定义抓包',
+    url,
+    method: parsed.method || (parsed.data ? 'POST' : 'GET'),
+    headers,
+    query,
+    form,
+  }
+}
+
 function levelClass(level: LogLevel): string {
   if (level === 'INFO') return 'text-accent-teal'
   if (level === 'WARN') return 'text-accent-amber'
@@ -148,6 +220,8 @@ export function CampusAuth() {
   const [heartbeatNote, setHeartbeatNote] = useState('28 秒前 · 204 OK')
   const [logs, setLogs] = useState<AuthLog[]>(INITIAL_LOGS)
   const authTimer = useRef<number | null>(null)
+  const [backendStatus, setBackendStatus] = useState<CampusAuthStatus | null>(null)
+  const [credentialInfo, setCredentialInfo] = useState<CampusCredentialInfo | null>(null)
 
   const [account, setAccount] = useState('202310041278')
   const [credOpen, setCredOpen] = useState(false)
@@ -162,18 +236,101 @@ export function CampusAuth() {
   const [templatePick, setTemplatePick] = useState('drcom')
   const [captureRaw, setCaptureRaw] = useState('')
 
+  const pushLog = (level: LogLevel, module: string, message: string) => {
+    setLogs((prev) => [...prev.slice(-79), { time: nowTime(), level, module, message }])
+  }
+
+  const reflectBackendStatus = (next: CampusAuthStatus) => {
+    setBackendStatus(next)
+    setPhase(backendPhase(next.state))
+    if (next.lastCheckedMs > 0) setHeartbeatAt(clockText(next.lastCheckedMs))
+    setHeartbeatNote(next.message || (next.state === 'online' ? '刚刚 · 204 OK' : next.state))
+    setCredentialInfo((prev) => ({
+      hasCredentials: next.hasCredentials,
+      accountMasked: next.accountMasked || (next.hasCredentials ? prev?.accountMasked || '' : ''),
+    }))
+  }
+
   useEffect(() => {
     return () => {
       if (authTimer.current !== null) window.clearTimeout(authTimer.current)
     }
   }, [])
 
-  const pushLog = (level: LogLevel, module: string, message: string) => {
-    setLogs((prev) => [...prev.slice(-79), { time: nowTime(), level, module, message }])
-  }
+  /* Phase 2A：Tauri 桌面端接入真实校园网认证后端；纯浏览器演示模式保持原样。 */
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    let unsubscribe: (() => void) | undefined
+
+    const apply = (next: CampusAuthStatus) => {
+      if (!cancelled) reflectBackendStatus(next)
+    }
+
+    void bridge.campusAuth
+      .onStatus(apply)
+      .then((off) => {
+        if (cancelled) off()
+        else unsubscribe = off
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) pushLog('WARN', 'campus', `状态订阅失败 · ${errorText(error)}`)
+      })
+
+    void (async () => {
+      try {
+        const status = await bridge.campusAuth.getStatus()
+        if (!cancelled) reflectBackendStatus(status)
+      } catch (error) {
+        if (!cancelled) pushLog('WARN', 'campus', `读取校园网认证状态失败 · ${errorText(error)}`)
+      }
+      try {
+        const info = await bridge.campusAuth.credentialInfo()
+        if (!cancelled) setCredentialInfo(info)
+      } catch (error) {
+        if (!cancelled) pushLog('WARN', 'credential', `读取凭据信息失败 · ${errorText(error)}`)
+      }
+      try {
+        const template = await bridge.campusAuth.getTemplate()
+        if (!cancelled) {
+          if (template.url) setAuthUrl(template.url)
+          if (template.name) setTemplateName(template.name)
+        }
+      } catch {
+        /* 模板读取失败时保留现有占位 */
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      unsubscribe?.()
+    }
+  }, [])
 
   const beginAuth = (origin: 'manual' | 'recover') => {
     if (phase === 'authenticating') return
+    if (isTauri()) {
+      setPhase('authenticating')
+      pushLog('INFO', 'auth', origin === 'recover' ? '检测到网络恢复 · 开始重新认证' : '手动触发立即认证 · 调用本机认证')
+      void (async () => {
+        try {
+          const next = await bridge.campusAuth.login()
+          reflectBackendStatus(next)
+          if (next.state === 'online') {
+            pushLog('INFO', 'auth', `认证成功 · ${next.message || '已在线'}${next.latencyMs ? ` · ${next.latencyMs} ms` : ''}`)
+            toast('认证成功 · 已恢复在线', 'success')
+          } else {
+            pushLog('WARN', 'auth', next.message || `认证未完成 · ${next.state}`)
+            toast(next.message || '认证未完成', 'warning')
+          }
+        } catch (error) {
+          setPhase('offline')
+          pushLog('ERROR', 'auth', `认证失败 · ${errorText(error)}`)
+          toast(`认证失败：${errorText(error)}`, 'error')
+        }
+      })()
+      return
+    }
     setPhase('authenticating')
     pushLog('INFO', 'auth', origin === 'recover' ? '检测到网络恢复 · 开始重新认证' : '手动触发立即认证 · 读取 DPAPI 凭据')
     if (authTimer.current !== null) window.clearTimeout(authTimer.current)
@@ -196,6 +353,21 @@ export function CampusAuth() {
     toast('已模拟断网 · 心跳已停止', 'warning')
   }
 
+  const disconnectAuth = () => {
+    if (!isTauri()) return
+    void (async () => {
+      try {
+        const next = await bridge.campusAuth.disconnect()
+        reflectBackendStatus(next)
+        pushLog('INFO', 'auth', `已手动断开 · ${next.message || '已退出认证'}`)
+        toast('已断开校园网认证', 'info')
+      } catch (error) {
+        pushLog('ERROR', 'auth', `断开认证失败 · ${errorText(error)}`)
+        toast(`断开认证失败：${errorText(error)}`, 'error')
+      }
+    })()
+  }
+
   const copyText = (text: string) => {
     void navigator.clipboard?.writeText(text).catch(() => undefined)
     toast(`已复制：${text}`, 'success')
@@ -210,6 +382,26 @@ export function CampusAuth() {
   const saveCredential = () => {
     if (!draftAccount.trim() || !draftPassword) return
     const nextAccount = draftAccount.trim()
+    if (isTauri()) {
+      void (async () => {
+        try {
+          const info = await bridge.campusAuth.saveCredentials(nextAccount, draftPassword)
+          setCredentialInfo(info)
+          setAccount(nextAccount)
+          setCredOpen(false)
+          setDraftPassword('')
+          pushLog('INFO', 'credential', `凭据已更新 · 账号 ${info.accountMasked} · DPAPI 已重新加密`)
+          toast('凭据已更新 · Windows DPAPI 已加密保存', 'success')
+          const status = await bridge.campusAuth.login()
+          reflectBackendStatus(status)
+          if (status.state === 'online') pushLog('INFO', 'auth', `认证成功 · ${status.message || '已在线'}`)
+        } catch (error) {
+          pushLog('ERROR', 'credential', `凭据更新失败 · ${errorText(error)}`)
+          toast(`凭据更新失败：${errorText(error)}`, 'error')
+        }
+      })()
+      return
+    }
     setAccount(nextAccount)
     setCredOpen(false)
     setDraftPassword('')
@@ -217,7 +409,75 @@ export function CampusAuth() {
     toast('凭据已更新 · Windows DPAPI 已加密保存', 'success')
   }
 
+  const clearCredential = () => {
+    if (!isTauri()) return
+    void (async () => {
+      try {
+        const info = await bridge.campusAuth.clearCredentials()
+        setCredentialInfo(info)
+        pushLog('INFO', 'credential', '已清除本机 DPAPI 凭据')
+        toast('已清除本机 DPAPI 凭据', 'success')
+        const next = await bridge.campusAuth.getStatus()
+        reflectBackendStatus(next)
+      } catch (error) {
+        toast(`清除凭据失败：${errorText(error)}`, 'error')
+      }
+    })()
+  }
+
   const applyTemplate = () => {
+    if (isTauri()) {
+      const raw = captureRaw.trim()
+      if (raw.startsWith('{')) {
+        void bridge.campusAuth
+          .importTemplate(raw)
+          .then((tpl) => {
+            setAuthUrl(tpl.url)
+            setTemplateName(tpl.name || '自定义模板')
+            setTemplateOpen(false)
+            setCaptureRaw('')
+            toast(`已导入模板「${tpl.name}」· 认证地址已更新`, 'success')
+          })
+          .catch((error: unknown) => toast(`导入模板失败：${errorText(error)}`, 'error'))
+        return
+      }
+      void (async () => {
+        try {
+          const base = await bridge.campusAuth.getTemplate()
+          if (raw) {
+            if (/curl\s/i.test(raw)) {
+              const saved = await bridge.campusAuth.saveTemplate(templateFromCurl(raw, base))
+              setAuthUrl(saved.url)
+              setTemplateName(saved.name)
+            } else {
+              const rawMatch = raw.match(/https?:\/\/[^\s'"]+/)
+              if (!rawMatch) {
+                toast('未识别到认证地址 · 请粘贴 curl 或模板 JSON', 'error')
+                return
+              }
+              const saved = await bridge.campusAuth.saveTemplate({ ...base, name: '自定义抓包', url: rawMatch[0] })
+              setAuthUrl(saved.url)
+              setTemplateName(saved.name)
+            }
+          } else {
+            const picked = CAPTURE_TEMPLATES.find((t) => t.id === templatePick) ?? CAPTURE_TEMPLATES[0]
+            const saved = await bridge.campusAuth.saveTemplate({ ...base, name: picked.name, url: picked.url })
+            setAuthUrl(saved.url)
+            setTemplateName(saved.name)
+            toast(`已导入「${saved.name}」模板 · 认证地址已更新`, 'success')
+            setTemplateOpen(false)
+            setCaptureRaw('')
+            return
+          }
+          setTemplateOpen(false)
+          setCaptureRaw('')
+          toast('抓包模板已保存 · 认证地址已更新', 'success')
+        } catch (error) {
+          toast(`导入模板失败：${errorText(error)}`, 'error')
+        }
+      })()
+      return
+    }
     const rawMatch = captureRaw.match(/https?:\/\/[^\s'"]+/)
     if (rawMatch) {
       setAuthUrl(rawMatch[0])
@@ -235,9 +495,46 @@ export function CampusAuth() {
     toast(`已导入「${picked.name}」模板 · 认证地址已更新`, 'success')
   }
 
+  const exportTemplate = () => {
+    if (!isTauri()) return
+    void (async () => {
+      try {
+        const json = await bridge.campusAuth.exportTemplate()
+        await navigator.clipboard?.writeText(json).catch(() => undefined)
+        toast('模板 JSON 已导出并复制到剪贴板', 'success')
+      } catch (error) {
+        toast(`导出模板失败：${errorText(error)}`, 'error')
+      }
+    })()
+  }
+
   const meta = PHASE_META[phase]
+  const realMode = isTauri()
+  const backendState = realMode ? backendStatus?.state : undefined
   const badgeTone = phase === 'online' ? 'teal' : phase === 'authenticating' ? 'warning' : 'error'
-  const accountMask = maskAccount(account)
+  const stateLabel =
+    realMode && backendState === 'disabled' ? '已禁用' : realMode && backendState === 'error' ? '认证异常' : meta.label
+  const stateBadge = realMode && backendState === 'disabled' ? '已停用' : realMode && backendState === 'error' ? '异常' : meta.badge
+  const statusDescription = realMode && backendStatus?.message ? backendStatus.message : meta.description
+  const latencyLabel = realMode
+    ? backendStatus && backendStatus.latencyMs > 0
+      ? `${backendStatus.latencyMs} ms`
+      : '—'
+    : phase === 'offline'
+      ? '—'
+      : '28 ms'
+  const localIpLabel = realMode ? '—' : '10.14.23.87'
+  const onlineDurationLabel = realMode ? (backendStatus?.lastLoginMs ? durationText(backendStatus.lastLoginMs) : '—') : '3h 24m'
+  const lastUpdatedLabel = realMode ? (backendStatus?.lastLoginMs ? dateTimeText(backendStatus.lastLoginMs) : '—') : '2026-12-21 20:14'
+  const loginStartLabel = realMode
+    ? backendStatus?.lastLoginMs
+      ? `${clockText(backendStatus.lastLoginMs).slice(0, 5)} 起`
+      : '—'
+    : '14:32 起 · 会话 4h'
+  const credentialBadge = realMode && credentialInfo?.hasCredentials === false ? '未设置' : '已加密'
+  const accountMask = realMode
+    ? credentialInfo?.accountMasked || (credentialInfo?.hasCredentials === false ? '未设置' : '—')
+    : maskAccount(account)
 
   return (
     <>
@@ -253,10 +550,19 @@ export function CampusAuth() {
             </Button>
           ) : (
             <>
-              <Button variant="secondary" onClick={simulateOffline} disabled={phase === 'authenticating'}>
-                <WifiOff className="h-4 w-4" />
-                模拟断网
-              </Button>
+              {realMode ? (
+                phase === 'online' && (
+                  <Button variant="secondary" onClick={disconnectAuth}>
+                    <LogOut className="h-4 w-4" />
+                    断开认证
+                  </Button>
+                )
+              ) : (
+                <Button variant="secondary" onClick={simulateOffline} disabled={phase === 'authenticating'}>
+                  <WifiOff className="h-4 w-4" />
+                  模拟断网
+                </Button>
+              )}
               <Button variant="primary" onClick={() => beginAuth('manual')} disabled={phase === 'authenticating'}>
                 {phase === 'authenticating' ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
                 {phase === 'authenticating' ? '认证中…' : '立即认证'}
@@ -273,12 +579,21 @@ export function CampusAuth() {
               <div className="type-caption-upper text-muted">连接状态 · CONNECTION</div>
               <div className="mt-2 flex items-center gap-3">
                 <StatusDot color={meta.dot} pulse={phase !== 'offline'} />
-                <span className="type-display-sm text-ink">{meta.label}</span>
+                <span className="type-display-sm text-ink">{stateLabel}</span>
                 <Badge tone={badgeTone} dot>
-                  {meta.badge}
+                  {stateBadge}
                 </Badge>
+                {realMode && (
+                  <span
+                    data-testid="campus-auth-real-source"
+                    data-state={backendState ?? 'loading'}
+                    className="rounded-pill border border-hairline px-2 py-0.5 text-[11px] text-muted"
+                  >
+                    真实后端 · {backendState ?? '读取中'}
+                  </span>
+                )}
               </div>
-              <p className="mt-1 text-[13px] text-body">{meta.description}</p>
+              <p className="mt-1 text-[13px] text-body">{statusDescription}</p>
             </div>
             <IconTile tone={phase === 'online' ? 'coral' : 'strong'} className="h-12 w-12">
               {phase === 'offline' ? <WifiOff className="h-5 w-5" /> : <Wifi className="h-5 w-5" />}
@@ -293,18 +608,18 @@ export function CampusAuth() {
             </div>
             <div className="px-4">
               <div className="type-caption-upper text-muted">延迟</div>
-              <div className="ut-tnum mt-1 font-mono text-[20px] leading-[1.3] text-ink">{phase === 'offline' ? '—' : '28 ms'}</div>
+              <div className="ut-tnum mt-1 font-mono text-[20px] leading-[1.3] text-ink">{latencyLabel}</div>
               <div className="mt-0.5 text-[12px] text-muted">阈值 500 ms</div>
             </div>
             <div className="px-4">
               <div className="type-caption-upper text-muted">本机 IP</div>
-              <div className="ut-tnum mt-1 font-mono text-[20px] leading-[1.3] text-ink">10.14.23.87</div>
-              <div className="mt-0.5 text-[12px] text-muted">10.14.0.0/20</div>
+              <div className="ut-tnum mt-1 font-mono text-[20px] leading-[1.3] text-ink">{localIpLabel}</div>
+              <div className="mt-0.5 text-[12px] text-muted">{realMode ? '—' : '10.14.0.0/20'}</div>
             </div>
             <div className="px-4">
               <div className="type-caption-upper text-muted">已在线</div>
-              <div className="ut-tnum mt-1 font-mono text-[20px] leading-[1.3] text-ink">3h 24m</div>
-              <div className="mt-0.5 text-[12px] text-muted">14:32 起 · 会话 4h</div>
+              <div className="ut-tnum mt-1 font-mono text-[20px] leading-[1.3] text-ink">{onlineDurationLabel}</div>
+              <div className="mt-0.5 text-[12px] text-muted">{loginStartLabel}</div>
             </div>
           </div>
 
@@ -353,7 +668,7 @@ export function CampusAuth() {
             <Lock className="h-4 w-4 text-primary" strokeWidth={1.8} />
             <h2 className="type-title-sm text-ink">DPAPI 加密凭据</h2>
             <Badge tone="teal" className="ml-auto">
-              已加密
+              {credentialBadge}
             </Badge>
           </div>
           <p className="mt-1 text-[12.5px] text-muted">明文只存在于内存，落盘即加密。</p>
@@ -361,7 +676,9 @@ export function CampusAuth() {
           <div className="mt-4 rounded-md border border-hairline-soft bg-surface-soft p-4">
             <div className="flex items-center justify-between gap-3">
               <span className="type-caption-upper text-muted">认证账号</span>
-              <span className="font-mono text-[14px] text-ink">{accountMask}</span>
+              <span data-testid="campus-auth-account-masked" className="font-mono text-[14px] text-ink">
+                {accountMask}
+              </span>
             </div>
             <div className="mt-2 flex items-center justify-between gap-3">
               <span className="type-caption-upper text-muted">密码</span>
@@ -390,7 +707,7 @@ export function CampusAuth() {
             </div>
             <div className="flex items-center justify-between gap-3">
               <span className="text-muted">上次更新</span>
-              <span className="ut-tnum text-ink">2026-12-21 20:14</span>
+              <span className="ut-tnum text-ink">{lastUpdatedLabel}</span>
             </div>
           </div>
 
@@ -399,6 +716,11 @@ export function CampusAuth() {
               <KeyRound className="h-3.5 w-3.5" />
               更新凭据
             </Button>
+            {realMode && credentialInfo?.hasCredentials && (
+              <Button variant="ghost" size="sm" onClick={clearCredential}>
+                清除凭据
+              </Button>
+            )}
             <span className="text-[11px] text-muted-soft">仅当前 Windows 用户可解密</span>
           </div>
         </Card>
@@ -450,6 +772,11 @@ export function CampusAuth() {
                 <FileDown className="h-3.5 w-3.5" />
                 抓包模板导入
               </Button>
+              {realMode && (
+                <Button variant="ghost" size="sm" className="mt-3 ml-1.5" onClick={exportTemplate}>
+                  导出模板 JSON
+                </Button>
+              )}
             </div>
 
             <div className="rounded-md border border-hairline-soft bg-surface-soft p-4">
@@ -634,11 +961,19 @@ export function CampusAuth() {
           <Textarea
             value={captureRaw}
             onChange={(e) => setCaptureRaw(e.target.value)}
-            placeholder="curl 'http://10.14.0.1:801/eportal/portal/login?...' -H 'Cookie: ...'"
+            placeholder={
+              realMode
+                ? "curl 'http://10.14.0.1:801/eportal/portal/login?...' 或粘贴模板 JSON"
+                : "curl 'http://10.14.0.1:801/eportal/portal/login?...' -H 'Cookie: ...'"
+            }
             spellCheck={false}
             className="mt-1.5 min-h-[76px] font-mono text-[12px]"
           />
-          <p className="mt-1 text-[11px] text-muted-soft">检测到 http(s) 地址时会优先使用原文里的地址，模板记为「自定义抓包」。</p>
+          <p className="mt-1 text-[11px] text-muted-soft">
+            {realMode
+              ? 'Tauri：粘贴模板 JSON 走 importTemplate；粘贴 curl 会在本机解析后保存为模板。'
+              : '检测到 http(s) 地址时会优先使用原文里的地址，模板记为「自定义抓包」。'}
+          </p>
         </div>
       </Modal>
     </>

@@ -89,6 +89,161 @@ export interface DragDropPayload {
   paths: string[]
 }
 
+/* -------------------------------------------------------------------------- */
+/* Phase 2A — 系统维护与网络底座                                               */
+/* -------------------------------------------------------------------------- */
+
+export interface MemoryTelemetry {
+  totalMb: number
+  usedMb: number
+  availableMb: number
+  usagePercent: number
+  systemCacheMb: number
+  standbyEstimateMb: number
+  modifiedMb: number
+  processCount: number
+  timestampMs: number
+  source: string
+  /** Rust 端同值别名与扩展遥测（可选，不参与主契约）。 */
+  cacheMb?: number
+  standbyMb?: number
+  commitMb?: number
+  commitLimitMb?: number
+  handleCount?: number
+  threadCount?: number
+  pageSizeBytes?: number
+}
+
+export interface MemoryAreaResult {
+  area: string
+  ok: boolean
+  message: string
+}
+
+export interface MemoryCleanResult {
+  success: boolean
+  freedMb: number
+  before: MemoryTelemetry
+  after: MemoryTelemetry
+  areas: MemoryAreaResult[]
+  timestampMs: number
+  message?: string
+  status?: string
+  elapsedMs?: number
+  areasStatus?: unknown
+}
+
+export interface MemoryHistoryEntry {
+  timestampMs: number
+  percent: number
+  freedMb: number
+  areas: string[]
+  status: string
+}
+
+export interface CampusCredentialInfo {
+  hasCredentials: boolean
+  accountMasked: string
+}
+
+export interface CampusAuthStatus {
+  state: string
+  accountMasked: string
+  hasCredentials: boolean
+  lastCheckedMs: number
+  lastLoginMs: number
+  latencyMs: number
+  retryCount: number
+  nextRetryMs: number
+  message: string
+}
+
+export interface CampusTemplatePair {
+  name: string
+  value: string
+}
+
+export interface CampusSuccessRule {
+  kind: string
+  value: string
+  jsonPath?: string
+}
+
+export interface CampusAuthTemplate {
+  id: string
+  name: string
+  url: string
+  method: string
+  encoding: string
+  headers: CampusTemplatePair[]
+  query: CampusTemplatePair[]
+  form: CampusTemplatePair[]
+  successRules: CampusSuccessRule[]
+}
+
+export interface StartupItem {
+  id: string
+  name: string
+  command: string
+  source: string
+  enabled: boolean
+  location: string
+  filePath?: string | null
+  fileExists: boolean
+  riskLevel: string
+  riskReasons: string[]
+  publisher?: string | null
+}
+
+export interface StartupSummary {
+  total: number
+  enabled: number
+  risky: number
+}
+
+export interface PortEntry {
+  protocol: string
+  localAddress: string
+  localPort: number
+  remoteAddress?: string | null
+  state: string
+  pid: number
+  processName: string
+  processPath?: string | null
+  isOwnApp: boolean
+  isSidecar: boolean
+  isSystemCritical: boolean
+}
+
+export interface NetworkRepairStep {
+  id: string
+  name: string
+  status: string
+  message: string
+  requiresRestart: boolean
+  output?: unknown
+}
+
+export interface HostsProfile {
+  id: string
+  name: string
+  content: string
+  enabled: boolean
+}
+
+export interface HostsApplyResult {
+  success: boolean
+  backup?: string | null
+  path?: string
+  bytes?: number
+  message?: string
+  /** Rust `hosts_profiles_*` 命令的原生字段（可选，bridge 已归一为主契约字段）。 */
+  ok?: boolean
+  backupPath?: string | null
+  recordCount?: number
+  output?: unknown
+}
+
 /** Tauri v2 injects __TAURI_INTERNALS__ into the WebView; a plain browser has none. */
 export function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -164,6 +319,286 @@ const memoryPlugins: PluginView[] = PLUGIN_ROUTE_KEYS.map((key) => {
   }
 })
 
+/* -------------------------------------------------------------------------- */
+/* Phase 2A browser-demo fixtures (memory / campus auth / startup / network)  */
+/* -------------------------------------------------------------------------- */
+
+const BROWSER_DEMO_SOURCE = 'browser-demo'
+
+function makeMemoryTelemetry(overrides: Partial<MemoryTelemetry> = {}): MemoryTelemetry {
+  return {
+    totalMb: 31900,
+    usedMb: 11800,
+    availableMb: 20100,
+    usagePercent: 37,
+    systemCacheMb: 2400,
+    standbyEstimateMb: 1800,
+    modifiedMb: 400,
+    processCount: 142,
+    timestampMs: Date.now(),
+    source: BROWSER_DEMO_SOURCE,
+    ...overrides,
+  }
+}
+
+const MEMORY_AREA_MESSAGES: Record<string, string> = {
+  working_set: '已回收进程闲置工作集 1.4 GB',
+  system_file_cache: '已清理系统文件缓存 0.7 GB',
+  standby_list: '已清空待机列表 0.3 GB',
+  low_priority_standby_list: '已清理低优先级待机列表',
+  modified_page_list: '已处理修改页列表',
+}
+
+const memoryHistory: MemoryHistoryEntry[] = []
+
+const CAMPUS_DEFAULT_ACCOUNT_MASKED = '138******89'
+
+function maskCampusAccount(account: string): string {
+  const chars = Array.from(account.trim())
+  if (chars.length <= 4) return '*'.repeat(chars.length)
+  return `${chars.slice(0, 3).join('')}${'*'.repeat(chars.length - 5)}${chars.slice(-2).join('')}`
+}
+
+let campusCredentialInfo: CampusCredentialInfo = {
+  hasCredentials: true,
+  accountMasked: CAMPUS_DEFAULT_ACCOUNT_MASKED,
+}
+
+let campusAuthStatus: CampusAuthStatus = {
+  state: 'online',
+  accountMasked: CAMPUS_DEFAULT_ACCOUNT_MASKED,
+  hasCredentials: true,
+  lastCheckedMs: Date.now(),
+  lastLoginMs: Date.now() - 60_000,
+  latencyMs: 28,
+  retryCount: 0,
+  nextRetryMs: 0,
+  message: '已认证 · 在线',
+}
+
+function makeDefaultCampusAuthTemplate(): CampusAuthTemplate {
+  return {
+    id: 'default',
+    name: '默认 Dr.COM 模板',
+    url: 'http://10.0.0.1/drcom/login',
+    method: 'POST',
+    encoding: 'utf-8',
+    headers: [],
+    query: [],
+    form: [],
+    successRules: [{ kind: 'keyword', value: 'success' }],
+  }
+}
+
+let campusAuthTemplate: CampusAuthTemplate = makeDefaultCampusAuthTemplate()
+
+function cloneCampusAuthTemplate(template: CampusAuthTemplate): CampusAuthTemplate {
+  return JSON.parse(JSON.stringify(template)) as CampusAuthTemplate
+}
+
+let startupItems: StartupItem[] = [
+  {
+    id: 'chrome',
+    name: 'Chrome',
+    command: '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --restore-last-session',
+    source: 'hkcu_run',
+    enabled: true,
+    location: 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    filePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    fileExists: true,
+    riskLevel: 'none',
+    riskReasons: [],
+    publisher: 'Google LLC',
+  },
+  {
+    id: 'edge',
+    name: 'Edge',
+    command: '"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --no-startup-window',
+    source: 'hklm_run',
+    enabled: true,
+    location: 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    filePath: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    fileExists: true,
+    riskLevel: 'none',
+    riskReasons: [],
+    publisher: 'Microsoft Corporation',
+  },
+  {
+    id: 'wechat',
+    name: 'WeChat',
+    command: '"C:\\Program Files\\Tencent\\WeChat\\WeChat.exe" --startup',
+    source: 'hkcu_run',
+    enabled: true,
+    location: 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    filePath: 'C:\\Program Files\\Tencent\\WeChat\\WeChat.exe',
+    fileExists: true,
+    riskLevel: 'none',
+    riskReasons: [],
+    publisher: 'Tencent',
+  },
+  {
+    id: 'qq',
+    name: 'QQ',
+    command: '"C:\\Users\\LinOcean\\Downloads\\QQ.exe" --startup',
+    source: 'startup_user',
+    enabled: true,
+    location: 'C:\\Users\\LinOcean\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup',
+    filePath: 'C:\\Users\\LinOcean\\Downloads\\QQ.exe',
+    fileExists: true,
+    riskLevel: 'warning',
+    riskReasons: ['路径位于下载目录'],
+    publisher: 'Tencent',
+  },
+  {
+    id: 'steam',
+    name: 'Steam',
+    command: '"C:\\Program Files (x86)\\Steam\\steam.exe" -silent',
+    source: 'hklm_run',
+    enabled: false,
+    location: 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    filePath: 'C:\\Program Files (x86)\\Steam\\steam.exe',
+    fileExists: false,
+    riskLevel: 'danger',
+    riskReasons: ['文件不存在'],
+    publisher: 'Valve Corporation',
+  },
+  {
+    id: 'onedrive',
+    name: 'OneDrive',
+    command: '"C:\\Users\\LinOcean\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe" /background',
+    source: 'hkcu_run',
+    enabled: true,
+    location: 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    filePath: 'C:\\Users\\LinOcean\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe',
+    fileExists: true,
+    riskLevel: 'none',
+    riskReasons: [],
+    publisher: 'Microsoft Corporation',
+  },
+  {
+    id: 'securityhealth',
+    name: 'SecurityHealth',
+    command: 'C:\\Windows\\System32\\SecurityHealthSystray.exe',
+    source: 'hklm_run',
+    enabled: true,
+    location: 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    filePath: 'C:\\Windows\\System32\\SecurityHealthSystray.exe',
+    fileExists: true,
+    riskLevel: 'none',
+    riskReasons: [],
+    publisher: 'Microsoft Corporation',
+  },
+  {
+    id: 'usefultool',
+    name: 'UsefulTool',
+    command: '"C:\\Users\\LinOcean\\AppData\\Local\\Programs\\UsefulTool\\useful-tool.exe" --silent',
+    source: 'hkcu_run',
+    enabled: false,
+    location: 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    filePath: 'C:\\Users\\LinOcean\\AppData\\Local\\Programs\\UsefulTool\\useful-tool.exe',
+    fileExists: true,
+    riskLevel: 'none',
+    riskReasons: [],
+    publisher: 'Useful Tool',
+  },
+]
+
+let startupOwnAutostart = false
+
+function cloneStartupItems(): StartupItem[] {
+  return startupItems.map((item) => ({ ...item, riskReasons: [...item.riskReasons] }))
+}
+
+let networkPorts: PortEntry[] = [
+  { protocol: 'tcp', localAddress: '127.0.0.1', localPort: 7890, remoteAddress: null, state: 'LISTEN', pid: 4820, processName: 'mihomo', processPath: 'C:\\UsefulTool\\bin\\mihomo.exe', isOwnApp: false, isSidecar: true, isSystemCritical: false },
+  { protocol: 'tcp', localAddress: '127.0.0.1', localPort: 9090, remoteAddress: null, state: 'LISTEN', pid: 4820, processName: 'mihomo', processPath: 'C:\\UsefulTool\\bin\\mihomo.exe', isOwnApp: false, isSidecar: true, isSystemCritical: false },
+  { protocol: 'tcp', localAddress: '127.0.0.1', localPort: 6800, remoteAddress: null, state: 'LISTEN', pid: 6632, processName: 'aria2c', processPath: 'C:\\UsefulTool\\bin\\aria2c.exe', isOwnApp: false, isSidecar: true, isSystemCritical: false },
+  { protocol: 'tcp', localAddress: '127.0.0.1', localPort: 5244, remoteAddress: null, state: 'LISTEN', pid: 7588, processName: 'openlist', processPath: 'C:\\UsefulTool\\bin\\openlist.exe', isOwnApp: false, isSidecar: true, isSystemCritical: false },
+  { protocol: 'tcp', localAddress: '0.0.0.0', localPort: 8080, remoteAddress: null, state: 'LISTEN', pid: 12036, processName: 'chrome.exe', processPath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', isOwnApp: false, isSidecar: false, isSystemCritical: false },
+  { protocol: 'tcp', localAddress: '0.0.0.0', localPort: 445, remoteAddress: null, state: 'LISTEN', pid: 4, processName: 'System', processPath: null, isOwnApp: false, isSidecar: false, isSystemCritical: true },
+  { protocol: 'tcp', localAddress: '::', localPort: 135, remoteAddress: null, state: 'LISTEN', pid: 880, processName: 'svchost.exe', processPath: 'C:\\Windows\\System32\\svchost.exe', isOwnApp: false, isSidecar: false, isSystemCritical: true },
+  { protocol: 'udp', localAddress: '0.0.0.0', localPort: 5353, remoteAddress: null, state: 'LISTEN', pid: 1680, processName: 'svchost.exe', processPath: 'C:\\Windows\\System32\\svchost.exe', isOwnApp: false, isSidecar: false, isSystemCritical: false },
+  { protocol: 'udp', localAddress: '0.0.0.0', localPort: 5355, remoteAddress: null, state: 'LISTEN', pid: 1680, processName: 'svchost.exe', processPath: 'C:\\Windows\\System32\\svchost.exe', isOwnApp: false, isSidecar: false, isSystemCritical: false },
+  { protocol: 'tcp', localAddress: '127.0.0.1', localPort: 17890, remoteAddress: null, state: 'LISTEN', pid: 1236, processName: 'useful-tool.exe', processPath: 'C:\\Users\\LinOcean\\AppData\\Local\\Programs\\UsefulTool\\useful-tool.exe', isOwnApp: true, isSidecar: false, isSystemCritical: false },
+  { protocol: 'tcp', localAddress: '127.0.0.1', localPort: 5173, remoteAddress: null, state: 'LISTEN', pid: 22140, processName: 'node.exe', processPath: 'C:\\Program Files\\nodejs\\node.exe', isOwnApp: false, isSidecar: false, isSystemCritical: false },
+  { protocol: 'tcp', localAddress: '127.0.0.1', localPort: 52734, remoteAddress: '142.250.72.14', state: 'ESTABLISHED', pid: 12036, processName: 'chrome.exe', processPath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', isOwnApp: false, isSidecar: false, isSystemCritical: false },
+]
+
+const NETWORK_REPAIR_META: Record<string, { name: string; requiresRestart: boolean; command: string }> = {
+  dns: { name: '刷新 DNS 缓存', requiresRestart: false, command: 'ipconfig /flushdns' },
+  winsock: { name: '重置 Winsock 目录', requiresRestart: true, command: 'netsh winsock reset' },
+  tcpip: { name: '重置 TCP/IP 协议栈', requiresRestart: true, command: 'netsh int ip reset' },
+  arp: { name: '清理 ARP 缓存', requiresRestart: false, command: 'arp -d *' },
+  winhttp: { name: '清理残留系统代理配置', requiresRestart: false, command: 'netsh winhttp reset proxy' },
+  adapter: { name: '重置网络适配器', requiresRestart: true, command: 'Restart-NetAdapter -Name "以太网"' },
+}
+
+let hostsProfiles: HostsProfile[] = [
+  {
+    id: 'default',
+    name: '默认方案',
+    content: '# Useful Tool hosts · 默认方案\n127.0.0.1 localhost\n::1 localhost',
+    enabled: true,
+  },
+  {
+    id: 'campus',
+    name: '校园网',
+    content: '# 校园网\n10.0.0.1 portal.campus.edu\n172.16.0.1 library.campus.edu',
+    enabled: false,
+  },
+]
+
+const networkSystemHosts = [
+  '# Copyright (c) 1993-2009 Microsoft Corp.',
+  '#',
+  '# This is a sample HOSTS file used by Microsoft TCP/IP for Windows.',
+  '#',
+  '127.0.0.1 localhost',
+  '::1 localhost',
+].join('\r\n')
+
+/** Rust `memory_clean_now` returns `status` + `areas: string[]`; normalize to the TS contract. */
+function normalizeMemoryCleanResult(raw: unknown): MemoryCleanResult {
+  const value = (raw ?? {}) as Record<string, unknown>
+  const rawAreas = Array.isArray(value.areas) ? value.areas : []
+  const areas: MemoryAreaResult[] = rawAreas.map((entry) => {
+    if (typeof entry === 'string') {
+      return { area: entry, ok: true, message: MEMORY_AREA_MESSAGES[entry] ?? `已处理 ${entry}` }
+    }
+    const item = entry as Record<string, unknown>
+    return { area: String(item.area ?? item.id ?? ''), ok: Boolean(item.ok ?? true), message: String(item.message ?? '') }
+  })
+  const success = typeof value.success === 'boolean' ? value.success : value.status === 'success' || value.status === undefined
+  return {
+    success,
+    freedMb: Number(value.freedMb ?? 0),
+    before: value.before as MemoryTelemetry,
+    after: value.after as MemoryTelemetry,
+    areas,
+    timestampMs: Number(value.timestampMs ?? Date.now()),
+    message: typeof value.message === 'string' ? value.message : undefined,
+    status: typeof value.status === 'string' ? value.status : undefined,
+    elapsedMs: typeof value.elapsedMs === 'number' ? value.elapsedMs : undefined,
+    areasStatus: value.areasStatus,
+  }
+}
+
+/** Rust `hosts_profiles_apply|restore` returns `{ok,message,backupPath,recordCount,output}`. */
+function normalizeHostsApplyResult(raw: unknown): HostsApplyResult {
+  const value = (raw ?? {}) as Record<string, unknown>
+  if (typeof value.success === 'boolean') return value as unknown as HostsApplyResult
+  const backupPath = typeof value.backupPath === 'string' ? value.backupPath : null
+  return {
+    success: Boolean(value.ok),
+    backup: backupPath,
+    message: typeof value.message === 'string' ? value.message : undefined,
+    recordCount: typeof value.recordCount === 'number' ? value.recordCount : undefined,
+    output: value.output,
+    ok: Boolean(value.ok),
+    backupPath,
+  }
+}
+
 const mockListeners = new Map<string, Set<(payload: unknown) => void>>()
 
 export function emitMockEvent(event: string, payload: unknown): void {
@@ -207,11 +642,194 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
     case 'plugin_validate_json':
       return JSON.parse(String(args?.raw ?? '{}'))
     case 'helper_actions':
-      return ['memory.trim_working_set', 'memory.clean', 'net.flush_dns', 'net.reset_winsock', 'net.reset_tcpip', 'net.reset_network_adapter', 'net.reset_proxy', 'hosts.apply', 'hosts.restore', 'autostart.set_hklm', 'proxy.tun_enable', 'proxy.tun_disable']
+    return ['memory.trim_working_set', 'memory.clean', 'net.flush_dns', 'net.reset_winsock', 'net.reset_tcpip', 'net.clear_arp', 'net.reset_network_adapter', 'net.reset_proxy', 'hosts.apply', 'hosts.restore', 'autostart.set_hklm', 'proxy.tun_enable', 'proxy.tun_disable']
     case 'helper_available':
       return false
     case 'helper_call':
       return { ok: true, status: 'browser-demo' }
+    case 'memory_get_telemetry':
+      return makeMemoryTelemetry()
+    case 'memory_clean_now': {
+      const before = makeMemoryTelemetry()
+      const areas = Array.isArray(args?.areas)
+        ? (args.areas as unknown[]).map(String)
+        : [...memoryConfig.memoryClean.areas]
+      const after = makeMemoryTelemetry({
+        usedMb: 9400,
+        availableMb: 22500,
+        usagePercent: 29.5,
+        systemCacheMb: 1700,
+        standbyEstimateMb: 1500,
+        modifiedMb: 100,
+      })
+      const areaResults: MemoryAreaResult[] = areas.map((area) => ({
+        area,
+        ok: true,
+        message: MEMORY_AREA_MESSAGES[area] ?? `已处理 ${area}`,
+      }))
+      return {
+        success: true,
+        freedMb: before.usedMb - after.usedMb,
+        before,
+        after,
+        areas: areaResults,
+        timestampMs: Date.now(),
+        message: '内存清理完成',
+        status: 'success',
+        elapsedMs: 1200,
+        areasStatus: areaResults,
+      } satisfies MemoryCleanResult
+    }
+    case 'memory_history':
+    case 'memory_history_command':
+      return memoryHistory
+    case 'campus_auth_credential_info':
+      return { ...campusCredentialInfo } satisfies CampusCredentialInfo
+    case 'campus_auth_save_credentials': {
+      const account = String(args?.account ?? '').trim()
+      const password = String(args?.password ?? '')
+      if (!account) throw new Error('E_ACCOUNT_EMPTY: 账号不能为空')
+      if (!password) throw new Error('E_PASSWORD_EMPTY: 密码不能为空')
+      campusCredentialInfo = { hasCredentials: true, accountMasked: maskCampusAccount(account) }
+      campusAuthStatus = { ...campusAuthStatus, hasCredentials: true, accountMasked: campusCredentialInfo.accountMasked }
+      return { ...campusCredentialInfo } satisfies CampusCredentialInfo
+    }
+    case 'campus_auth_clear_credentials':
+      campusCredentialInfo = { hasCredentials: false, accountMasked: '' }
+      campusAuthStatus = { ...campusAuthStatus, hasCredentials: false, accountMasked: '', state: 'disabled', message: '凭据已清除' }
+      return { ...campusCredentialInfo } satisfies CampusCredentialInfo
+    case 'campus_auth_get_status':
+      return { ...campusAuthStatus } satisfies CampusAuthStatus
+    case 'campus_auth_login': {
+      const now = Date.now()
+      campusAuthStatus = {
+        ...campusAuthStatus,
+        state: 'online',
+        hasCredentials: campusCredentialInfo.hasCredentials,
+        accountMasked: campusCredentialInfo.accountMasked,
+        lastCheckedMs: now,
+        lastLoginMs: now,
+        latencyMs: 28,
+        retryCount: 0,
+        nextRetryMs: 0,
+        message: '认证成功 · 已在线',
+      }
+      return { ...campusAuthStatus } satisfies CampusAuthStatus
+    }
+    case 'campus_auth_disconnect':
+      campusAuthStatus = { ...campusAuthStatus, state: 'offline', lastCheckedMs: Date.now(), retryCount: 0, nextRetryMs: 0, message: '已手动断开' }
+      return { ...campusAuthStatus } satisfies CampusAuthStatus
+    case 'campus_auth_get_template':
+      return cloneCampusAuthTemplate(campusAuthTemplate)
+    case 'campus_auth_save_template': {
+      const template = (args?.template ?? args) as CampusAuthTemplate
+      if (!template || typeof template !== 'object') throw new Error('E_TEMPLATE_INVALID: 模板不能为空')
+      campusAuthTemplate = cloneCampusAuthTemplate(template)
+      return cloneCampusAuthTemplate(campusAuthTemplate)
+    }
+    case 'campus_auth_export_template':
+    case 'campus_auth_template_export':
+      return JSON.stringify(campusAuthTemplate)
+    case 'campus_auth_import_template':
+    case 'campus_auth_template_import': {
+      const raw = args?.json
+      if (typeof raw !== 'string') throw new Error('E_TEMPLATE_JSON: 缺少模板 JSON')
+      const parsed = JSON.parse(raw) as CampusAuthTemplate
+      campusAuthTemplate = cloneCampusAuthTemplate(parsed)
+      return cloneCampusAuthTemplate(parsed)
+    }
+    case 'startup_scan':
+    case 'startup_scan_items':
+      return cloneStartupItems()
+    case 'startup_summary':
+      return {
+        total: startupItems.length,
+        enabled: startupItems.filter((item) => item.enabled).length,
+        risky: startupItems.filter((item) => item.riskLevel !== 'none').length,
+      } satisfies StartupSummary
+    case 'startup_set_enabled': {
+      const id = String(args?.id ?? '')
+      const enabled = Boolean(args?.enabled)
+      startupItems = startupItems.map((item) => (item.id === id ? { ...item, enabled } : item))
+      return cloneStartupItems()
+    }
+    case 'startup_open_location':
+      return true
+    case 'startup_get_own_autostart':
+      return startupOwnAutostart
+    case 'startup_set_own_autostart': {
+      const enabled = Boolean(args?.enabled)
+      startupOwnAutostart = enabled
+      startupItems = startupItems.map((item) => (item.id === 'usefultool' ? { ...item, enabled } : item))
+      return { enabled }
+    }
+    case 'network_ports':
+    case 'network_list_ports':
+      return networkPorts.map((port) => ({ ...port }))
+    case 'network_kill_process': {
+      const pid = Number(args?.pid)
+      networkPorts = networkPorts.filter((port) => port.pid !== pid)
+      return true
+    }
+    case 'network_run_repair': {
+      const rawItems = Array.isArray(args?.items) ? (args.items as unknown[]) : []
+      return rawItems.map((entry) => {
+        const record = typeof entry === 'object' && entry !== null ? (entry as Record<string, unknown>) : null
+        const id = typeof entry === 'string' ? entry : String(record?.id ?? record?.key ?? '')
+        const meta = NETWORK_REPAIR_META[id]
+        const name = String(record?.name ?? meta?.name ?? id)
+        const requiresRestart =
+          record?.requiresRestart !== undefined ? Boolean(record.requiresRestart) : Boolean(meta?.requiresRestart)
+        return {
+          id,
+          name,
+          status: 'success',
+          message: `${name} 已完成`,
+          requiresRestart,
+          output: { command: meta?.command ?? '', exitCode: 0 },
+        } satisfies NetworkRepairStep
+      })
+    }
+    case 'hosts_profiles_list':
+    case 'network_hosts_profiles_list':
+      return hostsProfiles.map((profile) => ({ ...profile }))
+    case 'hosts_profiles_save':
+    case 'network_hosts_profiles_save': {
+      if (Array.isArray(args?.profiles)) {
+        hostsProfiles = (args.profiles as HostsProfile[]).map((profile) => ({ ...profile }))
+      }
+      return hostsProfiles.map((profile) => ({ ...profile }))
+    }
+    case 'hosts_profiles_preview':
+    case 'network_hosts_profiles_preview': {
+      const profiles = Array.isArray(args?.profiles) ? (args.profiles as HostsProfile[]) : hostsProfiles
+      return profiles.map((profile) => `# ${profile.name}\n${profile.content}`).join('\n\n')
+    }
+    case 'hosts_profiles_apply':
+    case 'network_hosts_profiles_apply': {
+      if (Array.isArray(args?.profiles)) {
+        hostsProfiles = (args.profiles as HostsProfile[]).map((profile) => ({ ...profile }))
+      }
+      return {
+        success: true,
+        backup: 'hosts.bak-demo',
+        path: 'C:\\Windows\\System32\\drivers\\etc\\hosts',
+        bytes: 123,
+        message: '已备份并生效',
+      } satisfies HostsApplyResult
+    }
+    case 'hosts_profiles_restore':
+    case 'network_hosts_profiles_restore':
+      return {
+        success: true,
+        backup: 'hosts.bak-demo',
+        path: 'C:\\Windows\\System32\\drivers\\etc\\hosts',
+        bytes: 123,
+        message: '已恢复',
+      } satisfies HostsApplyResult
+    case 'hosts_read_current':
+    case 'network_read_system_hosts':
+      return networkSystemHosts
     default:
       throw new Error(`[bridge] unknown command in browser fallback: ${cmd}`)
   }
@@ -283,6 +901,66 @@ export const bridge = {
     actions: () => invoke<string[]>('helper_actions'),
     available: () => invoke<boolean>('helper_available'),
     call: (action: string, params?: unknown) => invoke<unknown>('helper_call', { action, params }),
+  },
+  memory: {
+    getTelemetry: () => invoke<MemoryTelemetry>('memory_get_telemetry'),
+    cleanNow: async (areas?: string[]): Promise<MemoryCleanResult> => {
+      if (isTauri()) {
+        return normalizeMemoryCleanResult(await invoke<unknown>('memory_clean_now', areas && areas.length ? { areas } : undefined))
+      }
+      return invoke<MemoryCleanResult>('memory_clean_now', areas ? { areas } : undefined)
+    },
+    history: () => invoke<MemoryHistoryEntry[]>(isTauri() ? 'memory_history_command' : 'memory_history'),
+    onTelemetry: (handler: (payload: MemoryTelemetry) => void) => listen<MemoryTelemetry>('useful-tool://memory-telemetry', handler),
+    onHistory: (handler: (payload: MemoryHistoryEntry[]) => void) =>
+      listen<MemoryHistoryEntry[]>('useful-tool://memory-history', handler),
+  },
+  campusAuth: {
+    credentialInfo: () => invoke<CampusCredentialInfo>('campus_auth_credential_info'),
+    saveCredentials: (account: string, password: string) =>
+      invoke<CampusCredentialInfo>('campus_auth_save_credentials', { account, password }),
+    clearCredentials: () => invoke<CampusCredentialInfo>('campus_auth_clear_credentials'),
+    getStatus: () => invoke<CampusAuthStatus>('campus_auth_get_status'),
+    login: () => invoke<CampusAuthStatus>('campus_auth_login'),
+    disconnect: () => invoke<CampusAuthStatus>('campus_auth_disconnect'),
+    getTemplate: () => invoke<CampusAuthTemplate>('campus_auth_get_template'),
+    saveTemplate: (template: CampusAuthTemplate) => invoke<CampusAuthTemplate>('campus_auth_save_template', { template }),
+    importTemplate: (json: string) => invoke<CampusAuthTemplate>('campus_auth_template_import', { json }),
+    exportTemplate: () => invoke<string>('campus_auth_template_export'),
+    onStatus: (handler: (status: CampusAuthStatus) => void) => listen<CampusAuthStatus>('useful-tool://campus-auth-status', handler),
+    onNotification: (handler: (payload: unknown) => void) => listen('useful-tool://campus-auth-notification', handler),
+  },
+  startup: {
+    scan: () => invoke<StartupItem[]>('startup_scan'),
+    summary: () => invoke<StartupSummary>('startup_summary'),
+    setEnabled: (id: string, enabled: boolean) => invoke<StartupItem[]>('startup_set_enabled', { id, enabled }),
+    openLocation: async (id: string): Promise<boolean> => {
+      const result = await invoke<boolean | null | undefined>('startup_open_location', { id })
+      return result !== false
+    },
+    getOwnAutostart: () => invoke<boolean>('startup_get_own_autostart'),
+    setOwnAutostart: async (enabled: boolean): Promise<{ enabled: boolean }> => {
+      const result = await invoke<boolean | { enabled: boolean }>('startup_set_own_autostart', { enabled })
+      return typeof result === 'boolean' ? { enabled: result } : result
+    },
+  },
+  network: {
+    listPorts: () => invoke<PortEntry[]>('network_ports'),
+    killProcess: (pid: number) => invoke<boolean>('network_kill_process', { pid }),
+    runRepair: (items: Array<string | { id: string; name?: string; requiresRestart?: boolean }>) =>
+      invoke<NetworkRepairStep[]>('network_run_repair', {
+        items: items.map((item) => (typeof item === 'string' ? item : item.id)),
+      }),
+    onRepairProgress: (handler: (payload: NetworkRepairStep) => void) =>
+      listen<NetworkRepairStep>('useful-tool://network-repair-progress', handler),
+    hostsProfilesList: () => invoke<HostsProfile[]>('hosts_profiles_list'),
+    hostsProfilesSave: (profiles: HostsProfile[]) => invoke<HostsProfile[]>('hosts_profiles_save', { profiles }),
+    hostsProfilesPreview: (profiles: HostsProfile[]) => invoke<string>('hosts_profiles_preview', { profiles }),
+    hostsProfilesApply: async (profiles?: HostsProfile[]): Promise<HostsApplyResult> =>
+      normalizeHostsApplyResult(await invoke<unknown>('hosts_profiles_apply', { profiles })),
+    hostsProfilesRestore: async (): Promise<HostsApplyResult> =>
+      normalizeHostsApplyResult(await invoke<unknown>('hosts_profiles_restore')),
+    readSystemHosts: () => invoke<string>('hosts_read_current'),
   },
   window: {
     setZoom: async (zoomPercent: number) => {

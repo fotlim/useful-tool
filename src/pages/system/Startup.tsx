@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context'
+import { bridge, isTauri, type StartupItem as BridgeStartupItem } from '../../lib/bridge'
 import { Badge, Button, Card, Input, Modal, PageHeader, Switch, Tabs, cn } from '../../components/ui'
 
 type StartupSource = 'HKCU\\Run' | 'HKLM\\Run' | '启动文件夹'
@@ -29,6 +30,13 @@ interface StartupItem {
   enabled: boolean
   risk: RiskLevel
   riskNote?: string
+  /** Tauri 真实扫描（startup_scan）补充的展示字段；浏览器演示项不填。 */
+  sourceLabel?: string
+  sourceScope?: string
+  location?: string
+  filePath?: string | null
+  fileExists?: boolean
+  riskReasons?: string[]
 }
 
 const INITIAL_ITEMS: StartupItem[] = [
@@ -271,6 +279,65 @@ const RISK_LABEL: Record<RiskLevel, string> = { safe: '安全', caution: '需留
 const RISK_TONE: Record<RiskLevel, 'success' | 'warning' | 'error'> = { safe: 'success', caution: 'warning', high: 'error' }
 const SAFE_NOTE = '数字签名有效，启动行为与发布者描述一致。'
 
+/** bridge.startup.scan() 的真实源标识 → 本页三分类桶（只用于汇总卡/位置分布的分组）。 */
+const BRIDGE_SOURCE_BUCKET: Record<string, StartupSource> = {
+  hkcu_run: 'HKCU\\Run',
+  hklm_run: 'HKLM\\Run',
+  wow6432_run: 'HKLM\\Run',
+  startup_user: '启动文件夹',
+  startup_common: '启动文件夹',
+}
+
+const BRIDGE_SOURCE_LABEL: Record<string, string> = {
+  hkcu_run: 'HKCU\\Run',
+  hklm_run: 'HKLM\\Run',
+  wow6432_run: 'HKLM\\Wow6432Node\\Run',
+  startup_user: '启动文件夹',
+  startup_common: '公共启动文件夹',
+}
+
+const BRIDGE_SOURCE_SCOPE: Record<string, string> = {
+  hkcu_run: '当前用户',
+  hklm_run: '所有用户',
+  wow6432_run: '所有用户 · 32 位',
+  startup_user: '启动目录',
+  startup_common: '公共启动目录',
+}
+
+function bridgeRiskLevel(level: string, reasons: string[]): RiskLevel {
+  if (level === 'danger' || level === 'high') return 'high'
+  if (level === 'warning' || level === 'caution') return 'caution'
+  if (level === 'none' || level === 'safe') return 'safe'
+  if (reasons.length >= 2) return 'high'
+  if (reasons.length > 0) return 'caution'
+  return 'safe'
+}
+
+function fromBridgeStartupItem(item: BridgeStartupItem): StartupItem {
+  const reasons = (item.riskReasons ?? []).filter(Boolean)
+  return {
+    id: item.id,
+    name: item.name,
+    source: BRIDGE_SOURCE_BUCKET[item.source] ?? '启动文件夹',
+    sourceLabel: BRIDGE_SOURCE_LABEL[item.source] ?? item.source,
+    sourceScope: BRIDGE_SOURCE_SCOPE[item.source] ?? '系统启动项',
+    publisher: item.publisher?.trim() || '未知发布者',
+    path: item.command,
+    enabled: item.enabled,
+    risk: bridgeRiskLevel(item.riskLevel, reasons),
+    riskNote: reasons.length > 0 ? reasons.join('；') : '未发现风险特征。',
+    location: item.location,
+    filePath: item.filePath ?? null,
+    fileExists: item.fileExists,
+    riskReasons: reasons,
+  }
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return typeof error === 'string' ? error : String(error)
+}
+
 function SummaryCard({
   label,
   value,
@@ -303,12 +370,17 @@ function SummaryCard({
 
 export function Startup() {
   const { toast } = useApp()
-  const [items, setItems] = useState<StartupItem[]>(INITIAL_ITEMS)
+  const tauri = isTauri()
+  const [items, setItems] = useState<StartupItem[]>(() => (isTauri() ? [] : INITIAL_ITEMS))
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<StartupTab>('all')
   const [expanded, setExpanded] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<StartupItem | null>(null)
-  const [scanning, setScanning] = useState(false)
+  const [scanning, setScanning] = useState(() => isTauri())
+  const [togglingId, setTogglingId] = useState<string | null>(null)
+  const [ownAutostart, setOwnAutostart] = useState(false)
+  const [ownAutostartBusy, setOwnAutostartBusy] = useState(false)
+  const [lastScanAt, setLastScanAt] = useState<number | null>(null)
   const scanTimer = useRef<number | null>(null)
 
   useEffect(() => {
@@ -317,11 +389,46 @@ export function Startup() {
     }
   }, [])
 
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const list = await bridge.startup.scan()
+        if (cancelled) return
+        setItems(list.map(fromBridgeStartupItem))
+        setLastScanAt(Date.now())
+      } catch (err) {
+        if (!cancelled) toast(`读取启动项失败：${errorMessage(err)}`, 'error')
+      } finally {
+        if (!cancelled) setScanning(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [toast])
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    void bridge.startup
+      .getOwnAutostart()
+      .then((enabled) => {
+        if (!cancelled) setOwnAutostart(Boolean(enabled))
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const enabledCount = items.filter((i) => i.enabled).length
   const disabledCount = items.length - enabledCount
   const attentionCount = items.filter((i) => i.risk !== 'safe').length
   const cautionCount = items.filter((i) => i.risk === 'caution').length
   const highCount = items.filter((i) => i.risk === 'high').length
+  const sourceCount = new Set(items.map((i) => i.sourceLabel ?? i.source)).size
 
   const normalized = query.trim().toLowerCase()
   const visible = items.filter((it) => {
@@ -329,7 +436,7 @@ export function Startup() {
     if (tab === 'disabled' && it.enabled) return false
     if (tab === 'attention' && it.risk === 'safe') return false
     if (!normalized) return true
-    return `${it.name} ${it.publisher} ${it.path} ${it.source}`.toLowerCase().includes(normalized)
+    return `${it.name} ${it.publisher} ${it.path} ${it.source} ${it.sourceLabel ?? ''}`.toLowerCase().includes(normalized)
   })
 
   const tabItems = [
@@ -342,13 +449,52 @@ export function Startup() {
   const handleToggle = (id: string, next: boolean) => {
     const item = items.find((i) => i.id === id)
     if (!item) return
-    setItems((prev) => prev.map((i) => (i.id === id ? { ...i, enabled: next } : i)))
-    toast(`${next ? '已启用' : '已禁用'}：${item.name}`, next ? 'success' : 'info')
+    if (!tauri) {
+      setItems((prev) => prev.map((i) => (i.id === id ? { ...i, enabled: next } : i)))
+      toast(`${next ? '已启用' : '已禁用'}：${item.name}`, next ? 'success' : 'info')
+      return
+    }
+    if (togglingId !== null) return
+    setTogglingId(id)
+    void (async () => {
+      try {
+        const updated = await bridge.startup.setEnabled(id, next)
+        setItems(updated.map(fromBridgeStartupItem))
+        toast(`${next ? '已启用' : '已禁用'}：${item.name}`, next ? 'success' : 'info')
+        try {
+          const list = await bridge.startup.scan()
+          setItems(list.map(fromBridgeStartupItem))
+          setLastScanAt(Date.now())
+        } catch {
+          /* setEnabled 已返回最新列表，重扫失败不覆盖 */
+        }
+      } catch (err) {
+        toast(`操作失败：${errorMessage(err)}`, 'error')
+      } finally {
+        setTogglingId(null)
+      }
+    })()
   }
 
   const handleRescan = () => {
     if (scanning) return
     setScanning(true)
+    if (tauri) {
+      void (async () => {
+        try {
+          const list = await bridge.startup.scan()
+          const mapped = list.map(fromBridgeStartupItem)
+          setItems(mapped)
+          setLastScanAt(Date.now())
+          toast(`扫描完成：共 ${mapped.length} 项启动项，${mapped.filter((i) => i.risk !== 'safe').length} 项需留意`, 'success')
+        } catch (err) {
+          toast(`扫描失败：${errorMessage(err)}`, 'error')
+        } finally {
+          setScanning(false)
+        }
+      })()
+      return
+    }
     scanTimer.current = window.setTimeout(() => {
       setScanning(false)
       toast(`扫描完成：共 ${items.length} 项启动项，${attentionCount} 项需留意`, 'success')
@@ -368,13 +514,66 @@ export function Startup() {
     toast('路径已复制到剪贴板', 'success')
   }
 
+  const handleLocate = (item: StartupItem) => {
+    if (!tauri) {
+      toast(`已在资源管理器中定位文件：${item.name}`, 'info')
+      return
+    }
+    void (async () => {
+      try {
+        const ok = await bridge.startup.openLocation(item.id)
+        if (ok === false) throw new Error('未找到可定位的文件')
+        toast(`已在资源管理器中定位文件：${item.name}`, 'info')
+      } catch (err) {
+        toast(`定位失败：${errorMessage(err)}`, 'error')
+      }
+    })()
+  }
+
+  const requestDelete = (item: StartupItem) => {
+    if (tauri) {
+      toast('真实模式暂不支持删除启动项，请用开关禁用。', 'warning')
+      return
+    }
+    setPendingDelete(item)
+  }
+
   const confirmDelete = () => {
     if (!pendingDelete) return
+    if (tauri) {
+      setPendingDelete(null)
+      toast('真实模式暂不支持删除启动项，请用开关禁用。', 'warning')
+      return
+    }
     const target = pendingDelete
     setItems((prev) => prev.filter((i) => i.id !== target.id))
     if (expanded === target.id) setExpanded(null)
     setPendingDelete(null)
     toast(`已删除启动项：${target.name}`, 'success')
+  }
+
+  const handleOwnAutostart = (next: boolean) => {
+    if (!tauri || ownAutostartBusy) return
+    setOwnAutostartBusy(true)
+    void (async () => {
+      try {
+        const result = (await bridge.startup.setOwnAutostart(next)) as unknown as boolean | { enabled: boolean }
+        const value = typeof result === 'boolean' ? result : result.enabled
+        setOwnAutostart(Boolean(value))
+        toast(value ? '已开启本应用开机静默自启' : '已关闭本应用开机静默自启', value ? 'success' : 'info')
+        try {
+          const list = await bridge.startup.scan()
+          setItems(list.map(fromBridgeStartupItem))
+          setLastScanAt(Date.now())
+        } catch {
+          /* 扫描失败保留当前列表 */
+        }
+      } catch (err) {
+        toast(`设置开机自启失败：${errorMessage(err)}`, 'error')
+      } finally {
+        setOwnAutostartBusy(false)
+      }
+    })()
   }
 
   return (
@@ -385,11 +584,11 @@ export function Startup() {
         description={`管理随 Windows 登录自动启动的程序。来自 HKCU\\Run、HKLM\\Run 与启动文件夹，共 ${items.length} 项，其中 ${enabledCount} 项已启用，${attentionCount} 项需留意。`}
         actions={
           <>
-            <Button variant="secondary" onClick={handleRescan} disabled={scanning}>
+            <Button variant="secondary" onClick={handleRescan} disabled={scanning} data-testid="startup-rescan">
               <RefreshCw className={cn('h-4 w-4', scanning && 'animate-spin')} />
               {scanning ? '扫描中…' : '重新扫描'}
             </Button>
-            <Button variant="secondary" onClick={handleExport}>
+            <Button variant="secondary" onClick={handleExport} data-testid="startup-export">
               <Download className="h-4 w-4" />
               导出清单
             </Button>
@@ -398,17 +597,52 @@ export function Startup() {
       />
 
       <section className="grid grid-cols-4 gap-4" aria-label="启动项统计">
-        <SummaryCard label="全部启动项" value={items.length} hint="来自 3 个启动位置" icon={Rocket} dark />
+        <SummaryCard label="全部启动项" value={items.length} hint={`来自 ${sourceCount} 个启动位置`} icon={Rocket} dark />
         <SummaryCard label="已启用" value={enabledCount} hint="登录时自动运行" icon={Power} />
         <SummaryCard label="已禁用" value={disabledCount} hint="不会随系统启动" icon={PowerOff} />
         <SummaryCard label="需留意" value={attentionCount} hint={`${cautionCount} 项需留意 · ${highCount} 项高风险`} icon={ShieldAlert} />
       </section>
 
+      {tauri && (
+        <Card className="mt-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="flex items-start gap-3">
+            <Rocket className="mt-0.5 h-4 w-4 shrink-0 text-accent-amber" />
+            <div>
+              <p className="text-[13px] font-medium text-ink">本应用开机静默自启</p>
+              <p className="mt-0.5 text-[12px] text-muted">
+                登录 Windows 后在后台静默启动 Useful Tool（HKCU\Run · UsefulTool → --silent）。
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[12px] text-muted">{ownAutostart ? '已开启' : '已关闭'}</span>
+            <span data-testid="startup-own-autostart">
+              <Switch
+                checked={ownAutostart}
+                onChange={handleOwnAutostart}
+                disabled={ownAutostartBusy}
+                label="本应用开机静默自启"
+              />
+            </span>
+          </div>
+        </Card>
+      )}
+
       <Card tone="soft" className="mt-4 flex items-start gap-3 px-4 py-3">
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-accent-amber" />
         <p className="text-[13px] leading-[1.55] text-body">
-          <span className="font-medium text-ink">HKLM 与启动文件夹写入需提权 Helper</span>
-          ：这两处的写入会交给桌面端 Helper 进程，经 UAC 确认后执行；HKCU\Run 可直接修改。
+          {tauri ? (
+            <>
+              <span className="font-medium text-ink">HKLM 与公共启动文件夹写入需提权 Helper</span>
+              ：所有用户（HKLM\Run、WOW6432Node）与公共启动文件夹的写入交给桌面端 Helper 进程，经 UAC 确认后执行；当前用户的
+              HKCU\Run 与启动文件夹可直接修改。
+            </>
+          ) : (
+            <>
+              <span className="font-medium text-ink">HKLM 与启动文件夹写入需提权 Helper</span>
+              ：这两处的写入会交给桌面端 Helper 进程，经 UAC 确认后执行；HKCU\Run 可直接修改。
+            </>
+          )}
         </p>
         <Badge tone="warning" className="ml-auto shrink-0">
           提权 Helper
@@ -442,7 +676,9 @@ export function Startup() {
             onChange={(id) => setTab(id as StartupTab)}
             size="sm"
           />
-          <span className="text-[11.5px] text-muted-soft">开关即时生效 · 变更写入前会先备份</span>
+          <span className="text-[11.5px] text-muted-soft">
+            {tauri ? '开关写入 StartupApproved，不修改原始 Run 值' : '开关即时生效 · 变更写入前会先备份'}
+          </span>
         </div>
 
         <div className="overflow-x-auto">
@@ -469,7 +705,7 @@ export function Startup() {
               {visible.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-5 py-12 text-center text-[13px] text-muted">
-                    没有找到匹配的启动项，换个关键词试试。
+                    {scanning && items.length === 0 ? '正在读取 Windows 启动项…' : '没有找到匹配的启动项，换个关键词试试。'}
                   </td>
                 </tr>
               ) : (
@@ -502,9 +738,10 @@ export function Startup() {
                           </div>
                         </td>
                         <td className="px-2 py-3 align-top">
-                          <span className="font-mono text-[12px] text-body">{it.source}</span>
+                          <span className="font-mono text-[12px] text-body">{it.sourceLabel ?? it.source}</span>
                           <span className="mt-0.5 block text-[11px] text-muted-soft">
-                            {it.source === 'HKCU\\Run' ? '当前用户' : it.source === 'HKLM\\Run' ? '所有用户' : '启动目录'}
+                            {it.sourceScope ??
+                              (it.source === 'HKCU\\Run' ? '当前用户' : it.source === 'HKLM\\Run' ? '所有用户' : '启动目录')}
                           </span>
                         </td>
                         <td className="px-2 py-3 align-top">
@@ -514,11 +751,14 @@ export function Startup() {
                         </td>
                         <td className="px-2 py-3 align-top">
                           <div className="flex items-center gap-2">
-                            <Switch
-                              checked={it.enabled}
-                              onChange={(next) => handleToggle(it.id, next)}
-                              label={`${it.name} 开机自启`}
-                            />
+                            <span data-testid={`startup-toggle-${it.id}`} className="inline-flex">
+                              <Switch
+                                checked={it.enabled}
+                                onChange={(next) => handleToggle(it.id, next)}
+                                label={`${it.name} 开机自启`}
+                                disabled={tauri && togglingId !== null}
+                              />
+                            </span>
                             <span className="text-[12px] text-muted">{it.enabled ? '已启用' : '已禁用'}</span>
                           </div>
                         </td>
@@ -532,12 +772,18 @@ export function Startup() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => toast(`已在资源管理器中定位文件：${it.name}`, 'info')}
+                              onClick={() => handleLocate(it)}
+                              data-testid={`startup-locate-${it.id}`}
                             >
                               <FolderOpen className="h-3.5 w-3.5" />
                               定位文件
                             </Button>
-                            <Button variant="danger" size="sm" onClick={() => setPendingDelete(it)}>
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              onClick={() => requestDelete(it)}
+                              data-testid={`startup-delete-${it.id}`}
+                            >
                               <Trash2 className="h-3.5 w-3.5" />
                               删除
                             </Button>
@@ -553,7 +799,15 @@ export function Startup() {
                                   <div className="type-caption-upper text-muted">启动命令行</div>
                                   <p className="ut-codepath mt-1 text-ink">{it.path}</p>
                                   <div className="mt-3 type-caption-upper text-muted">写入位置</div>
-                                  <p className="ut-codepath mt-1 text-body">{SOURCE_LOCATION[it.source]}</p>
+                                  <p className="ut-codepath mt-1 text-body">{it.location ?? SOURCE_LOCATION[it.source]}</p>
+                                  {it.fileExists !== undefined && (
+                                    <>
+                                      <div className="mt-3 type-caption-upper text-muted">源文件</div>
+                                      <p className="ut-codepath mt-1 text-body">
+                                        {it.filePath || '未解析到可执行文件'} · {it.fileExists ? '文件存在' : '文件不存在'}
+                                      </p>
+                                    </>
+                                  )}
                                 </div>
                                 <div className="col-span-4">
                                   <div className="type-caption-upper text-muted">风险说明</div>
@@ -569,7 +823,8 @@ export function Startup() {
                                 <Button
                                   variant="secondary"
                                   size="sm"
-                                  onClick={() => toast(`已在资源管理器中定位文件：${it.name}`, 'info')}
+                                  onClick={() => handleLocate(it)}
+                                  data-testid={`startup-locate-detail-${it.id}`}
                                 >
                                   <FolderOpen className="h-3.5 w-3.5" />
                                   定位文件
@@ -579,7 +834,7 @@ export function Startup() {
                                   复制路径
                                 </Button>
                                 <span className="ml-auto text-[11px] text-muted-soft">
-                                  来源：{it.source} · 发布者：{it.publisher}
+                                  来源：{it.sourceLabel ?? it.source} · 发布者：{it.publisher}
                                 </span>
                               </div>
                             </div>
@@ -595,7 +850,11 @@ export function Startup() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft px-5 py-2.5 text-[11.5px] text-muted-soft">
-          <span>最近扫描：今天 16:30 · 规则库 Windows 启动项 2026.12</span>
+          <span>
+            {tauri
+              ? `最近扫描：${lastScanAt ? new Date(lastScanAt).toLocaleTimeString('zh-CN', { hour12: false }) : '—'} · Windows 启动项实时读取`
+              : '最近扫描：今天 16:30 · 规则库 Windows 启动项 2026.12'}
+          </span>
           <span>共 {visible.length} 条 / 共 {items.length} 条</span>
         </div>
       </Card>
@@ -624,7 +883,9 @@ export function Startup() {
       </section>
 
       <p className="mt-6 text-center text-[11.5px] text-muted-soft">
-        Phase 0 原型 · 启动项数据为本地演示，不会修改注册表或启动文件夹。
+        {tauri
+          ? '真实模式 · 数据来自 Windows 启动项扫描；开关写入 StartupApproved，不修改原始 Run 值。'
+          : 'Phase 0 原型 · 启动项数据为本地演示，不会修改注册表或启动文件夹。'}
       </p>
 
       <Modal

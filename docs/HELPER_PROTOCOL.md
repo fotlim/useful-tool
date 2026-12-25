@@ -7,17 +7,17 @@
 ## 1. 权限模型
 
 - 主应用以普通用户运行 —— 保证 Windows 资源管理器文件拖到窗口中始终可用（不被 UIPI 拦截）。
-- 需要管理员权限的操作（内存深度清理 `memory.clean`、TUN 模式、Winsock / TCP-IP 重置、`HKLM` 开机项、Hosts 写入）只通过 `ut-helper.exe --stdio` 一次性调用；UAC 由 `ShellExecuteEx(lpVerb="runas")` 触发。
+- 需要管理员权限的操作（内存深度清理 `memory.clean`、TUN 模式、Winsock / TCP-IP / ARP 重置、`HKLM` 开机项、Hosts 写入）只通过 `ut-helper.exe --pipe <name>`（Phase 2A 主路径，Windows Named Pipe）或 `ut-helper.exe --stdio`（测试/兼容）一次性调用；UAC 由 `ShellExecuteExW(lpVerb="runas")` 触发。
 - 用户拒绝 UAC → 请求立即以 `E_UAC_DECLINED` 失败，主界面可继续使用，不重试循环。
 - Helper 是 **one-shot**：读一条 JSON 请求 → 校验 → 执行/拒绝 → 输出一行 JSON → 进程退出。无常驻进程、无服务。
-- 主进程绝不把用户输入拼成命令行；`Command::new(helper_path).arg("--stdio")`，只通过 stdin 传 JSON。
+- 主进程绝不把用户输入拼成命令行：提权路径 `ShellExecuteExW` 的 `lpParameters` 只含固定字符串 `--pipe <name>`（name 为随机 UUID），JSON 只经 Named Pipe 传递；legacy `--stdio` 路径只用 stdin 传 JSON。
 
 ## 2. 传输
 
-- 入口：`ut-helper.exe --stdio`（标准输入恰一条 UTF-8 JSON 行，标准输出恰一条 JSON 行）。
-- 辅助入口：`ut-helper.exe --describe` 打印 `{protocol,version,actions,memoryCleanAreas}`；`--version` 打印版本。`memoryCleanAreas` 是 `memory.clean` 的 `areas` 枚举全集：`working_set`、`system_file_cache`、`standby_list`、`low_priority_standby_list`、`modified_page_list`。
-- 后续可换 Windows Named Pipe `\\.\pipe\useful-tool-helper`，协议 JSON 不变；管道 ACL 仅当前用户 SID。
-- 消息是单行 NDJSON，不允许额外换行；最大 1 MiB（`hosts.apply` 例外 ≤512 KiB）。
+- 主入口（Phase 2A）：`ut-helper.exe --pipe <name>` 连接主端创建的一次性 Named Pipe `\\.\pipe\<name>`（名字形如 `\\.\pipe\useful-tool-helper-<uuid>`）；读一条 NDJSON 请求行 → `handle_line` → 写一条 JSON 响应行 → 退出。单次交换，stdout 不输出其他内容。详见 §9.1。
+- 兼容入口：`ut-helper.exe --stdio`（标准输入恰一条 UTF-8 JSON 行，标准输出恰一条 JSON 行；可多行循环）。
+- 辅助入口：`ut-helper.exe --describe` 打印 `{protocol,version,phase,actions,memoryCleanAreas,autostartRoots}`；`--version` 打印版本。`memoryCleanAreas` 是 `memory.clean` 的 `areas` 枚举全集：`working_set`、`system_file_cache`、`standby_list`、`low_priority_standby_list`、`modified_page_list`。Phase 2A 起 `phase="2A"`。
+- 消息是单行 NDJSON，不允许额外换行；普通请求最大 1 MiB（`hosts.apply` 的 `content` 例外 ≤2 MiB）。
 
 ## 3. 请求（Request）
 
@@ -39,7 +39,7 @@
 | `nonce` | 是 | 16 字节随机数；单次有效，TTL 60 秒，防重放 |
 | `action` | 是 | 必须与 §5 白名单**精确字符串**匹配（不做前缀匹配） |
 | `params` | 否 | 严格按 action 的参数 schema 校验，多余字段拒绝 |
-| `timeout_ms` | 否 | 默认 30000，最大 60000；超时 helper 自行退出并由主端杀进程 |
+| `timeout_ms` | 否 | 默认 30000，最大 60000；主端在连接成功后按此等待 helper 退出，超时 `TerminateProcess` |
 
 ## 4. 响应（Response）
 
@@ -65,7 +65,7 @@
 | `E_TIMEOUT` | 超过 `timeout_ms` |
 | `E_INTERNAL` | 执行失败（message 不含凭据） |
 
-## 5. 安全白名单（唯一允许的 action，共 12 个）
+## 5. 安全白名单（唯一允许的 action，共 13 个）
 
 | action | params | 备注 |
 |---|---|---|
@@ -74,11 +74,12 @@
 | `net.flush_dns` | `{}` | `DnsFlushResolverCache` / `ipconfig /flushdns` 等价 |
 | `net.reset_winsock` | `{}` | Winsock catalog reset，提示需重启 |
 | `net.reset_tcpip` | `{}` | TCP/IP stack reset，提示需重启 |
-| `net.reset_network_adapter` | `{ "name": "以太网" }` | name 来自白名单适配器枚举，不任意拼命令 |
+| `net.clear_arp` | `{}` | `netsh.exe interface ip delete arpcache`（Phase 2A 新增，固定绝对路径 argv） |
+| `net.reset_network_adapter` | `{ "name": "以太网" }` | `ipconfig.exe /renew`；name 仅做校验、不进入 argv |
 | `net.reset_proxy` | `{}` | 清理残留 ProxyEnable / AutoConfigURL |
-| `hosts.apply` | `{ "content": "..." }` | 目标固定 `%SystemRoot%\\System32\\drivers\\etc\\hosts`；先自动备份 hosts.bak-<时间戳> |
+| `hosts.apply` | `{ "content": "..." }` | 目标固定 `%SystemRoot%\\System32\\drivers\\etc\\hosts`；content ≤2 MiB；先自动备份 hosts.bak-<epoch-ms> |
 | `hosts.restore` | `{}` | 用最近备份还原 |
-| `autostart.set_hklm` | `{ "name": "Useful Tool", "enabled": true }` | 只允许固定 value 名及固定可执行路径（当前 exe 路径由主端传，helper 校验） |
+| `autostart.set_hklm` | `{ "root": "hklm", "name": "Useful Tool", "enabled": true, "command": "..." }` | root 五选一白名单（见 §9.2）；Run 走 REG_SZ，StartupApproved 走 12 字节 REG_BINARY |
 | `proxy.tun_enable` | `{}` | 创建 Wintun 网卡（Phase 2 实现） |
 | `proxy.tun_disable` | `{}` | 删除 Wintun 网卡 |
 
@@ -94,7 +95,7 @@
 2. `timeout_ms <= 60000`。
 3. `action` 精确白名单 → 否则 `E_FORBIDDEN_ACTION`。
 4. 按 action 的 params schema 校验（类型/长度/字符集，如 adapter name 只允许中文/字母/数字/空格，最长 64）。
-5. 仅在确认后进入处理函数（Phase 1 返回 `accepted-skeleton`，处理函数 Phase 2 接入并逐项评审）。
+5. 仅在确认后进入 `execute_action`（Phase 2A 起为真实 Win32 动作；单动作内部失败用 data 的 `ok:false` 明细）。
 6. 任何未预期错误 → `E_INTERNAL`，不泄露路径/Token；完整堆栈只写 helper 私有审计日志。
 
 ### 6.1 `memory.clean` 的严格参数校验（fail-closed）
@@ -112,6 +113,95 @@
 
 ## 8. 相关文件
 
-- 客户端：`src-tauri/src/helper_client.rs`（`is_action_allowed` / `build_request` / `validate_response` / `helper_call`）
-- Helper：`crates/ut-helper/src/main.rs`（`--stdio` / `--describe` / `--version`）
+- 客户端：`src-tauri/src/helper_client.rs`（`is_action_allowed` / `build_request` / `validate_response` / `helper_call` / `call_helper_elevated` / `call_helper_auto` / `map_shell_execute_error` / `pipe_name_for`）
+- Helper：`crates/ut-helper/src/main.rs`（`--pipe <name>` / `--stdio` / `--describe` / `--version`）
 - 前端桥接：`src/lib/bridge.ts` → `invoke('helper_call', ...)`（仅主窗口调用）
+
+## 9. Phase 2A：真实提权链与 Win32 动作
+
+> 协议串保持 `useful-tool-helper/v1` 不变；`--describe` 增加 `"phase": "2A"`；`actions` 13 个（新增 `net.clear_arp`）。
+> `--stdio` 多行语义与 Phase 1 完全一致；新增 `--pipe <name>` 主入口。
+
+### 9.1 Named Pipe 握手（`call_helper_elevated`）
+
+1. 主端 `Uuid::new_v4()` → `pipe_name_for(uuid)` = `\\.\pipe\useful-tool-helper-<uuid>`（`PIPE_NAME_PREFIX` 固定前缀；总长 = 前缀 + 36 字符 UUID）。
+2. 主端先 `CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, nMaxInstances=1, 64 KiB out / 64 KiB in, 0, &sa)`。
+3. **DACL**：`OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY)` → `GetTokenInformation(TokenUser)` → `ConvertSidToStringSidW` 得当前用户 SID；SDDL `D:P(A;;GA;;;<sid>)(A;;GA;;;BA)`（保护 DACL，只有当前用户 SID 与内置 Administrators 两个 ACE，均 GENERIC_ALL）→ `ConvertStringSecurityDescriptorToSecurityDescriptorW(SDDL_REVISION_1=1)` → `SECURITY_ATTRIBUTES.lpSecurityDescriptor`。创建后立即 `LocalFree` 描述符。其它用户不能连接。
+4. `ShellExecuteExW`：`fMask=SEE_MASK_NOCLOSEPROCESS`、`lpVerb="runas"`、`lpFile=helper_path()`（当前 exe 同目录的 `ut-helper.exe`，可用 `USEFUL_TOOL_HELPER` 覆盖）、`lpParameters="--pipe <name>"`、`nShow=SW_HIDE`。成功拿 `hProcess`。
+5. `ShellExecuteExW` 失败：`GetLastError()==1223`（`ERROR_CANCELLED`）→ 返回以 `E_UAC_DECLINED: ` 开头的错误（`map_shell_execute_error(1223)` = `E_UAC_DECLINED: user cancelled UAC elevation`）；**绝不自动重试/循环**。其它错误码 → `E_HELPER_LAUNCH: ShellExecuteExW failed (<code>)`。helper 不存在 → `E_HELPER_MISSING: ...`。
+6. 主端 `ConnectNamedPipe`（阻塞等连接；`GetLastError()==ERROR_PIPE_CONNECTED(535)` 视为已连接）；连接后写一行 JSON 请求（`File::write_all` + `\n`），`BufReader::read_line` 读到换行，`validate_response(raw, expected_id)` 校验 id → 成功取 `data` / 失败还原 `{code}: {message}`。
+7. `WaitForSingleObject(hProcess, timeout_ms)`，超时 → `E_TIMEOUT: ...`（并 `TerminateProcess`）；`GetExitCodeProcess` 非 0 → `E_HELPER_EXIT: ...`。所有路径 `Drop` 关闭 pipe handle 与 process handle。
+8. helper 侧 `--pipe <name>`：`std::fs::OpenOptions::new().read(true).write(true).open("\\.\pipe\<name>")` → 读一个 NDJSON 请求行 → `handle_line` → 写一行 JSON + `\n` → 退出。**stdout 不输出任何其它内容**（错误只写 stderr）。
+9. `helper_call` 在 Windows 默认走 `call_helper_auto` → `call_helper_elevated`；`USEFUL_TOOL_HELPER_STDIO=1` 或非 Windows 回退旧的 `call_helper`（`ut-helper.exe --stdio`）用于测试/兼容。
+10. 超时：请求 `timeout_ms` 默认 30000、最大 60000，约束连接成功后的等待与进程回收。UAC 提示期间 `ConnectNamedPipe` 同步阻塞等待用户选择，不自动取消/重试。
+
+### 9.2 动作响应（`data`）
+
+顶层 envelope 仍为 `{"v":"useful-tool-helper/v1","id":"...","ok":true,"data":...}`；参数/白名单错误仍为 `ok:false` + `error.code`（`E_PROTOCOL` / `E_FORBIDDEN_ACTION` / `E_INVALID_PARAMS`）。动作内部失败在 data 内用 `ok:false`/`message` 明细，顶层仍 `ok:true`；`execute_action` 的 panic 被 `catch_unwind` 转 `E_INTERNAL`。
+
+#### memory.clean
+
+请求 `{"areas":[...]}`（5 区严格白名单同 §6.1）。先 `OpenProcessToken` + `LookupPrivilegeValueW` + `AdjustTokenPrivileges` 启用 `SeProfileSingleProcessPrivilege`、`SeIncreaseQuotaPrivilege`，`GlobalMemoryStatusEx` 取 before/after。响应：
+
+```json
+{"action":"memory.clean","status":"done",
+ "areas":[{"area":"working_set","ok":true,"message":"..."}],
+ "before":{"totalMb":31900,"availableMb":11800},
+ "after":{"totalMb":31900,"availableMb":15600},
+ "freedMb":3800,
+ "privileges":[{"name":"SeProfileSingleProcessPrivilege","ok":true,"message":"enabled"}]}
+```
+
+| area | Win32 实现 |
+|---|---|
+| `working_set` | `EnumProcesses` → `OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA)` → `EmptyWorkingSet`（逐进程） |
+| `system_file_cache` | `SetSystemFileCacheSize(usize::MAX, usize::MAX, 0)` |
+| `standby_list` | `NtSetSystemInformation(SystemMemoryListInformation=80, MemoryPurgeStandbyList=4)` |
+| `low_priority_standby_list` | 同上 command 5 |
+| `modified_page_list` | 同上 command 3（MemoryFlushModifiedList） |
+
+单 area 失败 → 该条 `ok:false` + `message`，顶层仍 `ok:true`。`memory.trim_working_set`：`{pid?:u32}` → `OpenProcess` + `EmptyWorkingSet` → `{"action":"memory.trim_working_set","status":"done","pid":n,"ok":true,"message":"..."}`。
+
+#### net.*（固定绝对路径 argv，无 shell）
+
+程序统一 `%SystemRoot%\System32\<program>`（`std::process::Command::new(path).args([...])`，`CREATE_NO_WINDOW`，不经 cmd.exe/PowerShell，无字符串拼接）：
+
+| action | argv | requiresRestart |
+|---|---|---|
+| `net.flush_dns` | `ipconfig.exe /flushdns` | false |
+| `net.reset_winsock` | `netsh.exe winsock reset` | true |
+| `net.reset_tcpip` | `netsh.exe int ip reset` | true |
+| `net.clear_arp` | `netsh.exe interface ip delete arpcache` | false |
+| `net.reset_proxy` | `netsh.exe winhttp reset proxy` | false |
+| `net.reset_network_adapter` | `ipconfig.exe /renew` | false |
+
+响应：`{"action":"net.flush_dns","steps":[{"name":"ipconfig /flushdns","ok":true,"exitCode":0,"output":"..."}],"requiresRestart":false,"ok":true}`；`output` 合并 stdout/stderr、截断至 4000 字符。`net.reset_network_adapter` 的可选 `name` 仅做 ≤64 字符白名单校验（中文/字母/数字/空格/-/_），绝不进入 argv。
+
+#### hosts.apply / hosts.restore
+
+- `hosts.apply` params 必须**只含** `content`（string，≤2 MiB = 2,097,152 字节）；多余字段 / 缺失 / 非 string → `E_INVALID_PARAMS`。目标固定 `%SystemRoot%\System32\drivers\etc\hosts`。
+- 备份：原文件先原样写到同目录 `hosts.bak-<epoch-ms>`（毫秒时间戳；若同名已存在则追加 `-1`、`-2`…）。返回 `{"applied":true,"path":"...","backup":"...\\hosts.bak-1735...","bytes":N,"lines":N}`（原文件不存在则 `backup:null`）。
+- 写入：同目录临时文件 `.hosts.tmp-<pid>-<ms>` → `fs::rename` 原子替换（失败清理临时文件）。
+- `hosts.restore` params 必须为空（`{}`/null，其余 `E_INVALID_PARAMS`）；从同目录所有 `hosts.bak-*` 取 mtime 最新（相同按名字）原样写回（临时文件+rename）→ `{"restored":true,"path":"...","backup":"...","bytes":N}`；无备份 → `E_INTERNAL: hosts.restore: no hosts.bak-* backup found`。
+
+#### autostart.set_hklm
+
+params 仅可含 `root`, `name`, `enabled`, `command?`；`root` 必须是以下精确小写之一（省略默认 `hklm`），否则 `E_INVALID_PARAMS`：
+
+| root | HKLM 路径 | 写入 |
+|---|---|---|
+| `hklm` | `SOFTWARE\Microsoft\Windows\CurrentVersion\Run` | `enabled:true` 需非空 `command` → REG_SZ 值名 `name`；`enabled:false` 删除值 |
+| `wow6432` | `SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run` | 同上 |
+| `startup_approved_run` | `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run` | REG_BINARY 12 字节，首字节 0x02=enabled / 0x03=disabled，值名 `name` |
+| `startup_approved_run32` | `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32` | 同上（HKLM 的 WOW6432 Run32） |
+| `startup_approved_folder` | `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder` | 同上 |
+
+`name` 非空、≤128 字符、不得含反斜杠或 NUL；未知字段一律 `E_INVALID_PARAMS`。响应 `{"action":"autostart.set_hklm","root":"hklm","name":"Useful Tool","enabled":true,"status":"done","valueType":"REG_SZ"}`（disabled/run 删值多 `"removed":true|false`）。
+
+#### proxy.tun_*
+
+Phase 2B 占位：params 必须为空；`data = {"action":"proxy.tun_enable","status":"skeleton","phase":"2B"}`（disable 同）。
+
+### 9.3 `--describe`（Phase 2A）
+
+多返回 `"phase":"2A"` 与 `"autostartRoots":["hklm","wow6432","startup_approved_run","startup_approved_run32","startup_approved_folder"]`；`actions` 13 项（含 `net.clear_arp`），`memoryCleanAreas` 仍 5 项。
