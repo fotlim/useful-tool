@@ -7,6 +7,7 @@
 > v1.3 变更：新增 `dashboardWidgets[]`（§2.6）与「工作台卡片与接口同步设计规范（Co-Design Mandate）」（§3）：`DashboardWidgetSpec` / `widget_global_key` / `DASHBOARD_WIDGET_SURFACES` / `DASHBOARD_WIDGET_SIZES` / `DASHBOARD_REFRESH_MODES`；11 个内置插件各配 1 张工作台卡片（§3.6）。
 > v1.2 变更：新增 `sidebar.group` 分组（§2.1）、`capabilityScope` / `nativeBindings` 能力范围（§2.2）、`keywords`（§2.3）、`PluginOrigin` 与 `PluginPolicy` 信任策略（§6.2）；内置插件由 3 个扩为 11 个（§7）。
 > v1.1 变更：新增六项权限（§4）、`sidebar.defaultPinned` 与 `allowedHosts` 字段（§2）、六项新权限的 Host IPC SDK 契约与安全红线（§5）。
+> v1.5 / Phase 2D-1.2 变更：新增 `window.usefulTool.ui.toast` 标准应用内轻提示；建立全插件通知规范（§5.3），禁止插件自绘悬浮 Toast / `window.alert` / `window.confirm`。
 
 ## 1. 目录约定
 
@@ -324,6 +325,7 @@ v1.4 新增 `system.wallpaper`（`PERMISSIONS` 现为 17 项）：仅允许修�
 | `storage.kv` | `storage.kv.get(key)` / `storage.kv.set(key, value)` | 插件私有键值存储，卸载即清除 |
 | `process.exec` | `process.exec(command, args)` | 受控子进程，须单独声明 `process.exec` 权限 |
 | `theme.tokens` | `theme.tokens()` | 读取宿主注入的 `--c-*` 变量，浅色 / 深色自动换肤 |
+| `ui.toast` | `ui.toast(string \| { message, level?, durationMs? })` | 标准应用内轻提示；宿主基础 UI 能力，所有 `valid && enabled && !policyBlocked` 插件默认可用，无需申请高风险权限 |
 
 约定：
 
@@ -332,6 +334,21 @@ v1.4 新增 `system.wallpaper`（`PERMISSIONS` 现为 17 项）：仅允许修�
 - `process.exec` 没有 shell 字符串：只接受 `{ command(相对插件目录/白名单可执行), args[] }`，不经过 `cmd /c`。
 - `theme.tokens()` 返回当前主题的 `--c-*` 快照；主题切换时宿主派发 `useful-tool://theme-changed`，插件无需重载页面。
 - v1.1 六项新权限的 SDK 命名空间同样挂在 `window.usefulTool` 下，调用前宿主必须已验证对应 permission 且插件处于 enabled 状态。
+
+### 5.3 通知与轻提示统一规范
+
+**分工是硬边界：**
+
+| API | 使用场景 | 权限 | 呈现 |
+|---|---|---|---|
+| `ui.toast({ message, level?, durationMs? })` | 应用内反馈：保存、复制、收藏、切换、参数更新、前台操作错误 | 无；所有有效启用的插件默认注入 | 宿主右下角全局 Toast；`surface-dark` + `on-dark` + 状态色圆点/图标 |
+| `tray.notify({ title, body })` | 系统级 / 重要事件：后台自动轮换完成、需要用户离开当前页面也知道的结果 | 需声明并授权 `tray.notify`，写审计日志 | 系统/托盘重要提醒；同时路由到宿主全局 Toast |
+
+**禁止事项：**
+
+- 插件内部不得自绘 `position: fixed` 悬浮 Toast、提示条或第二套通知组件；不得使用 `window.alert` / `window.confirm`。
+- 前台单次点击操作只允许弹 **1 条**宿主全局 Toast；连续重复的 `ui.toast` / `tray.notify` 由宿主按「同插件 + 同 level + 同文案」在 **800ms** 内合并去重。
+- 插件必须使用宿主 `ut-plugin-base.css` 的 `.ut-*` 组件和 Token；提示文案保持用户语言，技术错误只写日志或开发模式。
 
 ### 5.1 v1.1 新增权限的 Host IPC SDK 契约
 
@@ -525,7 +542,7 @@ Phase 1.6 的导航是「**5 个业务核心 + 4 个平台底座**」常驻 + 11
 
 ### 11.2 `HOST_API` 白名单（与运行时一致）
 
-`theme.tokens`、`tray.notify`、`dialog.open`、`storage.kv`、`process.exec`、`http.proxy`、`system.wallpaper`、`fs.read`、`fs.write`。
+`theme.tokens`、`ui.toast`、`tray.notify`、`dialog.open`、`storage.kv`、`process.exec`、`http.proxy`、`system.wallpaper`、`fs.read`、`fs.write`。
 
 Host SDK 的 `window.usefulTool` 由宿主通过 sandbox iframe（`allow-scripts allow-forms`，无 same-origin）以 `postMessage` 注入，**绝不暴露原始 Tauri 全局**；主视图与 `widgets/<widgetId>.html` 均支持：
 

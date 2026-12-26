@@ -64,6 +64,7 @@ pub struct DialogResult {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifyPayload {
+    pub plugin_id: String,
     pub title: String,
     pub body: String,
 }
@@ -860,7 +861,11 @@ pub fn plugin_host_notify(
 ) -> Result<bool, String> {
     let (plugin, config) = plugin_for_host(&state, &plugin_id)?;
     ensure_plugin_permission(&plugin, &config, "tray.notify")?;
-    let payload = NotifyPayload { title, body };
+    let payload = NotifyPayload {
+        plugin_id: plugin_id.clone(),
+        title,
+        body,
+    };
     let _ = app.emit("useful-tool://plugin-notify", payload);
     crate::logger::log_with_app(
         &app,

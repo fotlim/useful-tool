@@ -323,6 +323,7 @@
     }
 
     .wp-frame__meta strong { color: var(--c-on-dark, Canvas); font-weight: 500; }
+    .wp-frame__meta--secondary { margin-top: 4px; color: var(--c-on-dark-soft, GrayText); }
 
     .wp-frame__empty {
       position: absolute;
@@ -593,10 +594,20 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       justify-content: flex-end;
       min-width: 0;
     }
+
+    .wp-toolbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 0 0 auto;
+      min-width: 0;
+    }
+
+    .wp-toolbar-actions .wp-filter { width: 208px; }
 
     .wp-filter {
       width: 190px;
@@ -983,39 +994,9 @@
     .wp-result[data-tone="success"] { color: var(--c-success, currentColor); }
     .wp-result[data-tone="error"] { color: var(--c-error, currentColor); }
 
-    /* ---------------- Toasts ---------------- */
-    .wp-toasts {
-      position: fixed;
-      right: 20px;
-      bottom: 20px;
-      z-index: 120;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      width: min(360px, calc(100vw - 32px));
-      pointer-events: none;
-    }
-
-    .wp-toast {
-      padding: 11px 14px;
-      border-radius: var(--ut-radius-md, 8px);
-      border: 1px solid color-mix(in srgb, Canvas 14%, transparent);
-      background: var(--c-surface-dark, CanvasText);
-      color: var(--c-on-dark, Canvas);
-      box-shadow: 0 8px 28px color-mix(in srgb, CanvasText 24%, transparent);
-      font-size: 12px;
-      line-height: 1.5;
-      animation: wp-toast-in .2s ease both;
-      overflow-wrap: anywhere;
-    }
-    .wp-toast[data-tone="success"] { border-left: 3px solid var(--c-success, currentColor); }
-    .wp-toast[data-tone="error"] { border-left: 3px solid var(--c-error, currentColor); }
-    .wp-toast[data-tone="warning"] { border-left: 3px solid var(--c-warning, currentColor); }
-
     /* ---------------- Animations ---------------- */
     @keyframes wp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
     @keyframes wp-shimmer { 0% { background-position: 120% 0; } 100% { background-position: -120% 0; } }
-    @keyframes wp-toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
@@ -1045,7 +1026,8 @@
       .wp-auto__grid { grid-template-columns: minmax(0, 1fr); }
       .wp-gallery__head { align-items: flex-start; }
       .wp-gallery__tools { width: 100%; justify-content: flex-start; }
-      .wp-filter { flex: 1 1 130px; width: auto; }
+      .wp-toolbar-actions { flex: 1 1 100%; min-width: 0; }
+      .wp-toolbar-actions .wp-filter { flex: 1 1 140px; width: auto; min-width: 140px; }
       .wp-frame__info { padding: 13px 16px 15px; }
       .wp-actionbar__spacer { display: none; }
       .wp-actionbar .wp-btn { flex: 1 1 calc(50% - 4px); min-width: 0; }
@@ -1139,6 +1121,13 @@
     }
     .wp-side__head h2 { font-size: 18px; font-family: var(--ut-font-sans, Inter, sans-serif); }
     .wp-side__head small { font-size: 10px; }
+
+    .wp-provider-filters {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 9px;
+    }
+    .wp-provider-filters[hidden] { display: none; }
 
     .wp-provider-pills { gap: 4px; }
     .wp-provider-pill {
@@ -1245,11 +1234,11 @@
           <figcaption class="wp-frame__info">
             <h2 class="wp-frame__title" id="preview-title">正在载入今日壁纸…</h2>
             <div class="wp-frame__meta">
-              <span>摄影 <strong id="preview-author">—</strong></span>
+              <span id="preview-location" hidden></span>
               <span id="preview-resolution">—</span>
               <span>来源 <strong id="preview-source">Bing 每日</strong></span>
-              <span id="preview-copyright">—</span>
             </div>
+            <div class="wp-frame__meta wp-frame__meta--secondary"><span id="preview-copyright">—</span></div>
           </figcaption>
         </figure>
 
@@ -1286,10 +1275,31 @@
 
         <div class="wp-provider-pills" id="provider-pills" aria-label="壁纸来源"></div>
 
-        <label class="wp-field" for="wallpaper-source-select">
+        <label class="wp-field" for="wallpaper-source-select" hidden>
           <span>来源筛选 <small id="source-hint">切换来源会刷新画册</small></span>
           <select class="wp-select ut-select" data-testid="wallpaper-source-select" id="wallpaper-source-select"></select>
         </label>
+
+        <div class="wp-provider-filters" id="provider-filter-block" data-testid="wallpaper-provider-filters" hidden>
+          <label class="wp-field" for="wallpaper-filter-category">
+            <span>分类</span>
+            <select class="wp-select ut-select" data-testid="wallpaper-filter-category" id="wallpaper-filter-category">
+              <option value="111">General + Anime + People</option>
+              <option value="100">General</option>
+              <option value="010">Anime</option>
+              <option value="001">People</option>
+              <option value="110">General + Anime</option>
+            </select>
+          </label>
+          <label class="wp-field" for="wallpaper-filter-resolution">
+            <span>最低分辨率</span>
+            <select class="wp-select ut-select" data-testid="wallpaper-filter-resolution" id="wallpaper-filter-resolution">
+              <option value="1920x1080">1920 × 1080</option>
+              <option value="2560x1440">2560 × 1440</option>
+              <option value="3840x2160">3840 × 2160</option>
+            </select>
+          </label>
+        </div>
 
         <div class="wp-auto">
           <div class="wp-auto__head">
@@ -1336,11 +1346,13 @@
           <button class="wp-tab ut-tab" type="button" role="tab" data-tab="local" data-testid="wallpaper-tab-local" aria-selected="false">本地画册</button>
         </div>
         <div class="wp-gallery__tools">
-          <input class="wp-filter ut-input" type="search" data-testid="wallpaper-filter" id="wallpaper-filter" placeholder="关键词筛选：标题 / 作者 / 来源" autocomplete="off" />
-          <button class="wp-btn wp-btn--sm ut-btn ut-btn-sm" type="button" data-testid="wallpaper-refresh" id="wallpaper-refresh">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.1"/><path d="M20 5v6h-6"/></svg>
-            刷新
-          </button>
+          <div class="wp-toolbar-actions">
+            <input class="wp-filter ut-input" type="search" data-testid="wallpaper-filter" id="wallpaper-filter" placeholder="关键词筛选：标题 / 作者 / 来源" autocomplete="off" />
+            <button class="wp-btn wp-btn--sm ut-btn ut-btn-sm" type="button" data-testid="wallpaper-refresh" id="wallpaper-refresh">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.1"/><path d="M20 5v6h-6"/></svg>
+              刷新
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1491,7 +1503,6 @@
     </aside>
   </div>
 
-  <div class="wp-toasts" id="wallpaper-toasts" aria-live="polite" aria-atomic="false"></div>
 
   <script>
     (function () {
@@ -1577,19 +1588,15 @@
       }
 
       function toast(message, tone, duration) {
-        var root = $('#wallpaper-toasts')
-        if (!root) return
-        var el = document.createElement('div')
-        el.className = 'wp-toast'
-        el.dataset.tone = tone || 'info'
-        el.textContent = message
-        root.appendChild(el)
-        setTimeout(function () {
-          el.style.opacity = '0'
-          el.style.transform = 'translateY(6px)'
-          el.style.transition = 'opacity .18s ease, transform .18s ease'
-          setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el) }, 200)
-        }, duration || 3400)
+        var api = host()
+        var level = tone === 'error' ? 'error' : tone === 'warning' ? 'warning' : tone === 'success' ? 'success' : 'info'
+        if (api && api.ui && typeof api.ui.toast === 'function') {
+          api.ui.toast({ message: String(message), level: level, durationMs: duration || 3400 })
+          return
+        }
+        /* The host always injects ui.toast; this fallback only keeps the demo usable
+           when the page is opened directly outside Useful Tool. */
+        if (window.console && console.warn) console.warn('[wallpaper]', message)
       }
 
       /* ------------------------------------------------------------------ */
@@ -1648,6 +1655,7 @@
           width: Number(fields.width) || 0,
           height: Number(fields.height) || 0,
           author: String(fields.author || ''),
+          location: String(fields.location || ''),
           copyright: String(fields.copyright || ''),
           sourceUrl: String(fields.sourceUrl || ''),
           providerId: String(fields.providerId || ''),
@@ -1715,6 +1723,26 @@
           .trim() || 'Bing 每日一图'
       }
 
+      function splitBingCopyright(raw) {
+        var text = String(raw || '').trim()
+        if (!text) return { location: '', credit: '' }
+        var bracket = text.match(/[（(]([^（）()]*©[^（）()]*)[）)]/u)
+        if (bracket) {
+          return {
+            location: text.replace(bracket[0], '').replace(/[·,，\s]+$/u, '').trim(),
+            credit: bracket[1].trim()
+          }
+        }
+        var marker = text.search(/©/u)
+        if (marker > 0) {
+          return {
+            location: text.slice(0, marker).replace(/[·,，\s]+$/u, '').trim(),
+            credit: text.slice(marker).trim()
+          }
+        }
+        return { location: '', credit: text }
+      }
+
       function BingDailyProvider(getSettings) {
         WallpaperProvider.call(this, {
           id: 'bing',
@@ -1740,7 +1768,8 @@
           var fullUrl = base ? ('https://cn.bing.com' + base + '_UHD.jpg') : ('https://cn.bing.com' + rawUrl)
           var thumbUrl = base ? ('https://cn.bing.com' + base + '_1920x1080.jpg') : ('https://cn.bing.com' + rawUrl)
           var copyright = String(image.copyright || '')
-          var author = copyright.replace(/^©\s*/u, '').split('/')[0].replace(/[（(].*$/u, '').trim()
+          var copyrightInfo = splitBingCopyright(copyright)
+          var author = copyrightInfo.credit.replace(/^©\s*/u, '').split('/')[0].replace(/[（(].*$/u, '').trim()
           return WallpaperItem({
             id: 'bing-' + String(image.startdate || image.enddate || index) + '-' + index,
             title: cleanBingTitle(image.title),
@@ -1751,7 +1780,8 @@
             width: 3840,
             height: 2160,
             author: author || 'Bing 每日',
-            copyright: copyright || '© Microsoft Bing',
+            location: copyrightInfo.location,
+            copyright: copyrightInfo.credit || copyright || '© Microsoft Bing',
             sourceUrl: 'https://cn.bing.com' + String(image.url || ''),
             providerId: 'bing',
             source: 'Bing 每日',
@@ -2147,6 +2177,20 @@
         })
         var activeName = $('#active-provider-name')
         if (activeName && current) activeName.textContent = current.name
+        updateProviderFilters()
+      }
+
+      function updateProviderFilters() {
+        var block = $('#provider-filter-block')
+        if (!block) return
+        var provider = activeProvider()
+        var visible = !!provider && provider.id === 'wallhaven'
+        block.hidden = !visible
+        if (!visible) return
+        var category = $('#wallpaper-filter-category')
+        if (category) category.value = state.settings.wallhavenCategory
+        var resolution = $('#wallpaper-filter-resolution')
+        if (resolution) resolution.value = state.settings.wallhavenMinResolution
       }
 
       function renderSourceOptions() {
@@ -2178,7 +2222,11 @@
           if (empty) empty.hidden = true
           $('#preview-badge').textContent = sourceShort(item)
           $('#preview-title').textContent = item.title
-          $('#preview-author').textContent = item.author || '未知作者'
+          var location = $('#preview-location')
+          if (location) {
+            location.textContent = item.location || ''
+            location.hidden = !item.location
+          }
           $('#preview-resolution').textContent = formatResolution(item)
           $('#preview-source').textContent = item.source || providerName(item.providerId)
           $('#preview-copyright').textContent = item.copyright || ''
@@ -2190,12 +2238,17 @@
               image.src = url
             }
             image.dataset.fallbackSrc = item.fallbackUrl || item.fullUrl || ''
+            delete image.dataset.fallbackTried
             image.onerror = function () {
               var fallback = image.dataset.fallbackSrc
-              if (fallback && image.src !== fallback) {
-                image.onerror = null
+              if (fallback && image.src !== fallback && !image.dataset.fallbackTried) {
+                image.dataset.fallbackTried = '1'
                 image.src = fallback
+                return
               }
+              image.hidden = true
+              art.hidden = false
+              art.style.setProperty('--art-seed', String(item.art || hashString(item.id) % 8))
             }
             image.hidden = false
             art.hidden = true
@@ -2206,15 +2259,11 @@
             art.hidden = false
             art.style.setProperty('--art-seed', String(item.art || hashString(item.id) % 8))
           }
-          image.onerror = function () {
-            image.hidden = true
-            art.hidden = false
-            art.style.setProperty('--art-seed', String(item.art || hashString(item.id) % 8))
-          }
           renderFavoriteButton()
         } else {
           $('#preview-title').textContent = state.loading ? '正在载入今日壁纸…' : '选择一张壁纸'
-          $('#preview-author').textContent = '—'
+          var emptyLocation = $('#preview-location')
+          if (emptyLocation) { emptyLocation.textContent = ''; emptyLocation.hidden = true }
           $('#preview-resolution').textContent = '—'
           $('#preview-source').textContent = activeProvider() ? activeProvider().name : '—'
           $('#preview-copyright').textContent = '—'
@@ -3016,6 +3065,25 @@
             renderGallery()
           }
         })
+
+        var sideCategory = $('#wallpaper-filter-category')
+        if (sideCategory) {
+          sideCategory.addEventListener('change', async function (event) {
+            state.settings.wallhavenCategory = event.target.value
+            await kvSet('wallpaper.settings', state.settings)
+            toast('分类筛选已更新', 'info')
+            await refreshGallery(false)
+          })
+        }
+        var sideResolution = $('#wallpaper-filter-resolution')
+        if (sideResolution) {
+          sideResolution.addEventListener('change', async function (event) {
+            state.settings.wallhavenMinResolution = event.target.value
+            await kvSet('wallpaper.settings', state.settings)
+            toast('最低分辨率已更新', 'info')
+            await refreshGallery(false)
+          })
+        }
 
         $('#wallpaper-refresh').addEventListener('click', function () {
           if (state.tab === 'local') refreshLocal()

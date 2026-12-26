@@ -296,6 +296,7 @@ const MANIFEST_FIELDS: Array<{ field: string; type: string; required: string; no
 ]
 
 const HOST_SDK_ROWS: Array<{ api: string; signature: string; note: string }> = [
+  { api: 'ui.toast', signature: 'ui.toast(string | { message, level?, durationMs? })', note: '标准应用内轻提示；宿主基础能力，所有有效启用插件默认可用，无需申请权限' },
   { api: 'tray.notify', signature: 'tray.notify({ title, body })', note: '发送一条系统托盘通知' },
   { api: 'dialog.open', signature: 'dialog.open({ filters, multiple })', note: '打开系统文件选择对话框' },
   { api: 'storage.kv', signature: 'storage.kv.get(key) / storage.kv.set(key, value)', note: '插件私有键值存储，卸载即清除' },

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const HOST_API: &[&str] = &[
     "theme.tokens",
+    "ui.toast",
     "tray.notify",
     "dialog.open",
     "storage.kv",
@@ -1054,6 +1055,18 @@ mod tests {
         assert_eq!(PERMISSIONS.len(), 17);
         assert!(PERMISSIONS.contains(&"theme.tokens"));
         assert!(PERMISSIONS.contains(&"process.exec"));
+    }
+
+    #[test]
+    fn host_api_accepts_ui_toast_and_keeps_old_manifests_compatible() {
+        assert!(HOST_API.contains(&"ui.toast"));
+        let dir = temp_plugin_dir("ui-toast-optional");
+        let mut m = manifest_with(&[], &[]);
+        m.host_api = vec!["ui.toast".into()];
+        assert!(validate_manifest(&m, &dir).is_empty());
+        m.host_api.clear();
+        assert!(validate_manifest(&m, &dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

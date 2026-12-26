@@ -43,6 +43,12 @@ export interface ToastItem {
   kind: ToastKind
 }
 
+export interface PluginToastInput {
+  message: string
+  level?: ToastKind
+  durationMs?: number
+}
+
 export interface EngineDrawerState {
   engine: EngineId
   tab: EngineSettingsTab
@@ -71,7 +77,8 @@ interface AppContextValue {
   openEngineSettings: (engine: EngineId, tab?: EngineSettingsTab) => void
   closeEngineSettings: () => void
   setEngineDrawerTab: (tab: EngineSettingsTab) => void
-  toast: (message: string, kind?: ToastKind) => void
+  toast: (message: string, kind?: ToastKind, durationMs?: number) => void
+  pluginToast: (pluginId: string, input: string | PluginToastInput) => void
   toasts: ToastItem[]
   dismissToast: (id: number) => void
   commandOpen: boolean
@@ -151,6 +158,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [commandOpen, setCommandOpen] = useState(false)
   const [engineDrawer, setEngineDrawer] = useState<EngineDrawerState | null>(null)
+  const pluginToastTimesRef = useRef<Map<string, number>>(new Map())
   const idRef = useRef(0)
   const timersRef = useRef<number[]>([])
   const routeRef = useRef(route)
@@ -198,14 +206,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id))
   }, [])
 
-  const toast = useCallback((message: string, kind: ToastKind = 'success') => {
+  const toast = useCallback((message: string, kind: ToastKind = 'success', durationMs = 2800) => {
     const id = ++idRef.current
     setToasts((prev) => [...prev.slice(-3), { id, message, kind }])
     const timer = window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id))
-    }, 2800)
+    }, Math.min(Math.max(durationMs, 800), 12000))
     timersRef.current.push(timer)
   }, [])
+
+  /**
+   * Phase 2D-1.2：所有外部插件 ui.toast 与 tray.notify 的统一入口。
+   * 同插件、同 level、同文案在 800ms 内只允许一条，避免 "系统通知 + 应用内
+   * Toast" 或插件自身重复调用造成叠层。
+   */
+  const pluginToast = useCallback(
+    (pluginId: string, input: string | PluginToastInput) => {
+      if (input === null || input === undefined) return
+      const normalized = typeof input === 'string' ? { message: input } : input
+      const message = String(normalized.message ?? '').trim()
+      if (!message) return
+      const level: ToastKind = normalized.level && ['info', 'success', 'warning', 'error'].includes(normalized.level)
+        ? normalized.level
+        : 'info'
+      const key = `${pluginId}|${level}|${message}`
+      const now = Date.now()
+      const last = pluginToastTimesRef.current.get(key) ?? 0
+      if (now - last < 800) return
+      pluginToastTimesRef.current.set(key, now)
+      if (pluginToastTimesRef.current.size > 120) pluginToastTimesRef.current.clear()
+      toast(message, level, normalized.durationMs)
+    },
+    [toast],
+  )
 
   const updateConfig = useCallback((updater: ConfigUpdater) => {
     setConfigState((prev) => {
@@ -479,6 +512,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       closeEngineSettings,
       setEngineDrawerTab,
       toast,
+      pluginToast,
       toasts,
       dismissToast,
       commandOpen,
@@ -503,6 +537,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       closeEngineSettings,
       setEngineDrawerTab,
       toast,
+      pluginToast,
       toasts,
       dismissToast,
       commandOpen,

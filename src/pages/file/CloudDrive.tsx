@@ -1005,6 +1005,7 @@ export function CloudDrive() {
   const [tutorialTab, setTutorialTab] = useState<string>('aliyun')
   const [showTutorialPanel, setShowTutorialPanel] = useState(true)
   const [busyMountId, setBusyMountId] = useState<string | null>(null)
+  const [pendingDeleteMount, setPendingDeleteMount] = useState<Mount | null>(null)
   const [webdavBusy, setWebdavBusy] = useState(false)
   const [cloudState, setCloudState] = useState<CloudDriveState | null>(null)
   const [serverBusy, setServerBusy] = useState(false)
@@ -1539,8 +1540,14 @@ export function CloudDrive() {
     }
   }
 
-  const removeMount = async (mount: Mount) => {
-    if (!window.confirm(`确定删除挂载「${mount.name}」？此操作不可恢复。`)) return
+  const removeMount = (mount: Mount) => {
+    if (!busyMountId) setPendingDeleteMount(mount)
+  }
+
+  const deleteMount = async () => {
+    const mount = pendingDeleteMount
+    if (!mount) return
+    setPendingDeleteMount(null)
     if (busyMountId) return
     setBusyMountId(mount.id)
     try {
@@ -2221,6 +2228,28 @@ export function CloudDrive() {
           </Card>
         </div>
       </section>
+
+      <Modal
+        open={pendingDeleteMount !== null}
+        onClose={() => setPendingDeleteMount(null)}
+        title="确认删除挂载"
+        description={pendingDeleteMount ? `确定删除挂载「${pendingDeleteMount.name}」？此操作不可恢复。` : ''}
+        width={480}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setPendingDeleteMount(null)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={() => void deleteMount()} data-testid="cloud-delete-confirm">
+              删除挂载
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] leading-[1.6] text-muted">
+          删除后该挂载会从 OpenList 配置中移除，已存在的云端文件不会受影响。
+        </p>
+      </Modal>
 
       <Modal
         open={addOpen}

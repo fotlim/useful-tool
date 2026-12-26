@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { chromium } from 'playwright-core'
 
 const BASE = process.env.SMOKE_BASE || 'http://127.0.0.1:4173'
@@ -9,6 +9,16 @@ const WALLPAPER_WIDGET_HTML = readFileSync(
   new URL('../plugins-packages/wallpaper/widgets/daily-wallpaper.html', import.meta.url),
   'utf8',
 )
+
+function readHtmlTree(root) {
+  const files = []
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const path = new URL(`${entry.name}${entry.isDirectory() ? '/' : ''}`, root)
+    if (entry.isDirectory()) files.push(...readHtmlTree(path))
+    else if (entry.name.endsWith('.html')) files.push(readFileSync(path, 'utf8'))
+  }
+  return files
+}
 
 const ROUTES = [
   'dashboard', 'campus-auth', 'proxy', 'network-tools', 'downloader', 'video', 'ncm',
@@ -1917,6 +1927,12 @@ await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 
   assert.ok(WALLPAPER_UI_HTML.includes('_UHD.jpg'), 'Bing Provider 应使用 _UHD.jpg 原图')
   assert.equal(WALLPAPER_UI_HTML.includes('_3840x2160.jpg'), false, 'Bing Provider 不应拼接 3840x2160')
   assert.ok(WALLPAPER_UI_HTML.includes('extensionFromMime'), 'Wallhaven 资源扩展名应支持 file_type/mime')
+  assert.ok(WALLPAPER_UI_HTML.includes('api.ui.toast'), '今日壁纸应统一调用宿主 ui.toast')
+  const privateToastPattern = /wp-toast|wallpaper-toasts|window\.alert\s*\(|window\.confirm\s*\(/
+  const htmlSources = [WALLPAPER_UI_HTML, WALLPAPER_WIDGET_HTML, ...readHtmlTree(new URL('../plugins-builtin/', import.meta.url))]
+  for (const source of htmlSources) {
+    assert.equal(privateToastPattern.test(source), false, '插件 HTML 不应包含私有 Toast / alert / confirm')
+  }
   await page.setViewportSize({ width: 1440, height: 900 })
   await go('plugins')
   await page.evaluate(({ uiHtml, widgetHtml }) => {
@@ -1976,6 +1992,7 @@ await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 
   const wallpaperFrame = page.frameLocator('[data-testid="local-plugin-view"]')
   const wallpaperPage = wallpaperFrame.locator('[data-testid="wallpaper-page"]')
   await wallpaperPage.waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(await wallpaperFrame.locator('[data-testid="wallpaper-provider-filters"]').isVisible(), false, 'Bing 每日无分类筛选时应隐藏筛选下拉框')
   for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
     await page.setViewportSize({ width, height })
     await page.waitForTimeout(250)
@@ -1992,12 +2009,28 @@ await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 
       })
       assert.equal(outer.borderWidth, '0px', '今日壁纸外层不应有套娃边框')
       assert.equal(outer.borderRadius, '0px', '今日壁纸外层不应有大圆角卡片')
+      const hostGeometry = await page.evaluate(() => {
+        const iframe = document.querySelector('[data-testid="local-plugin-view"]')
+        const main = document.querySelector('#ut-main')
+        if (!(iframe instanceof HTMLElement) || !(main instanceof HTMLElement)) return null
+        const rect = iframe.getBoundingClientRect()
+        return {
+          iframeRightGap: window.innerWidth - rect.right,
+          mainScrollOverflow: main.scrollHeight - main.clientHeight,
+        }
+      })
+      assert.ok(hostGeometry && Math.abs(hostGeometry.iframeRightGap) <= 2, `外部插件 iframe 未贴紧主内容区右边界：${JSON.stringify(hostGeometry)}`)
+      assert.ok(hostGeometry && hostGeometry.mainScrollOverflow <= 2, `外部插件主内容区存在双滚动条：${JSON.stringify(hostGeometry)}`)
       const visual = await wallpaperPage.evaluate(() => {
         const preview = document.querySelector('.wp-preview-col')?.getBoundingClientRect()
         const side = document.querySelector('.wp-side')?.getBoundingClientRect()
         const media = document.querySelector('.wp-frame__media')?.getBoundingClientRect()
         const activeTab = document.querySelector('.wp-tab[aria-selected="true"]')
         const shell = document.querySelector('.wp-shell')
+        const filter = document.querySelector('#wallpaper-filter')?.getBoundingClientRect()
+        const refresh = document.querySelector('#wallpaper-refresh')?.getBoundingClientRect()
+        const locationText = document.querySelector('#preview-location')?.textContent?.trim() ?? ''
+        const copyrightText = document.querySelector('#preview-copyright')?.textContent?.trim() ?? ''
         return {
           hasPreview: Boolean(preview),
           hasSide: Boolean(side),
@@ -2006,6 +2039,15 @@ await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 
           previewHeight: media?.height ?? 0,
           activeTabBg: activeTab ? getComputedStyle(activeTab).backgroundColor : '',
           shellPadding: shell ? getComputedStyle(shell).paddingLeft : '',
+          baseStyle: Boolean(document.querySelector('style[data-ut-plugin-base]')),
+          privateToasts: document.querySelectorAll('.wp-toast, .wp-toasts, .wallpaper-toasts').length,
+          toolbarSameRow: Boolean(
+            filter &&
+              refresh &&
+              Math.abs(filter.top + filter.height / 2 - (refresh.top + refresh.height / 2)) <= 6,
+          ),
+          locationText,
+          copyrightText,
         }
       })
       assert.equal(visual.hasPreview, true, '今日壁纸首屏缺少预览区')
@@ -2014,18 +2056,37 @@ await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 
       assert.equal(visual.sideTopAligned, true, '今日壁纸宽屏首屏控制卡未与预览顶对齐')
       assert.ok(visual.previewHeight <= 380, `今日壁纸预览区高度超出舒适范围: ${visual.previewHeight}px`)
       assert.notEqual(visual.activeTabBg, 'rgb(255, 255, 255)', '今日壁纸选中 Tab 不应为纯白实底')
-      assert.equal(visual.shellPadding, '0px', '今日壁纸应直接铺在宿主画布，不叠加外层内边距')
+      assert.equal(visual.shellPadding, '32px', `今日壁纸标准页边距异常：${visual.shellPadding}`)
+      assert.equal(visual.baseStyle, true, '外部插件未注入 ut-plugin-base.css')
+      assert.equal(visual.privateToasts, 0, '今日壁纸不应渲染私有悬浮 Toast')
+      assert.equal(visual.toolbarSameRow, true, '今日壁纸筛选输入框与刷新按钮未同行')
+      assert.equal(visual.locationText, '晨光 1', `Bing 拍摄地解析异常：${visual.locationText}`)
+      assert.equal(visual.copyrightText.includes(visual.locationText), false, `Bing 拍摄地重复渲染：${visual.copyrightText}`)
       const firstCard = wallpaperFrame.locator('.wallpaper-card').first()
       await firstCard.waitFor({ state: 'visible', timeout: 3000 })
       const bingImage = await firstCard.locator('img').getAttribute('src')
       assert.ok(bingImage && bingImage.includes('_1920x1080.jpg'), `Bing 缩略图应使用 1920x1080：${bingImage}`)
       assert.equal(Boolean(bingImage && bingImage.includes('_3840x2160.jpg')), false, `Bing 不应拼接 3840x2160：${bingImage}`)
+      await page.evaluate(() => {
+        document.querySelectorAll('[data-testid="global-toast"]').forEach((element) => {
+          if (element instanceof HTMLElement) element.click()
+        })
+      })
+      await page.waitForTimeout(120)
+      await wallpaperPage.evaluate(() => {
+        window.usefulTool.ui.toast({ message: '通知规范验证', level: 'success' })
+        window.usefulTool.ui.toast({ message: '通知规范验证', level: 'success' })
+      })
+      await page.waitForTimeout(160)
+      assert.equal(await page.locator('[data-testid="global-toast"]').count(), 1, '同文案连续 ui.toast 未在宿主侧去重')
     }
   }
   await page.setViewportSize({ width: 760, height: 720 })
   await wallpaperFrame.locator('[data-testid="wallpaper-provider-wallhaven"]').click()
   await page.waitForTimeout(250)
   assert.ok((await wallpaperFrame.locator('[data-testid="wallpaper-grid"]').count()) === 1, 'Wallhaven 来源未渲染画册网格')
+  assert.equal(await wallpaperFrame.locator('[data-testid="wallpaper-provider-filters"]').isVisible(), true, 'Wallhaven 应显示分类/分辨率筛选')
+  assert.equal(await wallpaperFrame.locator('[data-testid="wallpaper-source-select"]').isVisible(), false, 'Bing/Wallhaven 不应显示无意义的来源筛选')
   const wallhavenCard = wallpaperFrame.locator('.wallpaper-card').first()
   await wallhavenCard.waitFor({ state: 'visible', timeout: 3000 })
   const wallhavenAsset = await wallhavenCard.getAttribute('data-asset-filename')

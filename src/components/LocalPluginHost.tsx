@@ -17,7 +17,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { useApp } from '../lib/app-context'
+import { useApp, type PluginToastInput } from '../lib/app-context'
 import {
   bridge,
   isTauri,
@@ -296,6 +296,9 @@ function buildPluginBootstrap(initialSize: WidgetSize | null): string {
     tray: {
       notify: function (payload) { return request('tray.notify', payload); }
     },
+    ui: {
+      toast: function (input) { return request('ui.toast', { input: input }); }
+    },
     theme: {
       tokens: function () { return themeTokens; }
     },
@@ -439,7 +442,7 @@ function usePluginHostBridge({
   onState,
   onAction,
 }: UsePluginHostBridgeOptions) {
-  const { toast, navigate } = useApp()
+  const { toast, navigate, pluginToast } = useApp()
   const visibleRef = useRef(visible)
   const sizeRef = useRef<WidgetSize | null>(widgetSize)
   const handlersRef = useRef<PluginHostHandlers>({ onState, onAction })
@@ -526,6 +529,13 @@ function usePluginHostBridge({
 
       if (data.method === 'widget.getSize') {
         reply({ __ut: 'res', id, ok: true, result: sizeRef.current })
+        return
+      }
+
+      if (data.method === 'ui.toast') {
+        const input = (data.params as { input?: string | PluginToastInput } | undefined)?.input ?? ''
+        pluginToast(pluginId, input)
+        reply({ __ut: 'res', id, ok: true, result: { ok: true } })
         return
       }
 
@@ -723,7 +733,7 @@ export function LocalPluginView({ pluginId }: { pluginId: string }) {
       sandbox="allow-scripts allow-forms"
       srcDoc={srcDoc}
       onLoad={handleFrameLoad}
-      className="min-h-[calc(100vh-180px)] w-full min-w-0 overflow-hidden"
+      className="block h-full w-full min-h-0 min-w-0 overflow-hidden"
       style={{ border: 0, background: 'transparent' }}
     />
   )

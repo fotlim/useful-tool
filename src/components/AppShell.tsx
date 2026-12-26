@@ -1021,6 +1021,7 @@ function ToastHost() {
           <button
             key={t.id}
             type="button"
+            data-testid="global-toast"
             onClick={() => dismissToast(t.id)}
             className="ut-fade-up pointer-events-auto flex w-full max-w-[420px] items-start gap-2.5 overflow-hidden rounded-lg border border-white/10 bg-surface-dark px-4 py-3 text-left text-[13px] text-on-dark shadow-lg"
           >
@@ -1074,11 +1075,12 @@ function useSidebarCompact() {
  * 因此 Toast/引擎抽屉等 context 变化不会带动整个外壳树重渲染。
  */
 function ShellBody({ children }: { children: ReactNode }) {
-  const { route, config, navigate, updateConfig, toast, resolvedTheme, setTheme, setCommandOpen, pluginViews } = useApp()
+  const { route, config, navigate, updateConfig, toast, pluginToast, resolvedTheme, setTheme, setCommandOpen, pluginViews } = useApp()
   const routing = useRouting()
   // 路由内容兜底：transition 被更高优先级更新打断时，deferredRoute 保留上一帧，
   // 避免主内容与侧栏/顶栏出现半渲染状态（页面渲染本身不阻塞）。
   const deferredRoute = useDeferredValue(route)
+  const localPluginRouteActive = isLocalPluginRoute(route)
   const { compact: sidebarCompact, toggle: toggleSidebar } = useSidebarCompact()
   // 命令面板与顶栏按钮共用同一个 toggle，保证快捷动作与手动切换行为一致。
   useEffect(() => {
@@ -1122,13 +1124,13 @@ function ShellBody({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!isTauri()) return
     let dispose: (() => void) | undefined
-    void listen<{ title: string; body: string }>('useful-tool://plugin-notify', (payload) => {
-      toast(`${payload.title}：${payload.body}`, 'info')
+    void listen<{ pluginId?: string; title: string; body: string }>('useful-tool://plugin-notify', (payload) => {
+      pluginToast(payload.pluginId || 'external', { message: `${payload.title}：${payload.body}`, level: 'info' })
     })
       .then((off) => (dispose = off))
       .catch(() => undefined)
     return () => dispose?.()
-  }, [toast])
+  }, [pluginToast])
 
   return (
     <>
@@ -1155,12 +1157,21 @@ function ShellBody({ children }: { children: ReactNode }) {
         />
         <main
           id="ut-main"
-          className="ut-main-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
+          className={cn(
+            'ut-main-scroll min-h-0 min-w-0 flex-1',
+            localPluginRouteActive ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden',
+          )}
           aria-busy={routing || deferredRoute !== route}
           data-routing={routing ? 'true' : 'false'}
           data-route-pending={deferredRoute !== route ? 'true' : 'false'}
         >
-          <div key={route} className="ut-fade-up mx-auto w-full min-w-0 max-w-[1280px] px-8 pb-16 pt-7">
+          <div
+            key={route}
+            className={cn(
+              'ut-fade-up w-full min-w-0',
+              localPluginRouteActive ? 'h-full p-0' : 'mx-auto max-w-[1280px] px-8 pb-16 pt-7',
+            )}
+          >
             <ErrorBoundary resetKey={route}>{children}</ErrorBoundary>
           </div>
         </main>
