@@ -1,11 +1,13 @@
 import {
   createContext,
+  startTransition,
   useCallback,
   useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react'
 import { isPluginRoute, isRouteId, PLUGIN_META, type RouteId } from './routes'
@@ -68,6 +70,35 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null)
 
+/* --------------------------------------------------------------------------
+   轻量路由 pending 状态：刻意放在 Context 之外，避免 pending 翻转触发整棵
+   context 消费者重渲染；只有 AppShell 通过 useRouting() 订阅（aria-busy /
+   data-routing 指示），页面渲染本身不受阻塞。
+   -------------------------------------------------------------------------- */
+let routingPending = false
+const routingListeners = new Set<() => void>()
+
+function publishRoutingPending(next: boolean) {
+  if (routingPending === next) return
+  routingPending = next
+  for (const listener of routingListeners) listener()
+}
+
+function subscribeRouting(listener: () => void) {
+  routingListeners.add(listener)
+  return () => {
+    routingListeners.delete(listener)
+  }
+}
+
+function getRoutingSnapshot() {
+  return routingPending
+}
+
+export function useRouting(): boolean {
+  return useSyncExternalStore(subscribeRouting, getRoutingSnapshot, getRoutingSnapshot)
+}
+
 function readCachedConfig(): AppConfig {
   let raw: unknown = null
   try {
@@ -110,6 +141,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [engineDrawer, setEngineDrawer] = useState<EngineDrawerState | null>(null)
   const idRef = useRef(0)
   const timersRef = useRef<number[]>([])
+  const routeRef = useRef(route)
+  const pendingRouteRef = useRef<RouteId | null>(null)
+  const routingTimerRef = useRef<number | undefined>(undefined)
+
+  const clearRoutingPending = useCallback(() => {
+    if (routingTimerRef.current !== undefined) {
+      window.clearTimeout(routingTimerRef.current)
+      routingTimerRef.current = undefined
+    }
+    publishRoutingPending(false)
+  }, [])
+
+  const markRoutingPending = useCallback(() => {
+    if (routingTimerRef.current !== undefined) window.clearTimeout(routingTimerRef.current)
+    // 兜底：万一 transition 被异常中断，1.2s 后自动收敛，不让壳层一直处于 busy。
+    routingTimerRef.current = window.setTimeout(() => {
+      routingTimerRef.current = undefined
+      publishRoutingPending(false)
+    }, 1200)
+    publishRoutingPending(true)
+  }, [])
+
+  /**
+   * 所有路由状态更新统一走 startTransition：快速连点菜单时，上一屏未完成的
+   * 页面重渲染会被 React 打断/丢弃，只提交最后一次，侧栏与顶栏保持稳定。
+   */
+  const applyRoute = useCallback(
+    (next: RouteId) => {
+      pendingRouteRef.current = next
+      if (next === routeRef.current) clearRoutingPending()
+      else markRoutingPending()
+      startTransition(() => {
+        setRouteState(next)
+      })
+    },
+    [clearRoutingPending, markRoutingPending],
+  )
 
   const theme = config.theme
   const resolvedTheme: 'light' | 'dark' = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme
@@ -287,23 +355,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    const onHash = () => setRouteState(readRoute())
+    const onHash = () => {
+      applyRoute(readRoute())
+    }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
-  }, [])
+  }, [applyRoute])
+
+  useEffect(() => {
+    routeRef.current = route
+    if (pendingRouteRef.current === route) {
+      pendingRouteRef.current = null
+      clearRoutingPending()
+    }
+  }, [route, clearRoutingPending])
 
   useEffect(() => {
     return () => {
       for (const t of timersRef.current) window.clearTimeout(t)
+      if (routingTimerRef.current !== undefined) window.clearTimeout(routingTimerRef.current)
+      publishRoutingPending(false)
     }
   }, [])
 
-  const navigate = useCallback((next: RouteId) => {
-    setRouteState(next)
-    if (window.location.hash !== `#/${next}`) {
-      window.location.hash = `/${next}`
-    }
-  }, [])
+  const navigate = useCallback(
+    (next: RouteId) => {
+      applyRoute(next)
+      if (window.location.hash !== `#/${next}`) {
+        window.location.hash = `/${next}`
+      }
+    },
+    [applyRoute],
+  )
 
   /* ---- Phase 1.6：被禁用或被严格策略拦截的插件页自动安全返回插件中心 ---- */
   useEffect(() => {

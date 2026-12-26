@@ -12,9 +12,13 @@
 //! Phase 2B: real path resolution (`componentPaths` -> `<root>/<id>/<file>` -> legacy
 //! `<root>/<file>`), real version probing with a 3 s kill timeout, and real downloads
 //! with streaming progress, SHA-256 verification and .zip / .gz / bare-exe unpacking.
+//!
+//! Phase 2C-Hotfix2.2: component list/resolve/check commands are async, version probes use
+//! a metadata fingerprint cache, installed components are probed in parallel and concurrent
+//! probes for the same executable are coalesced.
 
 use crate::app_state::AppConfig;
-use futures_util::StreamExt;
+use futures_util::{future::join_all, StreamExt};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -24,7 +28,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 pub const COMPONENT_EVENT: &str = "useful-tool://component-progress";
@@ -43,6 +47,47 @@ static DOWNLOAD_CANCELS: Lazy<Mutex<HashMap<String, Arc<AtomicBool>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 /// 同一组件 ID 的并发下载锁：重复点击直接拒绝，避免两条流互相覆写 .part。
 static DOWNLOADING: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
+
+/// `components_list` 结果快照的进程内 TTL（毫秒）：切页/快速连点复用同一次扫描。
+const COMPONENT_LIST_CACHE_TTL_MS: u64 = 750;
+/// 版本缓存 key 的分隔符，避免组件 id / 路径前缀互相误命中。
+const CACHE_KEY_SEPARATOR: char = '\u{1f}';
+
+/// 版本指纹缓存值：探测结果 + 写入时间（毫秒时间戳，便于诊断）。
+#[derive(Clone, Debug)]
+struct CachedVersion {
+    version: Option<String>,
+    checked_at_ms: u64,
+}
+
+/// 文件指纹：路径、大小、mtime（毫秒）任一变化都会让版本缓存失效。
+#[derive(Clone, Debug)]
+struct FileFingerprint {
+    canonical_path: String,
+    file_size: u64,
+    modified_time_ms: u128,
+}
+
+#[derive(Clone, Debug)]
+struct ComponentListCache {
+    key: String,
+    generated_at_ms: u64,
+    statuses: Vec<ComponentStatus>,
+}
+
+/// 版本指纹缓存：key = `(component_id, canonical_path, file_size, modified_time_ms)`。
+/// 探测前只读 `fs::metadata`，命中即返回，不启动子进程。
+static VERSION_CACHE: Lazy<Mutex<HashMap<String, CachedVersion>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+/// 同一路径的版本探测单飞锁；std Mutex 只做 map bookkeeping，绝不跨 await 持锁。
+static VERSION_PROBE_LOCKS: Lazy<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+/// `components_list` 结果 TTL 缓存。
+static COMPONENT_LIST_CACHE: Lazy<Mutex<Option<ComponentListCache>>> =
+    Lazy::new(|| Mutex::new(None));
+/// `components_list` / `components_check_versions` 的扫描单飞锁。
+static COMPONENT_LIST_SCAN_LOCK: Lazy<tokio::sync::Mutex<()>> =
+    Lazy::new(|| tokio::sync::Mutex::new(()));
 
 struct DownloadingGuard {
     id: String,
@@ -443,7 +488,7 @@ pub fn resolve_component_binary(id: &str, config: &AppConfig) -> ResolvedCompone
         };
     };
     let path_string = display_path(&path);
-    match detect_component_version(id, &path) {
+    match probe_component_version_cached_sync(id, &path, false) {
         Some(version) => ResolvedComponent {
             id: id.to_string(),
             path: Some(path_string),
@@ -556,6 +601,167 @@ fn detect_component_version(id: &str, path: &Path) -> Option<String> {
     parse_version_output(&text)
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 只做 `fs::metadata` + `canonicalize` 的轻量指纹；成功返回后才可能触发真实探测。
+fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let modified_time_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    Some(FileFingerprint {
+        canonical_path: strip_verbatim_prefix(&canonical.to_string_lossy()),
+        file_size: metadata.len(),
+        modified_time_ms,
+    })
+}
+
+fn version_cache_key(id: &str, fingerprint: &FileFingerprint) -> String {
+    format!(
+        "{id}\u{1f}{}\u{1f}{}\u{1f}{}",
+        fingerprint.canonical_path, fingerprint.file_size, fingerprint.modified_time_ms
+    )
+}
+
+/// `Some((None, checked_at))` 表示命中了“探测失败”的结果；`None` 表示没有缓存条目。
+fn version_cache_lookup(key: &str) -> Option<(Option<String>, u64)> {
+    VERSION_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(key)
+        .map(|cached| (cached.version.clone(), cached.checked_at_ms))
+}
+
+fn version_cache_store(key: String, version: Option<String>) {
+    let component_id = key
+        .split(CACHE_KEY_SEPARATOR)
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let mut cache = VERSION_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let prefix = format!("{component_id}{CACHE_KEY_SEPARATOR}");
+    // 同一组件只保留最新指纹，避免文件每次变化都累积过期条目。
+    cache.retain(|existing, _| !existing.starts_with(&prefix));
+    cache.insert(
+        key,
+        CachedVersion {
+            version,
+            checked_at_ms: now_ms(),
+        },
+    );
+}
+
+fn version_probe_lock_for(canonical_path: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = VERSION_PROBE_LOCKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks
+        .entry(canonical_path.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// 清空版本缓存：`None` 全清；`Some(id)` 只清该组件的所有指纹条目。
+///
+/// 下载/更新完成后由下载路径调用；同时失效 `components_list` 的 TTL 快照。
+pub fn invalidate_component_version_cache(id: Option<&str>) {
+    {
+        let mut cache = VERSION_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match id {
+            Some(id) => {
+                let prefix = format!("{id}{CACHE_KEY_SEPARATOR}");
+                cache.retain(|key, _| !key.starts_with(&prefix));
+            }
+            None => cache.clear(),
+        }
+    }
+    invalidate_component_list_cache();
+}
+
+/// 同步版缓存探测：给仍以同步接口调用 `resolve_component_binary` 的其他模块复用缓存。
+fn probe_component_version_cached_sync(id: &str, path: &Path, force: bool) -> Option<String> {
+    let fingerprint = file_fingerprint(path)?;
+    let key = version_cache_key(id, &fingerprint);
+    if !force {
+        if let Some((version, _)) = version_cache_lookup(&key) {
+            return version;
+        }
+    }
+    let version = detect_component_version(id, path);
+    version_cache_store(key, version.clone());
+    version
+}
+
+/// 异步缓存探测：指纹计算与真实探测都在 blocking 线程池，单飞锁只按 canonical path 串行同路径请求。
+async fn probe_version_with_cache<F>(
+    id: String,
+    path: PathBuf,
+    force: bool,
+    probe: F,
+) -> Option<String>
+where
+    F: FnOnce(&str, &Path) -> Option<String> + Send + 'static,
+{
+    let fingerprint =
+        match crate::async_util::run_blocking("components.version_fingerprint", move || {
+            file_fingerprint(&path)
+        })
+        .await
+        {
+            Ok(Some(fingerprint)) => fingerprint,
+            Ok(None) => return None,
+            Err(_) => return None,
+        };
+    let key = version_cache_key(&id, &fingerprint);
+    if !force {
+        if let Some((version, _)) = version_cache_lookup(&key) {
+            return version;
+        }
+    }
+
+    let flight = version_probe_lock_for(&fingerprint.canonical_path);
+    let _flight_guard = flight.lock().await;
+    if !force {
+        // 二次检查：等待同一路径探测的并发调用直接复用先完成的结果。
+        if let Some((version, _)) = version_cache_lookup(&key) {
+            return version;
+        }
+    }
+
+    let probe_id = id.clone();
+    let probe_path = PathBuf::from(&fingerprint.canonical_path);
+    let version = match crate::async_util::run_blocking("components.version_probe", move || {
+        probe(&probe_id, &probe_path)
+    })
+    .await
+    {
+        Ok(version) => version,
+        Err(_) => None,
+    };
+    version_cache_store(key, version.clone());
+    version
+}
+
+async fn probe_component_version_cached(id: String, path: PathBuf, force: bool) -> Option<String> {
+    probe_version_with_cache(id, path, force, detect_component_version).await
+}
+
 fn download_error_snapshot(id: &str) -> Option<String> {
     DOWNLOAD_ERRORS
         .lock()
@@ -594,6 +800,14 @@ fn status_from_resolved(spec: &ComponentSpec, resolved: &ResolvedComponent) -> C
         .as_deref()
         .and_then(|path| std::fs::metadata(path).ok())
         .map(|meta| meta.len());
+    status_from_resolved_with_size(spec, resolved, size_bytes)
+}
+
+fn status_from_resolved_with_size(
+    spec: &ComponentSpec,
+    resolved: &ResolvedComponent,
+    size_bytes: Option<u64>,
+) -> ComponentStatus {
     let detected_version = if resolved.version_source == "detected" {
         resolved.version.clone()
     } else {
@@ -631,6 +845,50 @@ fn component_status_for_config(config: &AppConfig, id: &str) -> Option<Component
     Some(status_from_resolved(&spec, &resolved))
 }
 
+fn component_scan_cache_key(config: &AppConfig) -> String {
+    let mut entries: Vec<(&String, &String)> = config.component_paths.iter().collect();
+    entries.sort_by(|left, right| left.0.cmp(right.0));
+    let mut key = config.component_root.clone();
+    for (id, path) in entries {
+        key.push(CACHE_KEY_SEPARATOR);
+        key.push_str(id);
+        key.push('=');
+        key.push_str(path);
+    }
+    key
+}
+
+fn component_list_cache_lookup(key: &str) -> Option<Vec<ComponentStatus>> {
+    let now = now_ms();
+    let cache = COMPONENT_LIST_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = cache.as_ref()?;
+    if entry.key == key && now.saturating_sub(entry.generated_at_ms) < COMPONENT_LIST_CACHE_TTL_MS {
+        Some(entry.statuses.clone())
+    } else {
+        None
+    }
+}
+
+fn component_list_cache_store(key: String, statuses: Vec<ComponentStatus>) {
+    let mut cache = COMPONENT_LIST_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *cache = Some(ComponentListCache {
+        key,
+        generated_at_ms: now_ms(),
+        statuses,
+    });
+}
+
+fn invalidate_component_list_cache() {
+    let mut cache = COMPONENT_LIST_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *cache = None;
+}
+
 /// 用真实 `AppConfig` 的 `componentRoot` / `componentPaths` 扫描组件状态。
 pub fn scan_with_config(config: &AppConfig) -> Vec<ComponentStatus> {
     component_specs()
@@ -640,6 +898,76 @@ pub fn scan_with_config(config: &AppConfig) -> Vec<ComponentStatus> {
             status_from_resolved(&spec, &resolved)
         })
         .collect()
+}
+
+struct PreparedComponent {
+    spec: ComponentSpec,
+    path: Option<PathBuf>,
+    path_string: Option<String>,
+    source: String,
+    size_bytes: Option<u64>,
+}
+
+/// 异步扫描：路径解析 + 元数据在 blocking 线程池完成，已安装组件的版本探测用
+/// `join_all` 并行执行；未安装组件不会进入探测队列。
+async fn scan_with_config_async(
+    config: AppConfig,
+    force: bool,
+) -> Result<Vec<ComponentStatus>, String> {
+    let prepared = crate::async_util::run_blocking("components.scan_paths", move || {
+        component_specs()
+            .into_iter()
+            .map(|spec| {
+                let (path, source) = resolve_component_location(&spec.id, &config);
+                let path_string = path.as_deref().map(display_path);
+                let size_bytes = path
+                    .as_deref()
+                    .and_then(|candidate| std::fs::metadata(candidate).ok())
+                    .map(|meta| meta.len());
+                PreparedComponent {
+                    spec,
+                    path,
+                    path_string,
+                    source: source.to_string(),
+                    size_bytes,
+                }
+            })
+            .collect::<Vec<_>>()
+    })
+    .await?;
+
+    let probes = prepared.iter().map(|component| {
+        let id = component.spec.id.clone();
+        let path = component.path.clone();
+        async move {
+            match path {
+                Some(path) => probe_component_version_cached(id, path, force).await,
+                None => None,
+            }
+        }
+    });
+    let detected_versions = join_all(probes).await;
+
+    Ok(prepared
+        .into_iter()
+        .zip(detected_versions)
+        .map(|(component, detected)| {
+            let (version, version_source) = match (&component.path, detected) {
+                (Some(_), Some(version)) => (Some(version), "detected"),
+                (Some(_), None) => (Some(component.spec.version.clone()), "none"),
+                (None, _) => (None, "none"),
+            };
+            let resolved = ResolvedComponent {
+                id: component.spec.id.clone(),
+                path: component.path_string.clone(),
+                installed: component.path.is_some(),
+                source: component.source.clone(),
+                version,
+                version_source: version_source.to_string(),
+            };
+            status_from_resolved_with_size(&component.spec, &resolved, component.size_bytes)
+        })
+        .collect())
 }
 
 /// 旧版扫描：只看一个扁平 `bin/` 目录，保留给旧测试和兼容调用。
@@ -1040,7 +1368,15 @@ async fn download_component(
         }
     }
     let _downloading_guard = DownloadingGuard { id: id.to_string() };
-    let current = resolve_component_binary(id, config);
+    let current = {
+        let resolve_id = id.to_string();
+        let resolve_config = config.clone();
+        crate::async_util::run_blocking("components.download_resolve", move || {
+            resolve_component_binary(&resolve_id, &resolve_config)
+        })
+        .await
+        .map_err(|err| format!("resolve {id}: {err}"))?
+    };
     if current.installed && !force {
         return Ok(status_from_resolved(&spec, &current));
     }
@@ -1149,45 +1485,83 @@ async fn download_component(
         "components",
         &format!("{id} 下载完成 · {downloaded} bytes · sha256 {actual}"),
     );
-    component_status_for_config(config, id)
-        .ok_or_else(|| format!("download {id}: component disappeared from catalogue"))
+    invalidate_component_version_cache(Some(id));
+    let status = {
+        let status_id = id.to_string();
+        let status_config = config.clone();
+        crate::async_util::run_blocking("components.download_status", move || {
+            component_status_for_config(&status_config, &status_id)
+        })
+        .await
+        .map_err(|err| format!("download {id}: {err}"))?
+    };
+    status.ok_or_else(|| format!("download {id}: component disappeared from catalogue"))
 }
 
 #[tauri::command]
-pub fn components_list(
+pub async fn components_list(
     state: tauri::State<'_, crate::app_state::AppState>,
-) -> Vec<ComponentStatus> {
+) -> Result<Vec<ComponentStatus>, String> {
     let config = state
         .config
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
-    scan_with_config(&config)
+    let cache_key = component_scan_cache_key(&config);
+    if let Some(cached) = component_list_cache_lookup(&cache_key) {
+        return Ok(cached);
+    }
+    let _flight = COMPONENT_LIST_SCAN_LOCK.lock().await;
+    if let Some(cached) = component_list_cache_lookup(&cache_key) {
+        return Ok(cached);
+    }
+    let statuses = scan_with_config_async(config, false).await?;
+    component_list_cache_store(cache_key, statuses.clone());
+    Ok(statuses)
 }
 
 #[tauri::command]
-pub fn components_resolve(
+pub async fn components_resolve(
     state: tauri::State<'_, crate::app_state::AppState>,
     id: String,
-) -> ResolvedComponent {
+) -> Result<ResolvedComponent, String> {
     let config = state
         .config
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
-    resolve_component_binary(&id, &config)
+    crate::async_util::run_blocking("components.resolve", move || {
+        resolve_component_binary(&id, &config)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn components_check_versions(
+pub async fn components_check_versions(
     state: tauri::State<'_, crate::app_state::AppState>,
-) -> Vec<ComponentStatus> {
+    force: Option<bool>,
+) -> Result<Vec<ComponentStatus>, String> {
     let config = state
         .config
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
-    scan_with_config(&config)
+    let force = force.unwrap_or(false);
+    let cache_key = component_scan_cache_key(&config);
+    if force {
+        invalidate_component_version_cache(None);
+    } else if let Some(cached) = component_list_cache_lookup(&cache_key) {
+        return Ok(cached);
+    }
+    let _flight = COMPONENT_LIST_SCAN_LOCK.lock().await;
+    if !force {
+        if let Some(cached) = component_list_cache_lookup(&cache_key) {
+            return Ok(cached);
+        }
+    }
+    let statuses = scan_with_config_async(config, force).await?;
+    component_list_cache_store(cache_key, statuses.clone());
+    Ok(statuses)
 }
 
 /// Streaming download into `<componentRoot>/<id>/<file>.part`, hashing every chunk,
@@ -1231,6 +1605,11 @@ pub fn components_cancel_download(id: String) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// 版本缓存是进程级全局状态；缓存相关测试串行执行，避免互相清空缓存。
+    static CACHE_TEST_LOCK: Lazy<tokio::sync::Mutex<()>> =
+        Lazy::new(|| tokio::sync::Mutex::new(()));
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1799,6 +2178,254 @@ mod tests {
             assert_eq!(status.install_state, "missing");
             assert_eq!(status.version_source, "none");
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn version_cache_hit_skips_probe_when_file_unchanged() {
+        let _serial = CACHE_TEST_LOCK.lock().await;
+        let dir = temp_dir("version-cache-hit");
+        let file = dir.join("mihomo.exe");
+        std::fs::write(&file, b"binary-v1").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let first = {
+            let calls = Arc::clone(&calls);
+            probe_version_with_cache("mihomo".into(), file.clone(), false, move |_id, _path| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Some("1.19.36".into())
+            })
+            .await
+        };
+        assert_eq!(first.as_deref(), Some("1.19.36"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let cache_key = {
+            let fingerprint = file_fingerprint(&file).unwrap();
+            version_cache_key("mihomo", &fingerprint)
+        };
+        let (cached_version, checked_at_ms) =
+            version_cache_lookup(&cache_key).expect("cache entry");
+        assert_eq!(cached_version.as_deref(), Some("1.19.36"));
+        assert!(checked_at_ms > 0);
+
+        let second = {
+            let calls = Arc::clone(&calls);
+            probe_version_with_cache("mihomo".into(), file.clone(), false, move |_id, _path| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Some("9.9.9".into())
+            })
+            .await
+        };
+        assert_eq!(second.as_deref(), Some("1.19.36"));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "metadata 未变化时第二次探测必须命中缓存，不得再次执行 probe"
+        );
+
+        let forced = {
+            let calls = Arc::clone(&calls);
+            probe_version_with_cache("mihomo".into(), file.clone(), true, move |_id, _path| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Some("7.7.7".into())
+            })
+            .await
+        };
+        assert_eq!(forced.as_deref(), Some("7.7.7"));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "force=true 必须绕过缓存重新探测"
+        );
+
+        invalidate_component_version_cache(Some("mihomo"));
+        assert!(version_cache_lookup(&cache_key).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn version_cache_reprobes_after_size_or_mtime_change() {
+        let _serial = CACHE_TEST_LOCK.lock().await;
+        let dir = temp_dir("version-cache-change");
+        let file = dir.join("yt-dlp.exe");
+        std::fs::write(&file, b"v1").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let first = {
+            let calls = Arc::clone(&calls);
+            probe_version_with_cache("ytdlp".into(), file.clone(), false, move |_id, _path| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Some("1.0.0".into())
+            })
+            .await
+        };
+        assert_eq!(first.as_deref(), Some("1.0.0"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 文件名/路径不变，文件大小变化 -> 指纹变化 -> 必须重探。
+        std::fs::write(&file, b"v1-longer").unwrap();
+        let second = {
+            let calls = Arc::clone(&calls);
+            probe_version_with_cache("ytdlp".into(), file.clone(), false, move |_id, _path| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Some("2.0.0".into())
+            })
+            .await
+        };
+        assert_eq!(second.as_deref(), Some("2.0.0"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // 大小不变，只改 mtime -> 指纹变化 -> 仍必须重探。
+        let handle = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        handle
+            .set_modified(SystemTime::now() + Duration::from_secs(10))
+            .unwrap();
+        drop(handle);
+        let third = {
+            let calls = Arc::clone(&calls);
+            probe_version_with_cache("ytdlp".into(), file.clone(), false, move |_id, _path| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Some("3.0.0".into())
+            })
+            .await
+        };
+        assert_eq!(third.as_deref(), Some("3.0.0"));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "size 或 mtime 变化后必须重新执行探测"
+        );
+
+        invalidate_component_version_cache(Some("ytdlp"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_version_probes_single_flight_probe_once() {
+        let _serial = CACHE_TEST_LOCK.lock().await;
+        let dir = temp_dir("version-cache-flight");
+        let file = dir.join("aria2c.exe");
+        std::fs::write(&file, b"binary").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let spawn_probe = |calls: Arc<AtomicUsize>| {
+            let file = file.clone();
+            tokio::spawn(async move {
+                probe_version_with_cache("aria2c".into(), file, false, move |_id, _path| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(150));
+                    Some("1.37.0".into())
+                })
+                .await
+            })
+        };
+
+        let (left, right) = tokio::join!(
+            spawn_probe(Arc::clone(&calls)),
+            spawn_probe(Arc::clone(&calls))
+        );
+        assert_eq!(left.unwrap().as_deref(), Some("1.37.0"));
+        assert_eq!(right.unwrap().as_deref(), Some("1.37.0"));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "同一路径两个并发探测必须合并为一次真实 probe"
+        );
+
+        invalidate_component_version_cache(Some("aria2c"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn component_status_version_fields_serialize_camel_case() {
+        let spec = find_component_spec("ytdlp").unwrap();
+        let resolved = ResolvedComponent {
+            id: "ytdlp".into(),
+            path: Some("C:\\bin\\yt-dlp.exe".into()),
+            installed: true,
+            source: "managed".into(),
+            version: Some("2026.12.12".into()),
+            version_source: "detected".into(),
+        };
+        let status = status_from_resolved(&spec, &resolved);
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["id"], "ytdlp");
+        assert_eq!(json["fileName"], "yt-dlp.exe");
+        assert_eq!(json["detectedVersion"], "2026.12.12");
+        assert_eq!(json["versionSource"], "detected");
+        assert_eq!(json["installState"], "installed");
+        assert_eq!(json["localOverride"], false);
+        assert!(json.get("detected_version").is_none());
+        assert!(json.get("version_source").is_none());
+    }
+
+    #[tokio::test]
+    async fn invalidate_component_version_cache_scopes_to_component_and_busts_list() {
+        let _serial = CACHE_TEST_LOCK.lock().await;
+        let fingerprint = |path: &str| FileFingerprint {
+            canonical_path: path.to_string(),
+            file_size: 7,
+            modified_time_ms: 42,
+        };
+        let mihomo_key = version_cache_key("mihomo", &fingerprint(r"C:\bin\mihomo.exe"));
+        let aria2c_key = version_cache_key("aria2c", &fingerprint(r"C:\bin\aria2c.exe"));
+        version_cache_store(mihomo_key.clone(), Some("1.0.0".into()));
+        version_cache_store(aria2c_key.clone(), Some("2.0.0".into()));
+        component_list_cache_store("test-config".into(), Vec::new());
+        assert!(component_list_cache_lookup("test-config").is_some());
+
+        invalidate_component_version_cache(Some("mihomo"));
+        assert!(version_cache_lookup(&mihomo_key).is_none());
+        assert_eq!(
+            version_cache_lookup(&aria2c_key).map(|(version, _)| version),
+            Some(Some("2.0.0".into()))
+        );
+        assert!(
+            component_list_cache_lookup("test-config").is_none(),
+            "组件缓存失效时必须同步 bust components_list 快照"
+        );
+
+        invalidate_component_version_cache(None);
+        assert!(version_cache_lookup(&aria2c_key).is_none());
+    }
+
+    #[tokio::test]
+    async fn component_list_cache_respects_ttl_and_config_key() {
+        let _serial = CACHE_TEST_LOCK.lock().await;
+        component_list_cache_store("root-a".into(), Vec::new());
+        assert!(component_list_cache_lookup("root-a").is_some());
+        assert!(component_list_cache_lookup("root-b").is_none());
+
+        {
+            let mut cache = COMPONENT_LIST_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = cache.as_mut().expect("list cache entry");
+            entry.generated_at_ms = entry
+                .generated_at_ms
+                .saturating_sub(COMPONENT_LIST_CACHE_TTL_MS + 1);
+        }
+        assert!(
+            component_list_cache_lookup("root-a").is_none(),
+            "超过 TTL 的 components_list 快照必须失效重扫"
+        );
+        invalidate_component_list_cache();
+    }
+
+    #[tokio::test]
+    async fn scan_with_config_async_reports_missing_without_probing() {
+        let root = temp_dir("scan-config-async");
+        let mut config = AppConfig::default();
+        config.component_root = root.to_string_lossy().into_owned();
+        let out = scan_with_config_async(config, false).await.unwrap();
+        assert_eq!(out.len(), 8);
+        assert!(out.iter().all(|status| {
+            !status.installed
+                && status.source == "missing"
+                && status.install_state == "missing"
+                && status.version_source == "none"
+        }));
         let _ = std::fs::remove_dir_all(root);
     }
 }

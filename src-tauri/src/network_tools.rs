@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::app_state::AppState;
 use crate::{helper_client, logger};
@@ -553,13 +553,18 @@ pub fn kill_process_safely(pid: u32) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn network_ports() -> Vec<PortEntry> {
-    list_listening_ports()
+pub async fn network_ports() -> Vec<PortEntry> {
+    crate::async_util::run_blocking("network.ports", list_listening_ports)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn network_kill_process(pid: u32) -> Result<bool, String> {
-    kill_process_safely(pid).map(|_| true)
+pub async fn network_kill_process(pid: u32) -> Result<bool, String> {
+    let outcome =
+        crate::async_util::run_blocking("network.kill_process", move || kill_process_safely(pid))
+            .await?;
+    outcome.map(|_| true)
 }
 
 /* ============================================================================
@@ -696,8 +701,18 @@ fn emit_repair_progress(app: &AppHandle, index: usize, total: usize, step: &Netw
 }
 
 /// 按顺序逐项调用 helper。永不 panic（catch_unwind 兜底），每项都写 logger 并 emit 进度。
+/// 阻塞的 helper 子进程调用整体放进 blocking 线程池，避免卡住 Tauri async runtime。
 #[tauri::command]
-pub fn network_run_repair(app: AppHandle, items: Vec<String>) -> Vec<NetworkRepairStep> {
+pub async fn network_run_repair(app: AppHandle, items: Vec<String>) -> Vec<NetworkRepairStep> {
+    let task_app = app.clone();
+    crate::async_util::run_blocking("network.run_repair", move || {
+        run_network_repair_blocking(&task_app, items)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn run_network_repair_blocking(app: &AppHandle, items: Vec<String>) -> Vec<NetworkRepairStep> {
     let plan = repair_plan_for(&items);
     let total = plan.len();
     let mut results: Vec<NetworkRepairStep> = Vec::with_capacity(total);
@@ -1007,37 +1022,65 @@ pub struct HostsApplyResult {
 }
 
 #[tauri::command]
-pub fn hosts_profiles_list(state: State<'_, AppState>) -> Vec<HostsProfile> {
-    load_hosts_profiles(&state.data_dir)
+pub async fn hosts_profiles_list(app: AppHandle) -> Vec<HostsProfile> {
+    let data_dir = app.state::<AppState>().data_dir.clone();
+    crate::async_util::run_blocking("network.hosts_profiles_list", move || {
+        load_hosts_profiles(&data_dir)
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn hosts_profiles_save(
+pub async fn hosts_profiles_save(
     state: State<'_, AppState>,
     profiles: Vec<HostsProfile>,
 ) -> Result<Vec<HostsProfile>, String> {
-    let normalized = sanitize_hosts_profiles(&profiles);
-    save_hosts_profiles(&state.data_dir, &normalized)?;
-    Ok(normalized)
+    let data_dir = state.data_dir.clone();
+    let outcome = crate::async_util::run_blocking("network.hosts_profiles_save", move || {
+        let normalized = sanitize_hosts_profiles(&profiles);
+        save_hosts_profiles(&data_dir, &normalized)?;
+        Ok(normalized)
+    })
+    .await?;
+    outcome
 }
 
 #[tauri::command]
-pub fn hosts_profiles_preview(profiles: Vec<HostsProfile>) -> String {
-    preview_hosts(&profiles)
+pub async fn hosts_profiles_preview(profiles: Vec<HostsProfile>) -> String {
+    crate::async_util::run_blocking("network.hosts_profiles_preview", move || {
+        preview_hosts(&profiles)
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// 把（传入的或已保存的）多选方案合并后，经 helper 的 hosts.apply 写入。
 /// profiles 为 Some 时先持久化再应用；None 时读 `<dataDir>/hosts-profiles.json`。
 #[tauri::command]
-pub fn hosts_profiles_apply(
+pub async fn hosts_profiles_apply(
     app: AppHandle,
     state: State<'_, AppState>,
+    profiles: Option<Vec<HostsProfile>>,
+) -> Result<HostsApplyResult, String> {
+    let data_dir = state.data_dir.clone();
+    let task_app = app.clone();
+    let outcome = crate::async_util::run_blocking("network.hosts_profiles_apply", move || {
+        hosts_profiles_apply_blocking(&task_app, &data_dir, profiles)
+    })
+    .await?;
+    outcome
+}
+
+fn hosts_profiles_apply_blocking(
+    app: &AppHandle,
+    data_dir: &Path,
     profiles: Option<Vec<HostsProfile>>,
 ) -> Result<HostsApplyResult, String> {
     let list = match profiles {
         Some(list) => {
             let normalized = sanitize_hosts_profiles(&list);
-            if let Err(err) = save_hosts_profiles(&state.data_dir, &normalized) {
+            if let Err(err) = save_hosts_profiles(data_dir, &normalized) {
                 logger::log_with_app(
                     &app,
                     "ERROR",
@@ -1048,7 +1091,7 @@ pub fn hosts_profiles_apply(
             }
             normalized
         }
-        None => load_hosts_profiles(&state.data_dir),
+        None => load_hosts_profiles(data_dir),
     };
 
     if !list.iter().any(|p| p.enabled) {
@@ -1106,7 +1149,16 @@ pub fn hosts_profiles_apply(
 }
 
 #[tauri::command]
-pub fn hosts_profiles_restore(app: AppHandle) -> Result<HostsApplyResult, String> {
+pub async fn hosts_profiles_restore(app: AppHandle) -> Result<HostsApplyResult, String> {
+    let task_app = app.clone();
+    let outcome = crate::async_util::run_blocking("network.hosts_profiles_restore", move || {
+        hosts_profiles_restore_blocking(&task_app)
+    })
+    .await?;
+    outcome
+}
+
+fn hosts_profiles_restore_blocking(app: &AppHandle) -> Result<HostsApplyResult, String> {
     match helper_client::call_helper("hosts.restore", serde_json::json!({})) {
         Ok(value) => {
             logger::log_with_app(
@@ -1152,8 +1204,10 @@ pub fn read_system_hosts() -> std::result::Result<String, String> {
 }
 
 #[tauri::command]
-pub fn hosts_read_current() -> Result<String, String> {
-    read_system_hosts()
+pub async fn hosts_read_current() -> Result<String, String> {
+    let outcome =
+        crate::async_util::run_blocking("network.read_system_hosts", read_system_hosts).await?;
+    outcome
 }
 
 /* ============================================================================
@@ -1161,45 +1215,45 @@ Command aliases（bridge.network 曾用两套命名；两套都保留可调用�
 ========================================================================== */
 
 #[tauri::command]
-pub fn network_list_ports() -> Vec<PortEntry> {
-    list_listening_ports()
+pub async fn network_list_ports() -> Vec<PortEntry> {
+    network_ports().await
 }
 
 #[tauri::command]
-pub fn network_hosts_profiles_list(state: State<'_, AppState>) -> Vec<HostsProfile> {
-    hosts_profiles_list(state)
+pub async fn network_hosts_profiles_list(app: AppHandle) -> Vec<HostsProfile> {
+    hosts_profiles_list(app).await
 }
 
 #[tauri::command]
-pub fn network_hosts_profiles_save(
+pub async fn network_hosts_profiles_save(
     state: State<'_, AppState>,
     profiles: Vec<HostsProfile>,
 ) -> Result<Vec<HostsProfile>, String> {
-    hosts_profiles_save(state, profiles)
+    hosts_profiles_save(state, profiles).await
 }
 
 #[tauri::command]
-pub fn network_hosts_profiles_preview(profiles: Vec<HostsProfile>) -> String {
-    hosts_profiles_preview(profiles)
+pub async fn network_hosts_profiles_preview(profiles: Vec<HostsProfile>) -> String {
+    hosts_profiles_preview(profiles).await
 }
 
 #[tauri::command]
-pub fn network_hosts_profiles_apply(
+pub async fn network_hosts_profiles_apply(
     app: AppHandle,
     state: State<'_, AppState>,
     profiles: Option<Vec<HostsProfile>>,
 ) -> Result<HostsApplyResult, String> {
-    hosts_profiles_apply(app, state, profiles)
+    hosts_profiles_apply(app, state, profiles).await
 }
 
 #[tauri::command]
-pub fn network_hosts_profiles_restore(app: AppHandle) -> Result<HostsApplyResult, String> {
-    hosts_profiles_restore(app)
+pub async fn network_hosts_profiles_restore(app: AppHandle) -> Result<HostsApplyResult, String> {
+    hosts_profiles_restore(app).await
 }
 
 #[tauri::command]
-pub fn network_read_system_hosts() -> Result<String, String> {
-    read_system_hosts()
+pub async fn network_read_system_hosts() -> Result<String, String> {
+    hosts_read_current().await
 }
 
 /* ============================================================================

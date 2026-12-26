@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentType } from 'react'
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import {
   Activity,
   CheckCircle2,
@@ -25,7 +25,7 @@ import { useApp } from '../../lib/app-context'
 import type { EngineId } from '../../lib/app-config'
 import { PLUGIN_INDEX_BY_ID } from '../../lib/routes'
 import { isPluginBlocked } from '../../lib/plugin-policy'
-import { bridge, isTauri, type ComponentStatus } from '../../lib/bridge'
+import { bridge, isTauri, type ComponentStatus, type SidecarStatus } from '../../lib/bridge'
 
 type CompId = 'mihomo' | 'aria2c' | 'openlist' | 'ytdlp' | 'ncmdump' | 'ffmpeg' | 'pandoc'
 
@@ -214,6 +214,103 @@ function mergeComponentStatus(current: ComponentState, status: ComponentStatus):
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* Phase 2C-Hotfix2.2：组件页 SWR 缓存 / 单飞刷新 / 过期回包丢弃               */
+/* -------------------------------------------------------------------------- */
+
+interface ComponentsSnapshot {
+  components: ComponentState[]
+  sidecars: SidecarStatus[]
+  /** 快照落库时间（毫秒），用于快速切页时的去抖窗口。 */
+  time: number
+}
+
+/**
+ * SWR 缓存键 = 后端扫描输入：全局组件仓库根目录 + 每个组件的本机路径覆盖。
+ * 对覆盖项排序后序列化，避免对象 key 顺序抖动产生伪不同缓存。
+ */
+function componentsCacheKey(root: string, paths: Record<string, string>): string {
+  const overrides = Object.keys(paths)
+    .filter((id) => (paths[id] ?? '').trim().length > 0)
+    .sort()
+    .map((id) => `${id}=${(paths[id] ?? '').trim()}`)
+    .join('|')
+  return `${root.trim()}::${overrides}`
+}
+
+const COMPONENTS_CACHE_LIMIT = 8
+const COMPONENTS_FRESH_MS = 1500
+const componentsCacheStore = new Map<string, ComponentsSnapshot>()
+
+function readComponentsCache(key: string): ComponentsSnapshot | null {
+  return componentsCacheStore.get(key) ?? null
+}
+
+function writeComponentsCache(key: string, snapshot: ComponentsSnapshot): void {
+  componentsCacheStore.delete(key)
+  componentsCacheStore.set(key, snapshot)
+  while (componentsCacheStore.size > COMPONENTS_CACHE_LIMIT) {
+    const oldest = componentsCacheStore.keys().next().value
+    if (oldest === undefined) break
+    componentsCacheStore.delete(oldest)
+  }
+}
+
+/** 把后端 status 合并回完整 7 行（保留图标、描述等只存在于前端的字段）。 */
+function mergeComponentStatuses(
+  base: ComponentState[],
+  statuses: ComponentStatus[],
+  sidecars?: SidecarStatus[],
+): ComponentState[] {
+  return base.map((current) => {
+    const status = statuses.find((s) => s.id === current.id)
+    if (!status) return { ...current }
+    const next = mergeComponentStatus(current, status)
+    if (sidecars) next.running = sidecars.some((s) => s.running && (s.name === current.id || s.name === current.name))
+    return next
+  })
+}
+
+interface ComponentsRefreshFlight {
+  key: string
+  promise: Promise<ComponentsSnapshot>
+}
+
+let componentsRefreshFlight: ComponentsRefreshFlight | null = null
+
+/**
+ * 模块级 single-flight：同一缓存键的并发刷新共享同一个 Promise，只发一次 IPC。
+ * 不同缓存键（用户改路径/仓库目录）互不复用，避免旧配置结果污染新配置。
+ */
+function requestComponentsSnapshot(key: string): Promise<ComponentsSnapshot> {
+  if (componentsRefreshFlight?.key === key) return componentsRefreshFlight.promise
+  const promise = (async () => {
+    const previous = readComponentsCache(key)
+    const [statuses, sidecars] = await Promise.all([
+      bridge.components.list(),
+      // sidecar 探测失败时保留上一次运行态，避免把「探测失败」误显示成「全部停止」。
+      bridge.sidecars.list().catch(() => null as SidecarStatus[] | null),
+    ])
+    const snapshot: ComponentsSnapshot = {
+      components: mergeComponentStatuses(previous?.components ?? INITIAL_COMPONENTS, statuses, sidecars ?? undefined),
+      sidecars: sidecars ?? previous?.sidecars ?? [],
+      time: Date.now(),
+    }
+    writeComponentsCache(key, snapshot)
+    return snapshot
+  })()
+  componentsRefreshFlight = { key, promise }
+  void promise.then(
+    () => {
+      if (componentsRefreshFlight?.promise === promise) componentsRefreshFlight = null
+    },
+    () => {
+      if (componentsRefreshFlight?.promise === promise) componentsRefreshFlight = null
+    },
+  )
+  return promise
+}
+
 /* Phase 1.5：组件表列宽 —— 1440 与 125% 缩放下都能完整落在内容区内。 */
 const ROW_GRID =
   'grid grid-cols-[minmax(0,1.5fr)_84px_92px_minmax(0,1.15fr)_60px_188px] items-center gap-x-2'
@@ -235,57 +332,368 @@ function managedExePath(rootLabel: string, fallbackPath: string): string {
   return base.includes('\\') ? `${base}\\${file}` : `${base}/${file}`
 }
 
+interface ComponentRowProps {
+  component: ComponentState
+  task?: DownloadTask
+  progress?: { pct: number; phase: string; speed: number }
+  pathValue: string
+  displayPath: string
+  owner: ComponentOwner
+  ownerEnabled: boolean
+  pending: boolean
+  cancelling: boolean
+  onToggle: (component: ComponentState) => void
+  onUpdate: (component: ComponentState) => void
+  onDownload: (component: ComponentState) => void
+  onCancel: (id: CompId) => void
+  onRestore: (component: ComponentState) => void
+  onPathChange: (id: string, value: string) => void
+}
+
+/** Phase 2C-Hotfix2.2：行组件 memo 化，切换筛选/刷新时的无关行不重复渲染。 */
+const ComponentRow = memo(function ComponentRow({
+  component: c,
+  task,
+  progress: liveProgress,
+  pathValue,
+  displayPath,
+  owner,
+  ownerEnabled,
+  pending,
+  cancelling,
+  onToggle,
+  onUpdate,
+  onDownload,
+  onCancel,
+  onRestore,
+  onPathChange,
+}: ComponentRowProps) {
+  const isDownloading = task?.status === 'downloading'
+  const displayPct = Math.max(task?.pct ?? 0, liveProgress?.pct ?? 0)
+  const displayPhase = liveProgress?.phase ?? task?.phase
+  const taskFailed = task?.status === 'error'
+  const Icon = c.icon
+  const hasOverride = pathValue.trim().length > 0
+
+  return (
+    <div
+      data-testid={`component-row-${c.id}`}
+      className={cn(
+        'border-b border-hairline-soft px-5 py-3 transition-colors last:border-b-0',
+        isDownloading ? 'bg-surface-soft' : 'hover:bg-surface-soft',
+        !ownerEnabled && 'opacity-65',
+      )}
+    >
+      <div className={ROW_GRID}>
+        <div className="flex min-w-0 items-center gap-3">
+          <IconTile tone={c.running ? 'strong' : 'card'}>
+            <Icon className="h-[18px] w-[18px]" strokeWidth={1.7} />
+          </IconTile>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-[14px] font-medium text-ink">{c.name}</span>
+              {c.heavy && <Badge tone="amber">重型</Badge>}
+            </div>
+            <div className="mt-0.5 truncate text-[12px] text-muted">
+              {c.description}
+              {typeof c.port === 'number' && !c.description.includes(`端口 ${c.port}`) && ` · 端口 ${c.port}`}
+            </div>
+            <div
+              data-testid={`component-owner-${c.id}`}
+              className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] leading-[1.5]"
+            >
+              {owner.kind === 'core' ? (
+                <Badge tone="outline">核心自带</Badge>
+              ) : (
+                <>
+                  <span className="shrink-0 text-muted-soft">所属插件</span>
+                  <span className="ut-codepath break-all text-muted">{owner.pluginId}</span>
+                  <Badge tone={ownerEnabled ? 'success' : 'warning'}>{ownerEnabled ? '已启用' : '未启用'}</Badge>
+                  {!ownerEnabled && (
+                    <span data-testid={`component-disabled-note-${c.id}`}>
+                      <Badge tone="error">对应插件未启用</Badge>
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+            {isDownloading && task && (
+              <div data-testid={`component-progress-${c.id}`} className="mt-1.5 flex max-w-[230px] items-center gap-2">
+                <Progress value={displayPct} className="flex-1" height={4} />
+                <span className="ut-tnum w-9 shrink-0 text-right font-mono text-[11px] text-muted">
+                  {Math.round(displayPct)}%
+                </span>
+                {displayPhase && displayPhase !== 'downloading' && (
+                  <span className="shrink-0 text-[10.5px] text-muted">
+                    {displayPhase === 'verifying' ? '校验中' : displayPhase === 'extracting' ? '解包中' : displayPhase === 'done' ? '完成' : ''}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <span className="ut-tnum font-mono text-[12px] text-ink">{c.version}</span>
+          {c.updatable && c.latest && <div className="mt-0.5 text-[11px] text-muted">最新 {c.latest}</div>}
+        </div>
+
+        <div data-testid={`component-state-${c.id}`}>
+          {taskFailed ? (
+            <Badge tone="error">下载失败</Badge>
+          ) : isDownloading ? (
+            <Badge tone="warning">下载中</Badge>
+          ) : c.running ? (
+            <Badge tone="success" dot>
+              运行中
+            </Badge>
+          ) : !c.installed ? (
+            <Badge tone="outline">未安装</Badge>
+          ) : c.source === 'custom' ? (
+            <span className="flex flex-wrap items-center gap-1">
+              <Badge tone="teal">已安装（本机路径）</Badge>
+              {c.updatable && <Badge tone="warning">可更新</Badge>}
+            </span>
+          ) : c.updatable ? (
+            <span className="flex flex-wrap items-center gap-1">
+              <Badge>已安装</Badge>
+              <Badge tone="warning">可更新</Badge>
+            </span>
+          ) : c.port !== undefined ? (
+            <Badge>已停止</Badge>
+          ) : (
+            <Badge>已安装</Badge>
+          )}
+        </div>
+
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className={cn('ut-codepath break-all', hasOverride ? 'text-ink' : 'text-body')}>{displayPath}</span>
+            {hasOverride && <Badge tone="teal">本机路径</Badge>}
+          </div>
+          {hasOverride && <div className="mt-0.5 text-[11px] text-muted">使用本机程序</div>}
+        </div>
+
+        <span className="ut-tnum whitespace-nowrap text-right font-mono text-[12px] text-body">{c.sizeMB} MB</span>
+
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          <EngineSettingsButton
+            engine={c.id as EngineId}
+            label="配置"
+            testId={`component-config-${c.id}`}
+            className="h-8! px-3! text-[13px]!"
+          />
+          {c.installed && c.port !== undefined && (
+            <span className="flex items-center gap-2" data-testid={`component-toggle-${c.id}`}>
+              <span className="text-[11px] text-muted">{pending ? '处理中…' : c.running ? '运行中' : '已停止'}</span>
+              <Switch
+                checked={c.running}
+                onChange={() => onToggle(c)}
+                disabled={pending}
+                label={`启动或停止 ${c.name}`}
+              />
+            </span>
+          )}
+          {c.installed && c.updatable && (
+            <Button size="sm" variant="secondary" onClick={() => onUpdate(c)} disabled={pending}>
+              <RefreshCw className={cn('h-3.5 w-3.5', pending && 'animate-spin')} />
+              {pending ? '更新中…' : '更新'}
+            </Button>
+          )}
+          {!c.installed && !isDownloading && (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => onDownload(c)}
+              disabled={pending}
+              data-testid={`component-download-${c.id}`}
+            >
+              <Download className="h-3.5 w-3.5" />
+              {pending ? '准备中…' : '下载'}
+            </Button>
+          )}
+          {isDownloading && (
+            <Button size="sm" variant="ghost" onClick={() => onCancel(c.id)} disabled={cancelling}>
+              <X className="h-3.5 w-3.5" />
+              {cancelling ? '取消中…' : '取消'}
+            </Button>
+          )}
+          {c.installed && !c.updatable && c.port === undefined && !isDownloading && (
+            <span className="inline-flex items-center gap-1 text-[12px] text-muted">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              已就绪
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-hairline-soft pt-2">
+        <span className="shrink-0 text-[11.5px] text-muted">本机程序</span>
+        <Input
+          aria-label={`${c.name} 本机程序路径`}
+          data-testid={`component-path-${c.id}`}
+          value={pathValue}
+          onChange={(e) => onPathChange(c.id, e.target.value)}
+          placeholder="留空使用托管路径"
+          className="h-8 min-w-[180px] flex-1 px-2.5 font-mono text-[12px]"
+        />
+        <Button
+          size="sm"
+          variant="secondary"
+          data-testid={`component-restore-${c.id}`}
+          disabled={!hasOverride}
+          onClick={() => onRestore(c)}
+        >
+          恢复托管路径
+        </Button>
+      </div>
+    </div>
+  )
+})
+
 export function Components() {
   const { toast, config, updateConfig } = useApp()
   const tauri = isTauri()
-  const [components, setComponents] = useState<ComponentState[]>(() => INITIAL_COMPONENTS.map((c) => ({ ...c })))
+  const componentConfigKey = componentsCacheKey(config.componentRoot, config.componentPaths)
+  const initialCacheRef = useRef<ComponentsSnapshot | null>(readComponentsCache(componentConfigKey))
+  /** 已应用到 UI 的快照时间：避免「缓存很新但首帧用的是默认占位」时跳过应用。 */
+  const appliedSnapshotRef = useRef<number | null>(initialCacheRef.current?.time ?? null)
+  const [components, setComponents] = useState<ComponentState[]>(() =>
+    (initialCacheRef.current?.components ?? INITIAL_COMPONENTS).map((c) => ({ ...c })),
+  )
   const [tasks, setTasks] = useState<DownloadTask[]>([])
   const [progressMap, setProgressMap] = useState<Record<string, { pct: number; phase: string; speed: number }>>({})
   const [checking, setChecking] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
-  const [componentsLoading, setComponentsLoading] = useState(tauri)
+  const [refreshing, setRefreshing] = useState(false)
+  const [componentsLoading, setComponentsLoading] = useState(() => tauri && initialCacheRef.current === null)
   const [componentsError, setComponentsError] = useState<string | null>(null)
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set<string>())
+  const [cancellingIds, setCancellingIds] = useState<ReadonlySet<string>>(() => new Set<string>())
   const [optionalRequests, setOptionalRequests] = useState<string[]>([])
   const announcedRef = useRef<Set<string>>(new Set())
+  const pendingRef = useRef<Set<string>>(new Set())
+  const cancellingRef = useRef<Set<string>>(new Set())
+  const checkingRef = useRef(false)
+  const checkingUpdatesRef = useRef(false)
+  const mountedRef = useRef(true)
+  const requestSeqRef = useRef(0)
+  const lastRefreshErrorRef = useRef<string | null>(null)
+  const tasksRef = useRef(tasks)
+  tasksRef.current = tasks
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      // 路由切走后让所有在途回包失效，旧请求不得 setState 覆盖新页面。
+      requestSeqRef.current += 1
+    }
+  }, [])
 
   const rootLabel = formatComponentRoot(config.componentRoot)
-  const componentPathOf = (c: ComponentState) =>
-    (config.componentPaths[c.id] ?? '').trim() ||
-    (tauri && c.resolvedPath ? c.resolvedPath : managedExePath(rootLabel, c.path))
+  const componentPathOf = useCallback(
+    (c: ComponentState) =>
+      (config.componentPaths[c.id] ?? '').trim() ||
+      (tauri && c.resolvedPath ? c.resolvedPath : managedExePath(rootLabel, c.path)),
+    [config.componentPaths, rootLabel, tauri],
+  )
 
-  const installedCount = components.filter((c) => c.installed).length
-  const runningCount = components.filter((c) => c.running).length
-  const updatableCount = components.filter((c) => c.updatable).length
-  const installedSize = components.filter((c) => c.installed).reduce((sum, c) => sum + c.sizeMB, 0)
-  const activeCount = tasks.filter((t) => t.status === 'downloading').length
-  const runningNames = components.filter((c) => c.running).map((c) => c.name).join(' · ')
-  const updatableNames = components.filter((c) => c.updatable).map((c) => c.name).join(' · ')
-  const componentConfigKey = JSON.stringify([config.componentRoot, config.componentPaths])
-
-  const applyBackendStatuses = (statuses: ComponentStatus[], sidecars?: { name: string; running: boolean }[]) => {
-    setComponents((prev) =>
-      prev.map((c) => {
-        const status = statuses.find((s) => s.id === c.id)
-        if (!status) return c
-        const next = mergeComponentStatus(c, status)
-        if (sidecars) next.running = sidecars.some((s) => s.running && (s.name === c.id || s.name === c.name))
-        return next
-      }),
-    )
-  }
-
-  const refreshComponents = async () => {
-    if (!tauri) return
-    try {
-      const [statuses, sidecars] = await Promise.all([bridge.components.list(), bridge.sidecars.list().catch(() => [])])
-      applyBackendStatuses(statuses, sidecars)
-      setComponentsError(null)
-    } catch (err) {
-      setComponentsError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setComponentsLoading(false)
+  const summary = useMemo(() => {
+    const installed = components.filter((c) => c.installed)
+    const running = components.filter((c) => c.running)
+    const updatable = components.filter((c) => c.updatable)
+    return {
+      installedCount: installed.length,
+      runningCount: running.length,
+      updatableCount: updatable.length,
+      installedSize: installed.reduce((sum, c) => sum + c.sizeMB, 0),
+      runningNames: running.map((c) => c.name).join(' · '),
+      updatableNames: updatable.map((c) => c.name).join(' · '),
     }
-  }
+  }, [components])
+  const { installedCount, runningCount, updatableCount, installedSize, runningNames, updatableNames } = summary
+  const activeCount = tasks.filter((t) => t.status === 'downloading').length
+
+  const markPending = useCallback((id: string): boolean => {
+    if (pendingRef.current.has(id)) return false
+    pendingRef.current.add(id)
+    setPendingIds(new Set(pendingRef.current))
+    return true
+  }, [])
+
+  const unmarkPending = useCallback((id: string) => {
+    pendingRef.current.delete(id)
+    if (mountedRef.current) setPendingIds(new Set(pendingRef.current))
+  }, [])
+
+  const markCancelling = useCallback((id: string): boolean => {
+    if (cancellingRef.current.has(id)) return false
+    cancellingRef.current.add(id)
+    setCancellingIds(new Set(cancellingRef.current))
+    return true
+  }, [])
+
+  const unmarkCancelling = useCallback((id: string) => {
+    cancellingRef.current.delete(id)
+    if (mountedRef.current) setCancellingIds(new Set(cancellingRef.current))
+  }, [])
+
+  const applyBackendStatuses = useCallback((statuses: ComponentStatus[], sidecars?: SidecarStatus[]) => {
+    startTransition(() => {
+      setComponents((prev) => mergeComponentStatuses(prev, statuses, sidecars))
+    })
+  }, [])
+
+  /**
+   * Phase 2C-Hotfix2.2：single-flight 刷新。
+   * - 同一缓存键复用模块级 Promise，连点/多入口只发一次 IPC；
+   * - force=false 且有 1.5s 内缓存时直接返回（快速切页去抖）；
+   * - 每次请求递增 requestSeqRef，过期回包不 setState。
+   */
+  const refreshComponents = useCallback(
+    async (force = false): Promise<ComponentsSnapshot | null> => {
+      const key = componentConfigKey
+      const cached = readComponentsCache(key)
+      if (!force && cached && Date.now() - cached.time < COMPONENTS_FRESH_MS) {
+        if (appliedSnapshotRef.current !== cached.time) {
+          startTransition(() => setComponents(cached.components.map((c) => ({ ...c }))))
+          appliedSnapshotRef.current = cached.time
+        }
+        return cached
+      }
+      const seq = ++requestSeqRef.current
+      setRefreshing(true)
+      if (tauri && !cached) setComponentsLoading(true)
+      try {
+        const snapshot = await requestComponentsSnapshot(key)
+        if (!mountedRef.current || seq !== requestSeqRef.current) return snapshot
+        startTransition(() => setComponents(snapshot.components.map((c) => ({ ...c }))))
+        appliedSnapshotRef.current = snapshot.time
+        setComponentsError(null)
+        return snapshot
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        lastRefreshErrorRef.current = message
+        if (mountedRef.current && seq === requestSeqRef.current) setComponentsError(message)
+        return null
+      } finally {
+        if (mountedRef.current && seq === requestSeqRef.current) {
+          setComponentsLoading(false)
+          setRefreshing(false)
+        }
+      }
+    },
+    [componentConfigKey, tauri],
+  )
+
+  /* ---- Phase 2C-Hotfix2.2: 进入页面先用缓存，再后台静默刷新（配置变更后重新扫描） ---- */
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void refreshComponents()
+    }, 120)
+    return () => window.clearTimeout(timer)
+  }, [refreshComponents])
 
   /* ---- download ticker: browser demo only; Tauri uses component-progress events ---- */
   useEffect(() => {
@@ -313,14 +721,9 @@ export function Components() {
     setComponents((prev) =>
       prev.map((c) => (finished.some((t) => t.id === c.id) ? { ...c, installed: true, running: false } : c)),
     )
-  }, [tasks, toast])
-
-  /* ---- Phase 2B: Tauri 真实组件扫描（配置变更后重新扫描） ---- */
-  useEffect(() => {
-    if (!tauri) return
-    const timer = window.setTimeout(() => void refreshComponents(), 260)
-    return () => window.clearTimeout(timer)
-  }, [tauri, componentConfigKey])
+    // 下载完成后的统一收尾刷新：走 single-flight，若已有刷新在途直接复用。
+    if (tauri) void refreshComponents(true)
+  }, [tasks, toast, tauri, refreshComponents])
 
   /* ---- Phase 2B: Tauri component-progress 事件 → 下载任务进度 ---- */
   useEffect(() => {
@@ -363,193 +766,253 @@ export function Components() {
     }
   }, [tauri])
 
-  const startDownload = (c: ComponentState) => {
-    if (tauri) {
-      if (tasks.some((t) => t.id === c.id && t.status === 'downloading')) return
-      announcedRef.current.delete(c.id)
-      const nextTask: DownloadTask = {
-        id: c.id,
-        name: c.name,
-        path: componentPathOf(c),
-        totalMB: c.sizeMB,
-        pct: 0,
-        speed: 0,
-        status: 'downloading',
-        phase: 'downloading',
+  const startDownload = useCallback(
+    (c: ComponentState) => {
+      if (pendingRef.current.has(c.id)) return
+      if (tasksRef.current.some((t) => t.id === c.id && t.status === 'downloading')) return
+      if (tauri) {
+        markPending(c.id)
+        announcedRef.current.delete(c.id)
+        const nextTask: DownloadTask = {
+          id: c.id,
+          name: c.name,
+          path: componentPathOf(c),
+          totalMB: c.sizeMB,
+          pct: 0,
+          speed: 0,
+          status: 'downloading',
+          phase: 'downloading',
+        }
+        setProgressMap((prev) => ({ ...prev, [c.id]: { pct: 0, phase: 'downloading', speed: 0 } }))
+        setTasks((prev) =>
+          prev.some((t) => t.id === c.id) ? prev.map((t) => (t.id === c.id ? nextTask : t)) : [...prev, nextTask],
+        )
+        toast(`开始下载 ${c.name} · ${c.sizeMB} MB`, 'info')
+        void bridge.components
+          .download(c.id)
+          .then((status) => {
+            if (!mountedRef.current) return
+            if (status) {
+              setComponents((prev) => prev.map((x) => (x.id === c.id ? mergeComponentStatus(x, status) : x)))
+            }
+            setTasks((prev) =>
+              prev.map((t) =>
+                t.id === c.id
+                  ? { ...t, pct: 100, speed: 0, status: 'done' as const, phase: 'done', path: status?.path || t.path }
+                  : t,
+              ),
+            )
+          })
+          .catch((err: unknown) => {
+            if (!mountedRef.current) return
+            const message = err instanceof Error ? err.message : String(err)
+            if (message.includes('E_CANCELLED')) {
+              return
+            }
+            setTasks((prev) => prev.map((t) => (t.id === c.id ? { ...t, status: 'error' as const, error: message } : t)))
+            toast(`${c.name} 下载失败：${message}`, 'error')
+          })
+          .finally(() => {
+            unmarkPending(c.id)
+            if (mountedRef.current) void refreshComponents(true)
+          })
+        return
       }
-      setProgressMap((prev) => ({ ...prev, [c.id]: { pct: 0, phase: 'downloading', speed: 0 } }))
       setTasks((prev) =>
-        prev.some((t) => t.id === c.id) ? prev.map((t) => (t.id === c.id ? nextTask : t)) : [...prev, nextTask],
+        prev.some((t) => t.id === c.id)
+          ? prev
+          : [
+              ...prev,
+              {
+                id: c.id,
+                name: c.name,
+                path: componentPathOf(c),
+                totalMB: c.sizeMB,
+                pct: 0,
+                speed: Number((c.sizeMB / 7).toFixed(1)),
+                status: 'downloading',
+              },
+            ],
       )
       toast(`开始下载 ${c.name} · ${c.sizeMB} MB`, 'info')
-      void bridge.components
-        .download(c.id)
-        .then((status) => {
-          if (status) {
-            setComponents((prev) => prev.map((x) => (x.id === c.id ? mergeComponentStatus(x, status) : x)))
-          }
-          setTasks((prev) =>
-            prev.map((t) =>
-              t.id === c.id
-                ? { ...t, pct: 100, speed: 0, status: 'done' as const, phase: 'done', path: status?.path || t.path }
-                : t,
-            ),
-          )
-          void refreshComponents()
-        })
-        .catch((err: unknown) => {
-          const message = err instanceof Error ? err.message : String(err)
-          if (message.includes('E_CANCELLED')) {
-            void refreshComponents()
+    },
+    [componentPathOf, markPending, refreshComponents, tauri, toast, unmarkPending],
+  )
+
+  const updateComponentRoot = useCallback(
+    (value: string) => {
+      updateConfig((prev) => ({ ...prev, componentRoot: value }))
+    },
+    [updateConfig],
+  )
+
+  const updateComponentPath = useCallback(
+    (id: string, value: string) => {
+      updateConfig((prev) => {
+        const next = { ...prev.componentPaths }
+        if (value.trim()) next[id] = value
+        else delete next[id]
+        return { ...prev, componentPaths: next }
+      })
+    },
+    [updateConfig],
+  )
+
+  const restoreComponentPath = useCallback(
+    (c: ComponentState) => {
+      updateConfig((prev) => {
+        const next = { ...prev.componentPaths }
+        delete next[c.id]
+        return { ...prev, componentPaths: next }
+      })
+      toast(`已恢复 ${c.name} 的托管路径`, 'success')
+    },
+    [toast, updateConfig],
+  )
+
+  const restoreOptionalExtensionPath = useCallback(
+    (id: string, name: string) => {
+      updateConfig((prev) => {
+        const next = { ...prev.componentPaths }
+        delete next[id]
+        return { ...prev, componentPaths: next }
+      })
+      toast(`已恢复 ${name} 的托管路径`, 'success')
+    },
+    [toast, updateConfig],
+  )
+
+  const requestOptionalExtension = useCallback(
+    (id: string, name: string, requiresPlugin: string) => {
+      setOptionalRequests((prev) => (prev.includes(id) ? prev : [...prev, id]))
+      const enabled = config.pluginStates[requiresPlugin]?.enabled ?? false
+      toast(
+        enabled
+          ? `${name} 为可选扩展 · 已登记按需下载（Phase 1.8 仅预留，不实际下载）`
+          : `${name} 仅登记 · 对应插件 ${requiresPlugin} 启用后才可下载`,
+        enabled ? 'success' : 'info',
+      )
+    },
+    [config.pluginStates, toast],
+  )
+
+  const cancelDownload = useCallback(
+    (id: CompId) => {
+      if (!markCancelling(id)) return
+      const t = tasksRef.current.find((x) => x.id === id)
+      const finish = () => {
+        unmarkCancelling(id)
+        if (!mountedRef.current) return
+        setTasks((prev) => prev.filter((x) => x.id !== id))
+        if (t) toast(`已取消下载 ${t.name}`, 'info')
+      }
+      if (tauri) {
+        void bridge.components
+          .cancel(id)
+          .catch(() => undefined)
+          .finally(finish)
+        return
+      }
+      finish()
+    },
+    [markCancelling, tauri, toast, unmarkCancelling],
+  )
+
+  const dismissTask = useCallback((id: CompId) => {
+    setTasks((prev) => prev.filter((x) => x.id !== id))
+  }, [])
+
+  const toggleService = useCallback(
+    (c: ComponentState) => {
+      if (pendingRef.current.has(c.id)) return
+      if (tauri) {
+        if (c.id === 'openlist') {
+          const pluginEnabled = config.pluginStates['useful.cloud-drive']?.enabled ?? true
+          if (!pluginEnabled) {
+            toast('请先在插件管理中启用多网盘插件', 'warning')
             return
           }
-          setTasks((prev) => prev.map((t) => (t.id === c.id ? { ...t, status: 'error' as const, error: message } : t)))
-          toast(`${c.name} 下载失败：${message}`, 'error')
-          void refreshComponents()
-        })
-      return
-    }
-    setTasks((prev) =>
-      prev.some((t) => t.id === c.id)
-        ? prev
-        : [
-            ...prev,
-            {
-              id: c.id,
-              name: c.name,
-              path: componentPathOf(c),
-              totalMB: c.sizeMB,
-              pct: 0,
-              speed: Number((c.sizeMB / 7).toFixed(1)),
-              status: 'downloading',
-            },
-          ],
-    )
-    toast(`开始下载 ${c.name} · ${c.sizeMB} MB`, 'info')
-  }
-
-  const updateComponentRoot = (value: string) => {
-    updateConfig((prev) => ({ ...prev, componentRoot: value }))
-  }
-
-  const updateComponentPath = (id: string, value: string) => {
-    updateConfig((prev) => {
-      const next = { ...prev.componentPaths }
-      if (value.trim()) next[id] = value
-      else delete next[id]
-      return { ...prev, componentPaths: next }
-    })
-  }
-
-  const restoreComponentPath = (c: ComponentState) => {
-    updateConfig((prev) => {
-      const next = { ...prev.componentPaths }
-      delete next[c.id]
-      return { ...prev, componentPaths: next }
-    })
-    toast(`已恢复 ${c.name} 的托管路径`, 'success')
-  }
-
-  const restoreOptionalExtensionPath = (id: string, name: string) => {
-    updateConfig((prev) => {
-      const next = { ...prev.componentPaths }
-      delete next[id]
-      return { ...prev, componentPaths: next }
-    })
-    toast(`已恢复 ${name} 的托管路径`, 'success')
-  }
-
-  const requestOptionalExtension = (id: string, name: string, requiresPlugin: string) => {
-    setOptionalRequests((prev) => (prev.includes(id) ? prev : [...prev, id]))
-    const enabled = config.pluginStates[requiresPlugin]?.enabled ?? false
-    toast(
-      enabled
-        ? `${name} 为可选扩展 · 已登记按需下载（Phase 1.8 仅预留，不实际下载）`
-        : `${name} 仅登记 · 对应插件 ${requiresPlugin} 启用后才可下载`,
-      enabled ? 'success' : 'info',
-    )
-  }
-
-  const cancelDownload = (id: CompId) => {
-    const t = tasks.find((x) => x.id === id)
-    if (tauri) void bridge.components.cancel(id).catch(() => undefined)
-    setTasks((prev) => prev.filter((x) => x.id !== id))
-    if (t) toast(`已取消下载 ${t.name}`, 'info')
-  }
-
-  const dismissTask = (id: CompId) => {
-    setTasks((prev) => prev.filter((x) => x.id !== id))
-  }
-
-  const toggleService = (c: ComponentState) => {
-    if (tauri) {
-      if (c.id === 'mihomo') {
-        void (c.running ? bridge.proxy.stop() : bridge.proxy.start())
-          .then(() => {
-            toast(c.running ? `已停止 ${c.name}` : `已启动 ${c.name}`, c.running ? 'info' : 'success')
-            void refreshComponents()
-          })
-          .catch((err: unknown) => toast(`${c.name} 操作失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
-        return
-      }
-      if (c.id === 'aria2c') {
-        void (c.running ? bridge.downloader.stop() : bridge.downloader.start())
-          .then(() => {
-            toast(c.running ? `已停止 ${c.name}` : `已启动 ${c.name}`, c.running ? 'info' : 'success')
-            void refreshComponents()
-          })
-          .catch((err: unknown) => toast(`${c.name} 操作失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
-        return
-      }
-      if (c.id === 'openlist') {
-        const pluginEnabled = config.pluginStates['useful.cloud-drive']?.enabled ?? true
-        if (!pluginEnabled) {
-          toast('请先在插件管理中启用多网盘插件', 'warning')
+        }
+        if (c.id !== 'mihomo' && c.id !== 'aria2c' && c.id !== 'openlist') {
+          toast(`${c.name} 的启停请在对应业务页操作`, 'info')
           return
         }
-        void (c.running ? bridge.cloud.stop() : bridge.cloud.start())
+        markPending(c.id)
+        const request =
+          c.id === 'mihomo'
+            ? c.running
+              ? bridge.proxy.stop()
+              : bridge.proxy.start()
+            : c.id === 'aria2c'
+              ? c.running
+                ? bridge.downloader.stop()
+                : bridge.downloader.start()
+              : c.running
+                ? bridge.cloud.stop()
+                : bridge.cloud.start()
+        void request
           .then(() => {
+            if (!mountedRef.current) return
             toast(c.running ? `已停止 ${c.name}` : `已启动 ${c.name}`, c.running ? 'info' : 'success')
-            void refreshComponents()
           })
-          .catch((err: unknown) => toast(`${c.name} 操作失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
+          .catch((err: unknown) => {
+            if (!mountedRef.current) return
+            toast(`${c.name} 操作失败：${err instanceof Error ? err.message : String(err)}`, 'error')
+          })
+          .finally(() => {
+            unmarkPending(c.id)
+            if (mountedRef.current) void refreshComponents(true)
+          })
         return
       }
-      toast(`${c.name} 的启停请在对应业务页操作`, 'info')
-      return
-    }
-    setComponents((prev) => prev.map((x) => (x.id === c.id ? { ...x, running: !x.running } : x)))
-    toast(c.running ? `已停止 ${c.name}` : `已启动 ${c.name}`, c.running ? 'info' : 'success')
-  }
+      setComponents((prev) => prev.map((x) => (x.id === c.id ? { ...x, running: !x.running } : x)))
+      toast(c.running ? `已停止 ${c.name}` : `已启动 ${c.name}`, c.running ? 'info' : 'success')
+    },
+    [config.pluginStates, markPending, refreshComponents, tauri, toast, unmarkPending],
+  )
 
-  const applyUpdate = (c: ComponentState) => {
-    if (!c.latest) return
-    if (tauri) {
-      toast(`开始更新 ${c.name}…`, 'info')
-      void bridge.components
-        .download(c.id, true)
-        .then((status) => {
-          if (status) {
-            setComponents((prev) => prev.map((x) => (x.id === c.id ? mergeComponentStatus(x, status) : x)))
-          }
-          toast(`${c.name} 已更新至 ${c.latest}`, 'success')
-          void refreshComponents()
-        })
-        .catch((err: unknown) => toast(`${c.name} 更新失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
-      return
-    }
-    setComponents((prev) => prev.map((x) => (x.id === c.id ? { ...x, version: c.latest as string, updatable: false } : x)))
-    toast(`${c.name} 已更新至 ${c.latest}`, 'success')
-  }
+  const applyUpdate = useCallback(
+    (c: ComponentState) => {
+      if (!c.latest || pendingRef.current.has(c.id)) return
+      if (tauri) {
+        markPending(c.id)
+        toast(`开始更新 ${c.name}…`, 'info')
+        void bridge.components
+          .download(c.id, true)
+          .then((status) => {
+            if (!mountedRef.current) return
+            if (status) {
+              setComponents((prev) => prev.map((x) => (x.id === c.id ? mergeComponentStatus(x, status) : x)))
+            }
+            toast(`${c.name} 已更新至 ${c.latest}`, 'success')
+          })
+          .catch((err: unknown) => {
+            if (!mountedRef.current) return
+            toast(`${c.name} 更新失败：${err instanceof Error ? err.message : String(err)}`, 'error')
+          })
+          .finally(() => {
+            unmarkPending(c.id)
+            if (mountedRef.current) void refreshComponents(true)
+          })
+        return
+      }
+      setComponents((prev) => prev.map((x) => (x.id === c.id ? { ...x, version: c.latest as string, updatable: false } : x)))
+      toast(`${c.name} 已更新至 ${c.latest}`, 'success')
+    },
+    [markPending, refreshComponents, tauri, toast, unmarkPending],
+  )
 
-  const checkUpdates = () => {
+  const checkUpdates = useCallback(() => {
+    if (checkingUpdatesRef.current) return
+    checkingUpdatesRef.current = true
+    setCheckingUpdates(true)
     if (tauri) {
-      if (checkingUpdates) return
-      setCheckingUpdates(true)
       void bridge.components
         .checkVersions()
         .then((statuses) => {
+          if (!mountedRef.current) return
           applyBackendStatuses(statuses)
+          setComponentsError(null)
           const updates = statuses.filter(
             (s) => s.installed && s.detectedVersion && s.versionSource === 'detected' && s.detectedVersion !== s.version,
           )
@@ -559,38 +1022,49 @@ export function Components() {
             toast('检测完成：7 个组件均为最新版本', 'success')
           }
         })
-        .catch((err: unknown) => toast(`检测更新失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
-        .finally(() => setCheckingUpdates(false))
+        .catch((err: unknown) => {
+          if (!mountedRef.current) return
+          toast(`检测更新失败：${err instanceof Error ? err.message : String(err)}`, 'error')
+        })
+        .finally(() => {
+          checkingUpdatesRef.current = false
+          if (mountedRef.current) setCheckingUpdates(false)
+        })
       return
     }
+    checkingUpdatesRef.current = false
+    setCheckingUpdates(false)
     if (updatableCount > 0) {
       toast(`检测完成：${updatableCount} 个组件有可用更新（${updatableNames}）`, 'warning')
     } else {
       toast('检测完成：7 个组件均为最新版本', 'success')
     }
-  }
+  }, [applyBackendStatuses, tauri, toast, updatableCount, updatableNames])
 
-  const runHealth = () => {
-    if (checking) return
-    if (tauri) {
-      setChecking(true)
-      void Promise.all([bridge.components.list(), bridge.sidecars.list().catch(() => [])])
-        .then(([statuses, sidecars]) => {
-          applyBackendStatuses(statuses, sidecars)
-          setComponentsError(null)
-          const installed = statuses.filter((s) => s.installed && s.optional !== true).length
-          toast(`健康检测完成：${installed} 个已安装组件正常 · ${7 - installed} 个待下载`, 'success')
-        })
-        .catch((err: unknown) => toast(`健康检测失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
-        .finally(() => setChecking(false))
-      return
-    }
+  const runHealth = useCallback(async () => {
+    if (checkingRef.current) return
+    checkingRef.current = true
     setChecking(true)
-    window.setTimeout(() => {
-      setChecking(false)
+    try {
+      if (tauri) {
+        const snapshot = await refreshComponents(true)
+        if (!mountedRef.current) return
+        if (!snapshot) {
+          toast(`健康检测失败：${lastRefreshErrorRef.current ?? '组件状态读取失败'}`, 'error')
+          return
+        }
+        const installed = snapshot.components.filter((s) => s.installed).length
+        toast(`健康检测完成：${installed} 个已安装组件正常 · ${7 - installed} 个待下载`, 'success')
+        return
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 800))
+      if (!mountedRef.current) return
       toast(`健康检测完成：${installedCount} 个已安装组件正常 · ${7 - installedCount} 个待下载`, 'success')
-    }, 800)
-  }
+    } finally {
+      checkingRef.current = false
+      if (mountedRef.current) setChecking(false)
+    }
+  }, [installedCount, refreshComponents, tauri, toast])
 
   return (
     <>
@@ -600,9 +1074,19 @@ export function Components() {
         description="7 个核心组件，按需下载、随用随启。默认从可配置的全局组件仓库加载（默认 bin/），也支持为单个组件指定本机 .exe 路径。"
         actions={
           <>
+            <Button
+              variant="secondary"
+              onClick={() => void refreshComponents(true)}
+              disabled={refreshing}
+              data-testid="components-refresh"
+              aria-busy={refreshing}
+            >
+              <RefreshCw className={cn('h-4 w-4', refreshing && 'animate-spin')} />
+              {refreshing ? '刷新中…' : '刷新'}
+            </Button>
             <Button variant="secondary" onClick={checkUpdates} data-testid="check-updates" disabled={checkingUpdates}>
-              <RefreshCw className="h-4 w-4" />
-              检测更新
+              <RefreshCw className={cn('h-4 w-4', checkingUpdates && 'animate-spin')} />
+              {checkingUpdates ? '检测中…' : '检测更新'}
             </Button>
             <Button variant="primary" onClick={runHealth} disabled={checking}>
               <HeartPulse className="h-4 w-4" />
@@ -719,16 +1203,6 @@ export function Components() {
         </div>
 
         {components.map((c) => {
-          const task = tasks.find((t) => t.id === c.id)
-          const isDownloading = task?.status === 'downloading'
-          const liveProgress = progressMap[c.id]
-          const displayPct = Math.max(task?.pct ?? 0, liveProgress?.pct ?? 0)
-          const displayPhase = liveProgress?.phase ?? task?.phase
-          const taskFailed = task?.status === 'error'
-          const Icon = c.icon
-          const overridePath = (config.componentPaths[c.id] ?? '').trim()
-          const hasOverride = overridePath.length > 0
-          const displayPath = componentPathOf(c)
           const owner = COMPONENT_OWNERS[c.id]
           const ownerId = owner.kind === 'plugin' ? owner.pluginId : null
           const ownerMeta = ownerId ? PLUGIN_INDEX_BY_ID[ownerId] : null
@@ -743,172 +1217,28 @@ export function Components() {
                 config.pluginTrustMode,
               )
             : true
-
           return (
-            <div
+            <ComponentRow
               key={c.id}
-              data-testid={`component-row-${c.id}`}
-              className={cn(
-                'border-b border-hairline-soft px-5 py-3 transition-colors last:border-b-0',
-                isDownloading ? 'bg-surface-soft' : 'hover:bg-surface-soft',
-                !ownerEnabled && 'opacity-65',
-              )}
-            >
-              <div className={ROW_GRID}>
-                <div className="flex min-w-0 items-center gap-3">
-                  <IconTile tone={c.running ? 'strong' : 'card'}>
-                    <Icon className="h-[18px] w-[18px]" strokeWidth={1.7} />
-                  </IconTile>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[14px] font-medium text-ink">{c.name}</span>
-                      {c.heavy && <Badge tone="amber">重型</Badge>}
-                    </div>
-                    <div className="mt-0.5 truncate text-[12px] text-muted">
-                      {c.description}
-                      {typeof c.port === 'number' && !c.description.includes(`端口 ${c.port}`) && ` · 端口 ${c.port}`}
-                    </div>
-                    <div
-                      data-testid={`component-owner-${c.id}`}
-                      className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] leading-[1.5]"
-                    >
-                      {owner.kind === 'core' ? (
-                        <Badge tone="outline">核心自带</Badge>
-                      ) : (
-                        <>
-                          <span className="shrink-0 text-muted-soft">所属插件</span>
-                          <span className="ut-codepath break-all text-muted">{owner.pluginId}</span>
-                          <Badge tone={ownerEnabled ? 'success' : 'warning'}>{ownerEnabled ? '已启用' : '未启用'}</Badge>
-                          {!ownerEnabled && (
-                            <span data-testid={`component-disabled-note-${c.id}`}>
-                              <Badge tone="error">对应插件未启用</Badge>
-                            </span>
-                          )}
-                        </>
-                      )}
-                    </div>
-                    {isDownloading && task && (
-                      <div data-testid={`component-progress-${c.id}`} className="mt-1.5 flex max-w-[230px] items-center gap-2">
-                        <Progress value={displayPct} className="flex-1" height={4} />
-                        <span className="ut-tnum w-9 shrink-0 text-right font-mono text-[11px] text-muted">
-                          {Math.round(displayPct)}%
-                        </span>
-                        {displayPhase && displayPhase !== 'downloading' && (
-                          <span className="shrink-0 text-[10.5px] text-muted">
-                            {displayPhase === 'verifying' ? '校验中' : displayPhase === 'extracting' ? '解包中' : displayPhase === 'done' ? '完成' : ''}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div>
-                  <span className="ut-tnum font-mono text-[12px] text-ink">{c.version}</span>
-                  {c.updatable && c.latest && <div className="mt-0.5 text-[11px] text-muted">最新 {c.latest}</div>}
-                </div>
-
-                <div data-testid={`component-state-${c.id}`}>
-                  {taskFailed ? (
-                    <Badge tone="error">下载失败</Badge>
-                  ) : isDownloading ? (
-                    <Badge tone="warning">下载中</Badge>
-                  ) : c.running ? (
-                    <Badge tone="success" dot>
-                      运行中
-                    </Badge>
-                  ) : !c.installed ? (
-                    <Badge tone="outline">未安装</Badge>
-                  ) : c.source === 'custom' ? (
-                    <span className="flex flex-wrap items-center gap-1">
-                      <Badge tone="teal">已安装（本机路径）</Badge>
-                      {c.updatable && <Badge tone="warning">可更新</Badge>}
-                    </span>
-                  ) : c.updatable ? (
-                    <span className="flex flex-wrap items-center gap-1">
-                      <Badge>已安装</Badge>
-                      <Badge tone="warning">可更新</Badge>
-                    </span>
-                  ) : c.port !== undefined ? (
-                    <Badge>已停止</Badge>
-                  ) : (
-                    <Badge>已安装</Badge>
-                  )}
-                </div>
-
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className={cn('ut-codepath break-all', hasOverride ? 'text-ink' : 'text-body')}>{displayPath}</span>
-                    {hasOverride && <Badge tone="teal">本机路径</Badge>}
-                  </div>
-                  {hasOverride && <div className="mt-0.5 text-[11px] text-muted">使用本机程序</div>}
-                </div>
-
-                <span className="ut-tnum whitespace-nowrap text-right font-mono text-[12px] text-body">{c.sizeMB} MB</span>
-
-                <div className="flex flex-wrap items-center justify-end gap-1.5">
-                  <EngineSettingsButton
-                    engine={c.id as EngineId}
-                    label="配置"
-                    testId={`component-config-${c.id}`}
-                    className="h-8! px-3! text-[13px]!"
-                  />
-                  {c.installed && c.port !== undefined && (
-                    <span className="flex items-center gap-2" data-testid={`component-toggle-${c.id}`}>
-                      <span className="text-[11px] text-muted">{c.running ? '运行中' : '已停止'}</span>
-                      <Switch checked={c.running} onChange={() => toggleService(c)} label={`启动或停止 ${c.name}`} />
-                    </span>
-                  )}
-                  {c.installed && c.updatable && (
-                    <Button size="sm" variant="secondary" onClick={() => applyUpdate(c)}>
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      更新
-                    </Button>
-                  )}
-                  {!c.installed && !isDownloading && (
-                    <Button size="sm" variant="primary" onClick={() => startDownload(c)} data-testid={`component-download-${c.id}`}>
-                      <Download className="h-3.5 w-3.5" />
-                      下载
-                    </Button>
-                  )}
-                  {isDownloading && (
-                    <Button size="sm" variant="ghost" onClick={() => cancelDownload(c.id)}>
-                      <X className="h-3.5 w-3.5" />
-                      取消
-                    </Button>
-                  )}
-                  {c.installed && !c.updatable && c.port === undefined && !isDownloading && (
-                    <span className="inline-flex items-center gap-1 text-[12px] text-muted">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      已就绪
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-hairline-soft pt-2">
-                <span className="shrink-0 text-[11.5px] text-muted">本机程序</span>
-                <Input
-                  aria-label={`${c.name} 本机程序路径`}
-                  data-testid={`component-path-${c.id}`}
-                  value={config.componentPaths[c.id] ?? ''}
-                  onChange={(e) => updateComponentPath(c.id, e.target.value)}
-                  placeholder="留空使用托管路径"
-                  className="h-8 min-w-[180px] flex-1 px-2.5 font-mono text-[12px]"
-                />
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  data-testid={`component-restore-${c.id}`}
-                  disabled={!hasOverride}
-                  onClick={() => restoreComponentPath(c)}
-                >
-                  恢复托管路径
-                </Button>
-              </div>
-            </div>
+              component={c}
+              task={tasks.find((t) => t.id === c.id)}
+              progress={progressMap[c.id]}
+              pathValue={config.componentPaths[c.id] ?? ''}
+              displayPath={componentPathOf(c)}
+              owner={owner}
+              ownerEnabled={ownerEnabled}
+              pending={pendingIds.has(c.id)}
+              cancelling={cancellingIds.has(c.id)}
+              onToggle={toggleService}
+              onUpdate={applyUpdate}
+              onDownload={startDownload}
+              onCancel={cancelDownload}
+              onRestore={restoreComponentPath}
+              onPathChange={updateComponentPath}
+            />
           )
         })}
+
       </Card>
 
       {/* ---- Phase 1.8 可选扩展组件：仅登记预留，不计入 7 个核心默认引擎 ---- */}
@@ -1086,8 +1416,13 @@ export function Components() {
                               移除记录
                             </button>
                           ) : (
-                            <button type="button" onClick={() => cancelDownload(t.id)} className="text-[12px] text-muted underline-offset-2 hover:text-ink hover:underline">
-                              取消下载
+                            <button
+                              type="button"
+                              onClick={() => cancelDownload(t.id)}
+                              disabled={cancellingIds.has(t.id)}
+                              className="text-[12px] text-muted underline-offset-2 hover:text-ink hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {cancellingIds.has(t.id) ? '取消中…' : '取消下载'}
                             </button>
                           )}
                         </span>

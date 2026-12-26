@@ -1468,10 +1468,41 @@ await test('校园网版面减法：移除本次会话 / 守护时长 / 守护�
   assert.equal(operatorSpan, 'span 2 / span 2')
 })
 
+await test('多网盘添加挂载：分驱动教程实时联动，760 窄窗切手风琴', async () => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await go('cloud')
+  await page.getByRole('button', { name: '添加挂载' }).first().click()
+  await page.waitForTimeout(250)
+  const pairs = [
+    ['aliyun', 'aliyun'],
+    ['baidu', 'baidu'],
+    ['quark', 'quark'],
+    ['onedrive', 'onedrive'],
+    ['webdav', 'webdav'],
+    ['local', 'local'],
+  ]
+  for (const [driver, tutorialKey] of pairs) {
+    const button = page.locator(`[data-testid="cloud-driver-${driver}"]`)
+    assert.equal(await button.count(), 1, `driver shortcut missing: ${driver}`)
+    await button.click()
+    await page.waitForTimeout(80)
+    const key = await page.locator('[data-testid="cloud-tutorial-content"]').getAttribute('data-tutorial-key')
+    assert.equal(key, tutorialKey, `tutorial mismatch for ${driver}`)
+  }
+  await page.setViewportSize({ width: 760, height: 720 })
+  await page.waitForTimeout(250)
+  assert.equal(await page.locator('[data-testid="cloud-tutorial-accordion"]').count(), 1, 'narrow tutorial accordion missing')
+  assert.equal(await page.locator('[data-testid="cloud-tutorial-panel"]').count(), 0, 'narrow right tutorial panel should hide')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(120)
+})
+
 console.log('\n[13] 多视口硬防崩（1440/1024/760）')
-const LAYOUT_ROUTES = ['dashboard', 'proxy', 'campus-auth', 'downloader', 'video', 'ncm', 'clipboard', 'cloud', 'bookmarks']
+const LAYOUT_ROUTES = ['dashboard', 'proxy', 'campus-auth', 'downloader', 'video', 'ncm', 'clipboard', 'cloud', 'bookmarks', 'components']
 for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
-  await test(`多视口硬防崩 @${width}×${height}：9 核心页无溢出 / 页头不重叠 / 侧栏不遮导航`, async () => {
+  await test(`多视口硬防崩 @${width}×${height}：10 核心页无溢出 / 页头不重叠 / 侧栏不遮导航`, async () => {
     await page.setViewportSize({ width, height })
     for (const route of LAYOUT_ROUTES) {
       await go(route)

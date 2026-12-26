@@ -770,41 +770,57 @@ pub fn launched_with_silent() -> bool {
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn startup_scan() -> Vec<StartupItem> {
-    scan_startup_items()
+pub async fn startup_scan() -> Vec<StartupItem> {
+    crate::async_util::run_blocking("startup.scan", scan_startup_items)
+        .await
+        .unwrap_or_default()
 }
 
 /// Alias kept because the Phase 2A plan also referred to this command name.
 #[tauri::command]
-pub fn startup_scan_items() -> Vec<StartupItem> {
-    scan_startup_items()
+pub async fn startup_scan_items() -> Vec<StartupItem> {
+    crate::async_util::run_blocking("startup.scan_items", scan_startup_items)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn startup_summary() -> StartupSummary {
-    summarize_startup_items(&scan_startup_items())
+pub async fn startup_summary() -> StartupSummary {
+    crate::async_util::run_blocking("startup.summary", || {
+        summarize_startup_items(&scan_startup_items())
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Toggle by stable id: fresh scan -> find -> `set_startup_item_enabled` -> rescan.
 #[tauri::command]
-pub fn startup_set_enabled(id: String, enabled: bool) -> Result<Vec<StartupItem>, String> {
-    let items = scan_startup_items();
-    let item = items
-        .iter()
-        .find(|item| item.id == id)
-        .ok_or_else(|| format!("未找到启动项: {id}"))?;
-    set_startup_item_enabled(item, enabled)?;
-    Ok(scan_startup_items())
+pub async fn startup_set_enabled(id: String, enabled: bool) -> Result<Vec<StartupItem>, String> {
+    let outcome = crate::async_util::run_blocking("startup.set_enabled", move || {
+        let items = scan_startup_items();
+        let item = items
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| format!("未找到启动项: {id}"))?;
+        set_startup_item_enabled(item, enabled)?;
+        Ok(scan_startup_items())
+    })
+    .await?;
+    outcome
 }
 
 #[tauri::command]
-pub fn startup_open_location(id: String) -> Result<(), String> {
-    let items = scan_startup_items();
-    let item = items
-        .iter()
-        .find(|item| item.id == id)
-        .ok_or_else(|| format!("未找到启动项: {id}"))?;
-    open_startup_item_location(item)
+pub async fn startup_open_location(id: String) -> Result<(), String> {
+    let outcome = crate::async_util::run_blocking("startup.open_location", move || {
+        let items = scan_startup_items();
+        let item = items
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| format!("未找到启动项: {id}"))?;
+        open_startup_item_location(item)
+    })
+    .await?;
+    outcome
 }
 
 fn spawn_explorer(args: &[&str]) -> Result<(), String> {
@@ -840,14 +856,20 @@ fn open_startup_item_location(item: &StartupItem) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn startup_get_own_autostart() -> bool {
-    own_silent_autostart_enabled()
+pub async fn startup_get_own_autostart() -> bool {
+    crate::async_util::run_blocking("startup.get_own_autostart", own_silent_autostart_enabled)
+        .await
+        .unwrap_or(false)
 }
 
 #[tauri::command]
-pub fn startup_set_own_autostart(enabled: bool) -> Result<bool, String> {
-    set_own_silent_autostart(enabled)?;
-    Ok(own_silent_autostart_enabled())
+pub async fn startup_set_own_autostart(enabled: bool) -> Result<bool, String> {
+    let outcome = crate::async_util::run_blocking("startup.set_own_autostart", move || {
+        set_own_silent_autostart(enabled)?;
+        Ok(own_silent_autostart_enabled())
+    })
+    .await?;
+    outcome
 }
 
 // ---------------------------------------------------------------------------

@@ -22,6 +22,10 @@
 //!    areas: Option<Vec<String>>) -> Result<MemoryCleanResult, String>`
 //! - `memory_history_command() -> Vec<MemoryHistoryEntry>`（可选注册）
 //!
+//! `memory_get_telemetry` 是高频探测：内置 400ms 进程内 TTL 缓存 +
+//! `tokio::sync::Mutex` single-flight；内存清理（命令/快捷键/托盘/自动策略）
+//! 完成后会 bust 缓存，避免读到清理前的旧快照。
+//!
 //! 事件：
 //! - `useful-tool://memory-telemetry` → `MemoryTelemetry`
 //! - `useful-tool://memory-history`   → 完整历史快照 `Vec<MemoryHistoryEntry>`（旧 → 新）
@@ -29,6 +33,7 @@
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -42,6 +47,9 @@ pub const AUTO_CLEAN_COOLDOWN_MS: u64 = 120_000;
 pub const MEMORY_HISTORY_LIMIT: usize = 50;
 pub const MEMORY_POLL_VISIBLE_MS: u64 = 2_000;
 pub const MEMORY_POLL_HIDDEN_MS: u64 = 10_000;
+/// 高频探测 `memory_get_telemetry` 的进程内 TTL 缓存（毫秒）。
+/// 前端页面/托盘短时间内的重复调用直接复用同一份采样，避免反复打 Win32 API。
+pub const MEMORY_TELEMETRY_CACHE_TTL_MS: u64 = 400;
 /// `schedule == "interval"`（每 30 分钟）的间隔。
 pub const SCHEDULE_INTERVAL_MS: u64 = 30 * 60 * 1000;
 /// `schedule == "daily"` 的间隔（自上次定时清理起 24 小时；不是墙钟 04:00 闹钟）。
@@ -108,6 +116,98 @@ pub struct MemoryTelemetry {
     /// 系统页大小，字节（`GetPerformanceInfo.PageSize`）。
     #[serde(default)]
     pub page_size_bytes: u64,
+}
+
+// ---------------------------------------------------------------------------
+// 高频遥测缓存 + single-flight
+// ---------------------------------------------------------------------------
+
+/// 进程内单值 TTL 缓存：`get` 只在 `now_ms - stored_at < ttl_ms` 时命中。
+///
+/// 只做短小的快照 bookkeeping（std `Mutex` 持锁时间不跨 await），真正的
+/// 并发去重由 [`MEMORY_TELEMETRY_FLIGHT`]（`tokio::sync::Mutex`）负责。
+#[derive(Debug)]
+pub struct TtlCache<T> {
+    ttl_ms: u64,
+    entry: Option<(u64, T)>,
+}
+
+impl<T> TtlCache<T> {
+    pub fn new(ttl_ms: u64) -> Self {
+        Self {
+            ttl_ms,
+            entry: None,
+        }
+    }
+
+    pub fn ttl_ms(&self) -> u64 {
+        self.ttl_ms
+    }
+}
+
+impl<T: Clone> TtlCache<T> {
+    /// 命中返回克隆值；等于 TTL 边界即视为过期。
+    pub fn get(&self, now_ms: u64) -> Option<T> {
+        let (stored_at, value) = self.entry.as_ref()?;
+        if now_ms.saturating_sub(*stored_at) < self.ttl_ms {
+            Some(value.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn put(&mut self, now_ms: u64, value: T) {
+        self.entry = Some((now_ms, value));
+    }
+
+    pub fn clear(&mut self) {
+        self.entry = None;
+    }
+}
+
+static MEMORY_TELEMETRY_CACHE: Lazy<Mutex<TtlCache<MemoryTelemetry>>> =
+    Lazy::new(|| Mutex::new(TtlCache::new(MEMORY_TELEMETRY_CACHE_TTL_MS)));
+/// 异步单飞锁：同一时刻只允许一个真实采样，其余并发调用等锁后优先读缓存。
+static MEMORY_TELEMETRY_FLIGHT: Lazy<tokio::sync::Mutex<()>> =
+    Lazy::new(|| tokio::sync::Mutex::new(()));
+
+/// 清除遥测缓存；内存清理等写操作会改变真实内存状态，必须调用。
+pub fn invalidate_memory_telemetry_cache() {
+    MEMORY_TELEMETRY_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
+/// 先查 TTL 缓存，未命中则抢异步单飞锁并二次检查；只有真正执行 `sample` 的
+/// 那一路会写回缓存。`sample` 返回 future，便于生产代码把阻塞采样塞进
+/// `spawn_blocking`，也便于单测注入计数/延迟。
+async fn get_or_sample<T, S, F>(
+    cache: &Mutex<TtlCache<T>>,
+    flight: &tokio::sync::Mutex<()>,
+    now_ms: u64,
+    sample: S,
+) -> T
+where
+    T: Clone + Send,
+    S: FnOnce() -> F + Send,
+    F: Future<Output = T> + Send,
+{
+    if let Some(value) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(now_ms) {
+        return value;
+    }
+
+    let _flight = flight.lock().await;
+    if let Some(value) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(now_ms) {
+        return value;
+    }
+
+    let value = sample().await;
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .put(now_ms, value.clone());
+    value
 }
 
 /// `GlobalMemoryStatusEx` 原始字段的纯换算结果。
@@ -607,7 +707,10 @@ fn memory_clean_with_areas(app: &AppHandle, areas: &[String]) -> Result<MemoryCl
         &format!("开始内存清理：{} 个区域", areas.len()),
     );
 
-    match crate::helper_client::call_helper("memory.clean", serde_json::json!({ "areas": areas })) {
+    let result = match crate::helper_client::call_helper(
+        "memory.clean",
+        serde_json::json!({ "areas": areas }),
+    ) {
         Ok(data) => {
             let after = sample_memory_telemetry();
             let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -661,7 +764,11 @@ fn memory_clean_with_areas(app: &AppHandle, areas: &[String]) -> Result<MemoryCl
             }
             Err(message)
         }
-    }
+    };
+    // 所有清理入口（命令 / 快捷键 / 托盘 / 自动清理）都会走到这里：
+    // 清完必须 bust 遥测缓存，避免后续 400ms 内读到清理前的旧快照。
+    invalidate_memory_telemetry_cache();
+    result
 }
 
 /// 读 `app` 里已注册的 `AppState` 快照的 `memoryClean.areas` 并执行清理。
@@ -680,7 +787,12 @@ pub fn shortcut_memory_clean(app: &AppHandle) {
     crate::logger::log_with_app(app, "INFO", "memory", "全局快捷键触发内存清理");
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = memory_clean_from_app(&handle);
+        let task_handle = handle.clone();
+        let _ = crate::async_util::run_blocking("memory.shortcut_clean", move || {
+            memory_clean_from_app(&task_handle)
+        })
+        .await;
+        invalidate_memory_telemetry_cache();
     });
 }
 
@@ -713,10 +825,31 @@ pub fn resolve_memory_clean_areas(
 // Tauri 命令
 // ---------------------------------------------------------------------------
 
-/// 立即读取一次真实内存遥测。
+async fn telemetry_cached() -> MemoryTelemetry {
+    get_or_sample(
+        &MEMORY_TELEMETRY_CACHE,
+        &MEMORY_TELEMETRY_FLIGHT,
+        now_ms(),
+        || async {
+            match crate::async_util::run_blocking("memory.get_telemetry", sample_memory_telemetry)
+                .await
+            {
+                Ok(telemetry) => telemetry,
+                Err(_) => MemoryTelemetry {
+                    timestamp_ms: now_ms(),
+                    source: "fallback".to_string(),
+                    ..Default::default()
+                },
+            }
+        },
+    )
+    .await
+}
+
+/// 立即读取一次真实内存遥测（400ms 内复用同一份采样，并发调用单飞）。
 #[tauri::command]
-pub fn memory_get_telemetry() -> MemoryTelemetry {
-    sample_memory_telemetry()
+pub async fn memory_get_telemetry() -> MemoryTelemetry {
+    telemetry_cached().await
 }
 
 /// 读取 `AppConfig.memoryClean.areas` 并调用提权 helper 执行 `memory.clean`。
@@ -727,20 +860,31 @@ pub fn memory_get_telemetry() -> MemoryTelemetry {
 /// `areas` 为 `Some` 时优先使用调用方传入的选区（仍按五区白名单 fail-closed 校验）；
 /// 为 `None` 时回退到 `AppState` 里已持久化的 `memoryClean.areas`。
 #[tauri::command]
-pub fn memory_clean_now(
+pub async fn memory_clean_now(
     app: AppHandle,
     state: tauri::State<'_, crate::app_state::AppState>,
     areas: Option<Vec<String>>,
 ) -> Result<MemoryCleanResult, String> {
     let configured = state.snapshot().config.memory_clean.areas;
     let selected = resolve_memory_clean_areas(areas, &configured)?;
-    memory_clean_with_areas(&app, &selected)
+    // State 借用到此结束；阻塞清理整体挪到 blocking 线程池。
+    invalidate_memory_telemetry_cache();
+    let app_handle = app.clone();
+    let outcome = crate::async_util::run_blocking("memory.clean_now", move || {
+        memory_clean_with_areas(&app_handle, &selected)
+    })
+    .await;
+    // 无论 helper 成功与否都 bust，避免缓存里留下清理前的旧采样。
+    invalidate_memory_telemetry_cache();
+    outcome?
 }
 
 /// 返回最近 50 条清理历史（旧 → 新）。可选注册为命令。
 #[tauri::command]
-pub fn memory_history_command() -> Vec<MemoryHistoryEntry> {
-    memory_history()
+pub async fn memory_history_command() -> Vec<MemoryHistoryEntry> {
+    crate::async_util::run_blocking("memory.history", memory_history)
+        .await
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -759,7 +903,17 @@ async fn memory_monitor_loop(app: AppHandle) {
     let mut last_auto_ms: u64 = 0;
     let mut last_scheduled_ms: u64 = now_ms();
     loop {
-        let telemetry = sample_memory_telemetry();
+        let telemetry =
+            match crate::async_util::run_blocking("memory.monitor_sample", sample_memory_telemetry)
+                .await
+            {
+                Ok(telemetry) => telemetry,
+                Err(_) => MemoryTelemetry {
+                    timestamp_ms: now_ms(),
+                    source: "fallback".to_string(),
+                    ..Default::default()
+                },
+            };
         let _ = app.emit(MEMORY_TELEMETRY_EVENT, &telemetry);
 
         if let Some(state) = app.try_state::<crate::app_state::AppState>() {
@@ -774,7 +928,13 @@ async fn memory_monitor_loop(app: AppHandle) {
                     if scheduled_due {
                         last_scheduled_ms = telemetry.timestamp_ms;
                     }
-                    let _ = memory_clean_with_areas(&app, &cfg.areas);
+                    let task_app = app.clone();
+                    let task_areas = cfg.areas.clone();
+                    let _ = crate::async_util::run_blocking("memory.monitor_clean", move || {
+                        memory_clean_with_areas(&task_app, &task_areas)
+                    })
+                    .await;
+                    invalidate_memory_telemetry_cache();
                 }
             }
         }
@@ -1204,5 +1364,58 @@ mod tests {
             &configured
         )
         .is_err());
+    }
+
+    #[test]
+    fn telemetry_ttl_cache_hits_then_expires_at_boundary() {
+        let mut cache = TtlCache::new(MEMORY_TELEMETRY_CACHE_TTL_MS);
+        assert_eq!(cache.ttl_ms(), MEMORY_TELEMETRY_CACHE_TTL_MS);
+
+        let start = 10_000u64;
+        cache.put(start, telemetry_at(61.0));
+        assert!(cache.get(start).is_some());
+        let hit = cache
+            .get(start + MEMORY_TELEMETRY_CACHE_TTL_MS - 1)
+            .expect("TTL 内应命中");
+        assert_eq!(hit.usage_percent, 61.0);
+        assert!(
+            cache.get(start + MEMORY_TELEMETRY_CACHE_TTL_MS).is_none(),
+            "等于 TTL 边界应过期"
+        );
+        assert!(cache
+            .get(start + MEMORY_TELEMETRY_CACHE_TTL_MS + 1)
+            .is_none());
+
+        cache.put(start + 1_000, telemetry_at(62.0));
+        assert_eq!(cache.get(start + 1_000).unwrap().usage_percent, 62.0);
+        cache.clear();
+        assert!(cache.get(start + 1_000).is_none());
+    }
+
+    #[tokio::test]
+    async fn telemetry_single_flight_dedupes_two_concurrent_probes() {
+        let cache = Mutex::new(TtlCache::new(MEMORY_TELEMETRY_CACHE_TTL_MS));
+        let flight = tokio::sync::Mutex::new(());
+        let calls = std::sync::Arc::new(AtomicU64::new(0));
+
+        async fn sample_once(calls: std::sync::Arc<AtomicU64>) -> MemoryTelemetry {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            MemoryTelemetry {
+                usage_percent: 61.0,
+                ..Default::default()
+            }
+        }
+
+        let first = get_or_sample(&cache, &flight, 1_000, || sample_once(calls.clone()));
+        let second = get_or_sample(&cache, &flight, 1_000, || sample_once(calls.clone()));
+        let (a, b) = tokio::join!(first, second);
+        assert_eq!(a.usage_percent, 61.0);
+        assert_eq!(b.usage_percent, 61.0);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "两次并发探测只能真实采样一次"
+        );
     }
 }

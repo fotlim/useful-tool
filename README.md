@@ -171,6 +171,15 @@
 | 书签 & 校园网减法 | `src/pages/file/Bookmarks.tsx` · `src/pages/network/CampusAuth.tsx` | 书签页头三按钮统一、移除假只读标签、文案与数字单源（来源行合计=体检总数）、<760 单列；校园网删除在线时长/守护参数/阈值重复、连接详情并入左卡、3 列指标防撞、<760 单列。 |
 | 全站多视口防崩 Smoke | `scripts/smoke.mjs` | 1440×900 / 1024×720 / 760×720 遍历 9 核心页：无横向溢出、面包屑单行≤32px、PageHeader 按钮不与标题/眉标相交、简介宽度≥内容区 75%、侧栏底部不遮导航、Proxy「添加订阅」不越卡右界。 |
 
+## Phase 2C-Hotfix2.2 交付一览
+
+| 修复 | 落点 | 关键结果 |
+|---|---|---|
+| 组件管理防卡顿 | `src-tauri/src/components.rs` · `src-tauri/src/async_util.rs` · `src/pages/platform/Components.tsx` | 组件命令全部 async，文件/版本探测走 `spawn_blocking` 并行；版本指纹缓存键 `(id, canonical_path, size, mtime_ms)`，尺寸/时间不变 0ms 命中，下载或手动重检失效；同路径 `tokio::sync::Mutex` single-flight + 列表 750ms TTL；前端模块级 SWR 首帧直出、请求序号丢弃过期回包、刷新/检测/启停/下载全部 pending 防连点。 |
+| 高频探测异步化 | `memory.rs` · `sidecar.rs` · `startup.rs` · `network_tools.rs` | 28 个命令 async 化，阻塞段 `run_blocking`；内存遥测/sidecar 列表 400ms TTL + single-flight，清理/启停主动 bust；`std::sync::Mutex` 不跨 await。 |
+| React 可中断切页 | `src/lib/app-context.tsx` · `src/components/AppShell.tsx` | `navigate`/`hashchange` 走 `startTransition`；Sidebar/TopBar memo + 显式 props，AppShell 根不订阅 context；快速连点 30 次最终路由正确、侧栏/顶栏不重建、0 pageerror。 |
+| 多网盘内嵌教程 | `src/pages/file/CloudDrive.tsx` | 添加挂载弹窗左表单 + 右教程面板（<760 手风琴）；阿里云/百度/夸克/OneDrive/WebDAV/本地 6 类 3 步教程实时联动；mount_path 自动前导 `/`、root 默认值、错误中文化；空态与弹窗教程入口、OpenList 存储页外链、115/123/PikPak 兜底。 |
+
 ### 铁律（Phase 1 底座，Phase 1.5 / 1.6 / 1.7 / 1.8 延续）
 
 - **界面同源**：Phase 1 零重写平移 Phase 0 定稿（含 `.bg-surface-dark` 作用域修复）；Phase 1.5 只做本指令的体验升级，继续只用 `tokens.css`。
@@ -188,7 +197,7 @@ pnpm install
 pnpm dev          # http://127.0.0.1:4173（另开一个终端跑下面的 smoke / shots）
 pnpm build        # tsc --noEmit + vite build → dist/
 pnpm preview      # 预览构建产物（默认 4173，先停 dev）
-pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 82/82）
+pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 83/83）
 pnpm shots        # 重拍 65 张最终截图（含 Phase 1.8 的 4 张新图，需要 dev 在 4173）
 pnpm tauri:dev    # Tauri v2 桌面开发（beforeDevCommand = pnpm dev, devUrl = 127.0.0.1:4173）
 pnpm tauri:build  # 打 Windows 安装包（NSIS/MSI 骨架）

@@ -1,4 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowUpRight,
@@ -18,7 +28,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
-import { useApp } from '../lib/app-context'
+import { useApp, useRouting } from '../lib/app-context'
 import { bridge, isTauri, listen } from '../lib/bridge'
 import { NAV_GROUPS, PLUGIN_META, PLUGIN_ROUTE_KEYS, ROUTE_META, isRouteId, type RouteId } from '../lib/routes'
 import { isPluginBlocked } from '../lib/plugin-policy'
@@ -80,22 +90,45 @@ function handleChromeDoubleClick(e: ReactMouseEvent<HTMLElement>) {
 /* --------------------------------------------------------------------------
    Sidebar
    -------------------------------------------------------------------------- */
-function Sidebar({ compact }: { compact: boolean }) {
-  const { route, navigate, config, updateConfig } = useApp()
+type AppApi = ReturnType<typeof useApp>
+
+interface SidebarProps {
+  compact: boolean
+  route: RouteId
+  pluginStates: AppApi['config']['pluginStates']
+  pluginTrustMode: AppApi['config']['pluginTrustMode']
+  sidebarCollapsed: AppApi['config']['sidebarCollapsed']
+  navigate: AppApi['navigate']
+  updateConfig: AppApi['updateConfig']
+}
+
+/**
+ * memo + 显式 props：Sidebar 不再直接订阅 AppContext，AppShell 因 Toast/配置
+ * 等无关 context 变化重渲染时，只要导航相关 props 未变就直接跳过。
+ */
+const Sidebar = memo(function Sidebar({
+  compact,
+  route,
+  pluginStates,
+  pluginTrustMode,
+  sidebarCollapsed,
+  navigate,
+  updateConfig,
+}: SidebarProps) {
   const pluginEntries = useMemo(
     () =>
       PLUGIN_ROUTE_KEYS.map((key) => {
         const meta = PLUGIN_META[key]
-        const state = config.pluginStates[meta.id] ?? { enabled: true, pinned: true }
+        const state = pluginStates[meta.id] ?? { enabled: true, pinned: true }
         const blocked = isPluginBlocked(
           { origin: 'builtin', capabilityScope: meta.capabilityScope, nativeBindings: meta.nativeBindings },
-          config.pluginTrustMode,
+          pluginTrustMode,
         )
         return { key, meta, state, usable: state.enabled && !blocked }
       })
         .filter((entry) => entry.usable && entry.state.pinned)
         .sort((a, b) => a.meta.order - b.meta.order || (a.meta.id < b.meta.id ? -1 : a.meta.id > b.meta.id ? 1 : 0)),
-    [config.pluginStates, config.pluginTrustMode],
+    [pluginStates, pluginTrustMode],
   )
   const toggleGroup = (groupId: string) =>
     updateConfig((prev) => ({
@@ -135,7 +168,7 @@ function Sidebar({ compact }: { compact: boolean }) {
           const pluginItems = pluginEntries.filter((entry) => entry.meta.group === group.id)
           if (group.id === 'extra' && pluginItems.length === 0) return null
           const collapsible = Boolean(group.collapsible)
-          const collapsed = config.sidebarCollapsed[group.id] === true
+          const collapsed = sidebarCollapsed[group.id] === true
           const total = group.items.length + pluginItems.length
           return (
             <div key={group.id} data-nav-group={group.id}>
@@ -267,13 +300,30 @@ function Sidebar({ compact }: { compact: boolean }) {
       )}
     </aside>
   )
-}
+})
 
 /* --------------------------------------------------------------------------
    Top bar
    -------------------------------------------------------------------------- */
-function TopBar({ compact, onToggleSidebar }: { compact: boolean; onToggleSidebar: () => void }) {
-  const { route, resolvedTheme, setTheme, setCommandOpen, toast } = useApp()
+interface TopBarProps {
+  compact: boolean
+  onToggleSidebar: () => void
+  route: RouteId
+  resolvedTheme: AppApi['resolvedTheme']
+  setTheme: AppApi['setTheme']
+  setCommandOpen: AppApi['setCommandOpen']
+  toast: AppApi['toast']
+}
+
+const TopBar = memo(function TopBar({
+  compact,
+  onToggleSidebar,
+  route,
+  resolvedTheme,
+  setTheme,
+  setCommandOpen,
+  toast,
+}: TopBarProps) {
   const meta = ROUTE_META[route]
   const crumbs = meta.breadcrumb ?? (meta.group === meta.label ? [meta.label] : [meta.group, meta.label])
 
@@ -354,7 +404,7 @@ function TopBar({ compact, onToggleSidebar }: { compact: boolean; onToggleSideba
       </div>
     </header>
   )
-}
+})
 
 /* --------------------------------------------------------------------------
    Command palette — Ctrl K
@@ -578,11 +628,20 @@ function useSidebarCompact() {
   }, [])
 
   const compact = manualCompact ?? narrow
-  return { compact, toggle: () => setManualCompact(!compact) }
+  const toggle = useCallback(() => setManualCompact((prev) => !(prev ?? narrow)), [narrow])
+  return { compact, toggle }
 }
 
-export function AppShell({ children }: { children: ReactNode }) {
-  const { route, toast, navigate } = useApp()
+/**
+ * 壳层主体：只有这里订阅 AppContext；AppShell 根节点本身不订阅，
+ * 因此 Toast/引擎抽屉等 context 变化不会带动整个外壳树重渲染。
+ */
+function ShellBody({ children }: { children: ReactNode }) {
+  const { route, config, navigate, updateConfig, toast, resolvedTheme, setTheme, setCommandOpen } = useApp()
+  const routing = useRouting()
+  // 路由内容兜底：transition 被更高优先级更新打断时，deferredRoute 保留上一帧，
+  // 避免主内容与侧栏/顶栏出现半渲染状态（页面渲染本身不阻塞）。
+  const deferredRoute = useDeferredValue(route)
   const { compact: sidebarCompact, toggle: toggleSidebar } = useSidebarCompact()
   useEffect(() => {
     document.getElementById('ut-main')?.scrollTo({ top: 0 })
@@ -618,16 +677,46 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [navigate, toast])
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-canvas font-sans text-ink antialiased">
-      <Sidebar compact={sidebarCompact} />
+    <>
+      <Sidebar
+        compact={sidebarCompact}
+        route={route}
+        pluginStates={config.pluginStates}
+        pluginTrustMode={config.pluginTrustMode}
+        sidebarCollapsed={config.sidebarCollapsed}
+        navigate={navigate}
+        updateConfig={updateConfig}
+      />
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar compact={sidebarCompact} onToggleSidebar={toggleSidebar} />
-        <main id="ut-main" className="ut-main-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
+        <TopBar
+          compact={sidebarCompact}
+          onToggleSidebar={toggleSidebar}
+          route={route}
+          resolvedTheme={resolvedTheme}
+          setTheme={setTheme}
+          setCommandOpen={setCommandOpen}
+          toast={toast}
+        />
+        <main
+          id="ut-main"
+          className="ut-main-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
+          aria-busy={routing || deferredRoute !== route}
+          data-routing={routing ? 'true' : 'false'}
+          data-route-pending={deferredRoute !== route ? 'true' : 'false'}
+        >
           <div key={route} className="ut-fade-up mx-auto w-full min-w-0 max-w-[1280px] px-8 pb-16 pt-7">
             {children}
           </div>
         </main>
       </div>
+    </>
+  )
+}
+
+export function AppShell({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex h-full w-full overflow-hidden bg-canvas font-sans text-ink antialiased">
+      <ShellBody>{children}</ShellBody>
       <CommandPalette />
       <ToastHost />
       <EngineSettingsDrawer />

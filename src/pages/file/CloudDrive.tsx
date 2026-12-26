@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
+  BookOpen,
+  ChevronDown,
   ChevronRight,
   Cloud,
   CloudUpload,
@@ -14,7 +17,9 @@ import {
   Folder,
   FolderOpen,
   HardDrive,
+  KeyRound,
   Link2,
+  Loader2,
   Pencil,
   Play,
   Plus,
@@ -30,6 +35,7 @@ import {
   Badge,
   Button,
   Card,
+  Drawer,
   Field,
   Input,
   Modal,
@@ -38,6 +44,7 @@ import {
   Select,
   StatusDot,
   Switch,
+  Tabs,
   Textarea,
   cn,
 } from '../../components/ui'
@@ -168,7 +175,7 @@ const DRIVER_SHORTCUTS: DriverShortcut[] = [
   { key: 'webdav', label: 'WebDAV', driver: 'WebDav', hint: '通用协议', mountPath: '/WebDAV' },
   { key: 'smb', label: 'SMB', driver: 'SMB', hint: '局域网共享', mountPath: '/SMB' },
   { key: 's3', label: 'S3', driver: 'S3', hint: '对象存储', mountPath: '/S3' },
-  { key: 'local', label: '本地存储', driver: 'Local', hint: '本机磁盘目录', mountPath: '/本地资料' },
+  { key: 'local', label: '本地目录', driver: 'Local', hint: '本机磁盘目录', mountPath: '/本地资料' },
 ]
 
 const DRIVER_LABELS: Record<string, string> = {
@@ -179,7 +186,7 @@ const DRIVER_LABELS: Record<string, string> = {
   WebDav: 'WebDAV',
   SMB: 'SMB',
   S3: 'S3',
-  Local: '本地存储',
+  Local: '本地目录',
 }
 
 const FIELD_LABELS: Record<string, string> = {
@@ -230,6 +237,381 @@ const PROVIDER_DRIVER: Record<MountProvider, string> = {
 }
 
 const WEBDAV_ADDRESS = 'http://127.0.0.1:5244'
+const OPENLIST_STORAGE_CONSOLE = 'http://127.0.0.1:5244/@manage/storages'
+const OPENLIST_DRIVER_DOCS = 'https://docs.oplist.org/guide/drivers/'
+
+type TutorialKey = 'aliyun' | 'baidu' | 'quark' | 'onedrive' | 'webdav' | 'local' | 'other'
+
+interface TutorialStep {
+  title: string
+  detail: string
+}
+
+interface TutorialAction {
+  label: string
+  href?: string
+  kind?: 'folder'
+}
+
+interface DriverTutorial {
+  key: TutorialKey
+  tabLabel: string
+  label: string
+  badge: string
+  summary: string
+  mountPlaceholder: string
+  steps: TutorialStep[]
+  tips: string[]
+  warning?: string
+  actions: TutorialAction[]
+  docUrl: string
+  docLabel: string
+}
+
+const DRIVER_TUTORIALS: Record<TutorialKey, DriverTutorial> = {
+  aliyun: {
+    key: 'aliyun',
+    tabLabel: '阿里云盘',
+    label: '阿里云盘 Open',
+    badge: 'OAuth 扫码',
+    summary: '通过阿里云盘开放平台扫码授权，拿到 refresh_token 后即可挂载全盘或指定目录。',
+    mountPlaceholder: '/阿里云盘',
+    steps: [
+      {
+        title: '扫码授权',
+        detail: '打开阿里云盘开放平台，用阿里云盘 App 扫码登录并确认授权，得到 refresh_token（一长串字符，不要带引号或空格）。',
+      },
+      {
+        title: '填写 refresh_token',
+        detail: '把 refresh_token 粘贴到左侧「Refresh Token」输入框；授权过期后需要重新扫码获取。',
+      },
+      {
+        title: '按需指定根目录',
+        detail: '浏览器打开阿里云盘网页版并进入目标目录，地址栏 /folder/ 后面那段就是 root_folder_id；不填或保持 root 即挂载整个网盘。',
+      },
+    ],
+    tips: ['root_folder_id 保持默认 root 即挂载全盘。', '挂载路径填 /阿里云盘，保存时会自动补齐前导 /。'],
+    warning: 'refresh_token 只保存在本机 OpenList 配置中，请勿粘贴到聊天或截图分享。',
+    actions: [{ label: '打开阿里云盘开放平台（扫码授权）', href: 'https://open.aliyundrive.com/' }],
+    docUrl: 'https://docs.oplist.org/guide/drivers/aliyundrive_open.html',
+    docLabel: '阿里云盘 Open 官方文档',
+  },
+  baidu: {
+    key: 'baidu',
+    tabLabel: '百度网盘',
+    label: '百度网盘',
+    badge: 'OAuth / Cookie',
+    summary: '推荐 OAuth 获取 refresh_token；也可以用含 BDUSS 的网页版 Cookie。',
+    mountPlaceholder: '/百度网盘',
+    steps: [
+      {
+        title: 'OAuth 获取 refresh_token',
+        detail: '在 OpenList 后台「存储 → 添加」选择百度网盘，按提示进入百度 OAuth 授权页，登录后复制 refresh_token。',
+      },
+      {
+        title: 'Cookie 方式（可选）',
+        detail: '登录百度网盘网页版 → F12 → Network → 刷新页面 → 复制任一请求头里的完整 Cookie，必须包含 BDUSS。',
+      },
+      {
+        title: '根路径与下载差异',
+        detail: '根路径默认 /，保持默认即挂载全盘。百度下载接口受 PCS 限速影响，大文件建议在高级选项配置下载代理地址。',
+      },
+    ],
+    tips: ['百度网盘第三方客户端普遍限速，下载体验取决于账号与代理。', '切换账号后 refresh_token 与 Cookie 会同时失效，需要重新获取。'],
+    actions: [{ label: '查看百度网盘官方文档', href: 'https://docs.oplist.org/guide/drivers/baidu_netdisk.html' }],
+    docUrl: 'https://docs.oplist.org/guide/drivers/baidu_netdisk.html',
+    docLabel: '百度网盘官方文档',
+  },
+  quark: {
+    key: 'quark',
+    tabLabel: '夸克 · UC',
+    label: '夸克 / UC 网盘',
+    badge: 'Cookie 授权',
+    summary: '夸克与 UC 共用一套 Cookie 取法，三步就能拿到网页版凭证。',
+    mountPlaceholder: '/夸克网盘',
+    steps: [
+      {
+        title: '登录网页版',
+        detail: '在浏览器打开夸克网盘（或 UC 网盘）网页版并完成手机号 / 扫码登录。',
+      },
+      {
+        title: '打开开发者工具',
+        detail: '按 F12 打开开发者工具，切到 Network（网络）面板，然后刷新页面。',
+      },
+      {
+        title: '复制请求头 Cookie',
+        detail: '点开任意一条请求，在 Request Headers 里找到 Cookie，整段复制到左侧「Cookie」输入框。',
+      },
+    ],
+    tips: ['root_folder_id 填 0 表示根目录，保持默认 0 即挂载全盘。', 'Cookie 有时效，失效后重新执行上面三步即可。'],
+    warning: '夸克 / UC 的 Cookie 等同登录凭证，不要发给他人。',
+    actions: [{ label: '查看夸克网盘官方文档', href: 'https://docs.oplist.org/guide/drivers/quark.html' }],
+    docUrl: 'https://docs.oplist.org/guide/drivers/quark.html',
+    docLabel: '夸克网盘官方文档',
+  },
+  onedrive: {
+    key: 'onedrive',
+    tabLabel: 'OneDrive',
+    label: 'OneDrive',
+    badge: 'Microsoft OAuth',
+    summary: '通过 OpenList OAuth 辅助工具授权，注意区分国际版与世纪互联。',
+    mountPlaceholder: '/OneDrive',
+    steps: [
+      {
+        title: '打开 OAuth 辅助工具',
+        detail: '在 OpenList 后台「存储 → 添加」选择 OneDrive，点击 OAuth 授权入口，或打开 OpenList OAuth 辅助工具。',
+      },
+      {
+        title: '选择账号类型',
+        detail: '国际版直接登录 Microsoft 账号；世纪互联（21Vianet）请在辅助工具里选择「世纪互联」再登录，两者授权端点不同。',
+      },
+      {
+        title: '复制 refresh_token',
+        detail: '授权完成后复制 refresh_token；如果要挂载 SharePoint 站点，再打开左侧「SharePoint 站点」开关。',
+      },
+    ],
+    tips: ['国际版与世纪互联的 token 不能混用，选错会提示 invalid refresh_token。', '组织账号可能要求管理员同意权限，个人账号一般可直接授权。'],
+    actions: [{ label: '打开 OpenList OAuth 辅助工具', href: 'https://docs.oplist.org/guide/drivers/onedrive.html' }],
+    docUrl: 'https://docs.oplist.org/guide/drivers/onedrive.html',
+    docLabel: 'OneDrive 官方文档',
+  },
+  webdav: {
+    key: 'webdav',
+    tabLabel: 'WebDAV',
+    label: 'WebDAV',
+    badge: '通用协议',
+    summary: '坚果云、群晖等标准 WebDAV 服务都可以直接接入。',
+    mountPlaceholder: '/WebDAV',
+    steps: [
+      {
+        title: '坚果云',
+        detail: '打开「账户设置 → 安全选项 → 第三方应用管理」，添加应用后得到应用密码；URL 形如 https://dav.jianguoyun.com/dav/。',
+      },
+      {
+        title: '群晖 NAS',
+        detail: '在「套件中心 → WebDAV Server」启用服务；URL 形如 http://192.168.1.10:5005/（HTTPS 端口 5006）。',
+      },
+      {
+        title: '填写账号密码',
+        detail: '用户名 / 密码填服务方账号；坚果云必须使用应用密码，不能用登录密码。',
+      },
+    ],
+    tips: ['坚果云地址末尾必须带 /dav/，否则会 404。', '群晖若启用了两步验证，需要在账户里单独生成应用密码。'],
+    warning: '坚果云必须使用「应用密码」，直接填登录密码会返回 401。',
+    actions: [],
+    docUrl: 'https://docs.oplist.org/guide/drivers/webdav.html',
+    docLabel: 'WebDAV 官方文档',
+  },
+  local: {
+    key: 'local',
+    tabLabel: '本地目录',
+    label: '本地目录',
+    badge: '本机磁盘',
+    summary: '把本机文件夹挂载进 OpenList，像浏览网盘一样浏览本地磁盘。',
+    mountPlaceholder: '/本地资料',
+    steps: [
+      {
+        title: '选择文件夹',
+        detail: '点下方或左侧「选择文件夹」，调用系统目录选择器，选中本机目录（例如 D:\\Media）。',
+      },
+      {
+        title: '确认挂载路径',
+        detail: '挂载路径填 /本地资料 这类虚拟路径；OpenList 只代理该目录，不会复制文件。',
+      },
+      {
+        title: '按需只读',
+        detail: '如果只想浏览不想修改，请把目录权限设为只读后再挂载。',
+      },
+    ],
+    tips: ['路径支持中文，但建议避免超长目录。', '系统目录选择器返回的绝对路径会直接填入「本地目录」字段。'],
+    actions: [{ label: '选择文件夹', kind: 'folder' }],
+    docUrl: 'https://docs.oplist.org/guide/drivers/local.html',
+    docLabel: '本地存储官方文档',
+  },
+  other: {
+    key: 'other',
+    tabLabel: '其他网盘',
+    label: '其他 OpenList 驱动',
+    badge: '更多驱动',
+    summary: '115、123、PikPak 等驱动没有快捷卡，但都能在 OpenList 全量驱动里找到。',
+    mountPlaceholder: '/我的网盘',
+    steps: [
+      {
+        title: '115 网盘',
+        detail: '在 OpenList 后台「存储 → 添加」搜索 115，按文档填写 Cookie 或开放平台凭证。',
+      },
+      {
+        title: '123 云盘',
+        detail: '搜索 123 云盘驱动，使用账号密码或 Token 授权；直链需要在后台开启对应下载接口。',
+      },
+      {
+        title: 'PikPak',
+        detail: '搜索 PikPak 驱动，填写账号密码；部分网络环境需要先给 OpenList 配置代理。',
+      },
+    ],
+    tips: ['所有 OpenList 内置驱动都可以在「全量驱动」搜索框里按驱动名找到。', '新驱动接入前建议先在浏览器打开 OpenList 后台确认能正常列出目录。'],
+    actions: [],
+    docUrl: OPENLIST_DRIVER_DOCS,
+    docLabel: 'OpenList 官方驱动文档',
+  },
+}
+
+const ROOT_FIELD_NAMES = new Set(['root_folder_id', 'root_folder_path', 'root_path', 'root_folder'])
+
+const DRIVER_FIELD_DEFAULTS: Record<string, Record<string, string>> = {
+  AliyundriveOpen: { root_folder_id: 'root' },
+  Quark: { root_folder_id: '0' },
+  UC: { root_folder_id: '0' },
+  BaiduNetdisk: { root_folder_path: '/' },
+  Onedrive: { root_folder_path: '/' },
+}
+
+function tutorialKeyForDriver(driver?: string): TutorialKey {
+  const normalized = (driver ?? '').toLowerCase()
+  if (normalized.includes('aliyun')) return 'aliyun'
+  if (normalized.includes('baidu')) return 'baidu'
+  if (normalized.includes('quark') || normalized === 'uc' || normalized.endsWith('uc')) return 'quark'
+  if (normalized.includes('onedrive')) return 'onedrive'
+  if (normalized.includes('webdav')) return 'webdav'
+  if (normalized.includes('local')) return 'local'
+  return 'other'
+}
+
+function tutorialForDriver(driver?: string): DriverTutorial {
+  return DRIVER_TUTORIALS[tutorialKeyForDriver(driver)]
+}
+
+function normalizeMountPath(value: string): string {
+  const normalized = value.trim().replace(/\\/g, '/')
+  if (!normalized) return ''
+  const collapsed = normalized.replace(/\/{2,}/g, '/')
+  return collapsed.startsWith('/') ? collapsed : `/${collapsed}`
+}
+
+function mountPathIssue(value: string, mounts: Mount[], editingId?: string): string | null {
+  const normalized = normalizeMountPath(value)
+  if (!normalized) return null
+  const conflict = mounts.find(
+    (mount) => mount.id !== editingId && normalizeMountPath(mount.mountPath ?? '') === normalized,
+  )
+  return conflict ? `挂载路径冲突：${normalized} 已被「${conflict.name}」占用，请换一个路径。` : null
+}
+
+function credentialFieldIssue(field: OpenListDriverField, value: DriverFormValue, driver?: string): string | null {
+  if (field.name !== 'refresh_token' && field.name !== 'cookie') return null
+  const text = String(value ?? '').trim()
+  if (!text) return null
+  if (/invalid|expired|过期|失效/i.test(text)) {
+    return field.name === 'refresh_token'
+      ? 'Refresh Token 无效或已过期，请重新完成 OAuth 授权。'
+      : 'Cookie 已失效，请重新登录网页版后复制完整 Cookie。'
+  }
+  if (
+    field.name === 'cookie' &&
+    /baidu/i.test(driver ?? '') &&
+    /bduss/i.test(text) === false &&
+    text.length > 30
+  ) {
+    return '百度网盘 Cookie 必须包含 BDUSS；请复制完整请求头 Cookie。'
+  }
+  return null
+}
+
+interface LocalizedMountError {
+  title: string
+  hint: string
+  raw: string
+}
+
+function localizeMountError(raw: string, context?: { mountPath?: string }): LocalizedMountError {
+  const lower = raw.toLowerCase()
+  const path = context?.mountPath ? normalizeMountPath(context.mountPath) : ''
+  if (/invalid[_ ]?refresh[_ ]?token|invalid_grant|refresh token.*(invalid|expired)/i.test(lower)) {
+    return {
+      title: 'Refresh Token 无效或已过期',
+      hint: '请重新完成 OAuth 授权后复制新的 refresh_token，注意不要带引号、空格或换行。',
+      raw,
+    }
+  }
+  if (/cookie/.test(lower) && /(invalid|expired|失效|过期|bduss)/i.test(lower)) {
+    return {
+      title: 'Cookie 已失效或缺少关键字段',
+      hint: '请重新登录网页版，按 F12 → Network → 刷新页面，复制请求头里的完整 Cookie（百度需包含 BDUSS）。',
+      raw,
+    }
+  }
+  if (/mount[_ ]?path/.test(lower) && /(conflict|exist|duplicate|already|occupied)/i.test(lower)) {
+    return {
+      title: '挂载路径冲突',
+      hint: path
+        ? `路径 ${path} 已被其他挂载占用，请换成 ${path}-2 这类不重复的路径。`
+        : '该挂载路径已被其他挂载占用，请换一个不重复的路径。',
+      raw,
+    }
+  }
+  if (
+    /openlist/.test(lower) &&
+    /(not running|not started|unavailable|connection refused|econnrefused|127\.0\.0\.1:5244)/i.test(lower)
+  ) {
+    return {
+      title: 'OpenList 服务未运行或无法连接',
+      hint: '请先在页面顶部启动 OpenList，确认 127.0.0.1:5244 可以访问后再保存挂载。',
+      raw,
+    }
+  }
+  if (/401|unauthorized/.test(lower)) {
+    return {
+      title: '授权被拒绝（401）',
+      hint: '凭证可能已过期，请重新获取 refresh_token 或 Cookie；如果 OpenList 管理密码刚变更，请重启服务后再试。',
+      raw,
+    }
+  }
+  if (/(timeout|timed out|超时)/i.test(lower)) {
+    return {
+      title: '连接超时',
+      hint: '请检查网络、代理设置和网盘地址；确认 OpenList 自身能打开对应网盘后再保存。',
+      raw,
+    }
+  }
+  return {
+    title: '保存挂载失败',
+    hint: '请检查驱动参数是否完整；下方可展开原始错误摘要，或查看 OpenList 日志定位。',
+    raw,
+  }
+}
+
+/**
+ * Modal 通过 portal 挂到 body，不在 #ut-main 的容器查询作用域内，
+ * 所以这里直接测量主内容容器宽度，确保分屏 / 760px 窗口下和页面其它区域同步折叠。
+ */
+function useMainContainerNarrow(breakpoint = 760): boolean {
+  const [narrow, setNarrow] = useState(false)
+  useEffect(() => {
+    const read = () => {
+      const container = document.getElementById('ut-main')
+      const width = container ? container.clientWidth : window.innerWidth
+      setNarrow(width < breakpoint)
+    }
+    read()
+    const container = document.getElementById('ut-main')
+    if (!container) {
+      window.addEventListener('resize', read)
+      return () => window.removeEventListener('resize', read)
+    }
+    const observer = new ResizeObserver(read)
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [breakpoint])
+  return narrow
+}
+
+function openExternal(url: string) {
+  try {
+    window.open(url, '_blank', 'noopener,noreferrer')
+  } catch {
+    /* 浏览器拦截弹窗时静默失败，页面仍展示可复制的地址 */
+  }
+}
 
 function fmtCapacity(gb: number): string {
   if (!Number.isFinite(gb)) return '—'
@@ -367,15 +749,20 @@ function buildDriverFormValues(
   const raw = isRecord(storage?.raw) ? storage.raw : {}
   const addition = storageAddition(storage)
   const values: Record<string, DriverFormValue> = {}
+  const tutorial = tutorialForDriver(info.driver)
+  const overrides = DRIVER_FIELD_DEFAULTS[info.driver] ?? {}
   for (const field of info.fields) {
     let value = defaultDriverFieldValue(field)
+    if (!storage && overrides[field.name] !== undefined && String(field.default).trim() === '') {
+      value = overrides[field.name]
+    }
     if (storage) {
       const source = field.group === 'additional' ? addition[field.name] : raw[field.name]
       if (source !== undefined && source !== null) {
         value = coerceDriverFieldValue(field, source)
       }
     } else if (field.name === 'mount_path' && !field.default) {
-      value = `/${shortcutLabel || driverDisplayName(info)}`
+      value = tutorial.mountPlaceholder || `/${shortcutLabel || driverDisplayName(info)}`
     } else if (field.name === 'remark' && !field.default) {
       value = shortcutLabel || driverDisplayName(info)
     }
@@ -471,6 +858,129 @@ function FileGlyph({ node }: { node: FileNode }) {
   return <File className="h-4 w-4" />
 }
 
+function CredentialTutorialBody({
+  tutorial,
+  localPath,
+  onPickFolder,
+  onOpenConsole,
+  showOtherDrives = true,
+}: {
+  tutorial: DriverTutorial
+  localPath?: string
+  onPickFolder?: () => void
+  onOpenConsole: () => void
+  showOtherDrives?: boolean
+}) {
+  return (
+    <div className="space-y-3" data-testid="cloud-tutorial-content" data-tutorial-key={tutorial.key}>
+      <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-[13.5px] font-medium text-ink">{tutorial.label}</h3>
+          <Badge tone="outline">{tutorial.badge}</Badge>
+        </div>
+        <p className="mt-1 text-[12px] leading-relaxed text-muted">{tutorial.summary}</p>
+      </div>
+
+      {tutorial.actions.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {tutorial.actions.map((action) => (
+            <Button
+              key={action.label}
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                if (action.kind === 'folder') {
+                  onPickFolder?.()
+                } else if (action.href) {
+                  openExternal(action.href)
+                }
+              }}
+            >
+              {action.kind === 'folder' ? <FolderOpen className="h-3.5 w-3.5" /> : <ExternalLink className="h-3.5 w-3.5" />}
+              {action.label}
+            </Button>
+          ))}
+        </div>
+      )}
+
+      {localPath && (
+        <p className="break-all rounded-md bg-surface-soft px-2.5 py-1.5 font-mono text-[11px] text-muted">
+          已选择：{localPath}
+        </p>
+      )}
+
+      <ol className="space-y-3">
+        {tutorial.steps.map((step, index) => (
+          <li key={step.title} className="flex gap-2.5">
+            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface-cream-strong text-[11px] font-medium text-ink">
+              {index + 1}
+            </span>
+            <div className="min-w-0">
+              <p className="text-[12.5px] font-medium text-ink">{step.title}</p>
+              <p className="mt-0.5 text-[11.8px] leading-relaxed text-muted">{step.detail}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+
+      {tutorial.warning && (
+        <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+          <p className="text-[11.5px] leading-relaxed text-ink">{tutorial.warning}</p>
+        </div>
+      )}
+
+      <div className="rounded-md bg-surface-soft px-3 py-2.5">
+        <div className="text-[11.5px] font-medium text-ink">小提示</div>
+        <ul className="mt-1 space-y-1">
+          {tutorial.tips.map((tip) => (
+            <li key={tip} className="flex gap-1.5 text-[11.5px] leading-relaxed text-muted">
+              <span className="text-muted-soft">·</span>
+              <span className="min-w-0">{tip}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => openExternal(tutorial.docUrl)}
+        className="inline-flex items-center gap-1 text-[11.5px] text-primary hover:underline"
+      >
+        <ExternalLink className="h-3 w-3" />
+        {tutorial.docLabel}
+      </button>
+
+      {showOtherDrives && (
+        <div className="rounded-md border border-dashed border-hairline px-3 py-2.5" data-testid="cloud-tutorial-others">
+          <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink">
+            <KeyRound className="h-3.5 w-3.5 text-muted" />
+            配置其他网盘
+          </div>
+          <p className="mt-1 text-[11.5px] leading-relaxed text-muted">
+            115 / 123 / PikPak 等没有快捷入口的驱动，请在 OpenList 后台「存储 → 添加」中按驱动名搜索。
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={onOpenConsole}>
+              <ExternalLink className="h-3.5 w-3.5" />
+              打开 OpenList 后台存储页
+            </Button>
+            <button
+              type="button"
+              onClick={() => openExternal(OPENLIST_DRIVER_DOCS)}
+              className="inline-flex items-center gap-1 text-[11.5px] text-primary hover:underline"
+            >
+              <ExternalLink className="h-3 w-3" />
+              官方驱动文档
+            </button>
+          </div>
+          <p className="mt-1.5 break-all font-mono text-[10.5px] text-muted-soft">{OPENLIST_STORAGE_CONSOLE}</p>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function CloudDrive() {
   const realMode = isTauri()
   const { toast } = useApp()
@@ -490,7 +1000,12 @@ export function CloudDrive() {
   const [fieldValues, setFieldValues] = useState<Record<string, DriverFormValue>>({})
   const [mountDisabled, setMountDisabled] = useState(false)
   const [formBusy, setFormBusy] = useState(false)
-  const [formError, setFormError] = useState<string | null>(null)
+  const [formError, setFormError] = useState<{ title: string; hint?: string; raw?: string } | null>(null)
+  const [tutorialOpen, setTutorialOpen] = useState(false)
+  const [tutorialTab, setTutorialTab] = useState<string>('aliyun')
+  const [showTutorialPanel, setShowTutorialPanel] = useState(true)
+  const [busyMountId, setBusyMountId] = useState<string | null>(null)
+  const [webdavBusy, setWebdavBusy] = useState(false)
   const [cloudState, setCloudState] = useState<CloudDriveState | null>(null)
   const [serverBusy, setServerBusy] = useState(false)
   const [realPath, setRealPath] = useState('')
@@ -500,6 +1015,7 @@ export function CloudDrive() {
   const [realReadOnly, setRealReadOnly] = useState(false)
   const [realLoading, setRealLoading] = useState(false)
   const loadSeq = useRef(0)
+  const narrowMain = useMainContainerNarrow()
 
   const mounts = realMode ? realMounts : demoMounts
 
@@ -508,6 +1024,10 @@ export function CloudDrive() {
   const selectedInfo = useMemo(
     () => drivers.find((driver) => driver.driver === selectedDriver),
     [drivers, selectedDriver],
+  )
+  const selectedTutorial = useMemo(
+    () => (selectedDriver ? tutorialForDriver(selectedDriver) : null),
+    [selectedDriver],
   )
 
   const filteredDrivers = useMemo(() => {
@@ -806,17 +1326,21 @@ export function CloudDrive() {
     setDriverQuery('')
     setFormError(null)
     setMountDisabled(false)
+    setShowTutorialPanel(true)
     setAddOpen(true)
     void loadDrivers()
   }
 
   const openEditDialog = (mount: Mount) => {
+    const driver = mount.storage?.driver ?? PROVIDER_DRIVER[mount.provider]
     setEditingMount(mount)
-    setSelectedDriver(mount.storage?.driver ?? PROVIDER_DRIVER[mount.provider])
+    setSelectedDriver(driver)
     setFieldValues({})
     setDriverQuery('')
     setFormError(null)
     setMountDisabled(Boolean(mount.disabled))
+    setShowTutorialPanel(true)
+    setTutorialTab(tutorialKeyForDriver(driver))
     setAddOpen(true)
     void loadDrivers()
   }
@@ -825,12 +1349,19 @@ export function CloudDrive() {
     setSelectedDriver(info.driver)
     setDriverQuery('')
     setFormError(null)
+    setTutorialTab(tutorialKeyForDriver(info.driver))
   }
 
   const chooseShortcut = (shortcut: DriverShortcut) => {
     setSelectedDriver(shortcut.driver)
     setDriverQuery('')
     setFormError(null)
+    setTutorialTab(tutorialKeyForDriver(shortcut.driver))
+  }
+
+  const openTutorial = (tab?: TutorialKey) => {
+    setTutorialTab(tab ?? (selectedDriver ? tutorialKeyForDriver(selectedDriver) : 'aliyun'))
+    setTutorialOpen(true)
   }
 
   const setDriverFieldValue = (field: OpenListDriverField, value: DriverFormValue) => {
@@ -856,23 +1387,51 @@ export function CloudDrive() {
 
   const handleDialogSubmit = async () => {
     if (!selectedInfo) {
-      setFormError('请先选择一个 OpenList 驱动')
+      setFormError({ title: '请先选择一个 OpenList 驱动', hint: '在常用网盘或全量驱动列表里选择一个驱动后再保存。' })
       return
     }
     for (const field of selectedInfo.fields) {
       if (!field.required || field.type === 'boolean') continue
       const value = fieldValues[driverFieldKey(field)]
       if (String(value ?? '').trim() === '') {
-        setFormError(`请填写「${driverFieldLabel(field)}」`)
+        setFormError({ title: `请填写「${driverFieldLabel(field)}」`, hint: '该字段是必填项，请先补全再提交。' })
         return
       }
     }
     const mountPathField = selectedInfo.fields.find((field) => field.name === 'mount_path')
-    const mountPath = mountPathField
-      ? String(fieldValues[driverFieldKey(mountPathField)] ?? '').trim()
-      : (editingMount?.mountPath ?? '').trim()
+    const mountPath = normalizeMountPath(
+      mountPathField
+        ? String(fieldValues[driverFieldKey(mountPathField)] ?? '').trim()
+        : (editingMount?.mountPath ?? '').trim(),
+    )
     if (!mountPath) {
-      setFormError('请填写「挂载路径」')
+      setFormError({ title: '请填写「挂载路径」', hint: '挂载路径必须以 / 开头，例如 /阿里云盘。' })
+      return
+    }
+    const failMount = (raw: string) => {
+      const localized = localizeMountError(raw, { mountPath })
+      console.error('[cloud-drive] 保存挂载失败：', raw)
+      setFormError(localized)
+      toast(localized.title, 'error')
+    }
+    if (realMode && cloudState && !cloudState.running) {
+      failMount('openlist not running: connection refused 127.0.0.1:5244')
+      return
+    }
+    const credentialProblem = selectedInfo.fields
+      .map((field) => {
+        const issue = credentialFieldIssue(field, fieldValues[driverFieldKey(field)], selectedInfo.driver)
+        if (!issue) return ''
+        return field.name === 'cookie' ? 'cookie expired or invalid' : 'invalid refresh_token'
+      })
+      .find(Boolean)
+    if (credentialProblem) {
+      failMount(credentialProblem)
+      return
+    }
+    const pathConflict = mountPathIssue(mountPath, mounts, editingMount?.id)
+    if (pathConflict) {
+      failMount(`mount_path conflict: ${mountPath} already exists`)
       return
     }
     setFormBusy(true)
@@ -884,6 +1443,7 @@ export function CloudDrive() {
         mountDisabled,
         editingMount?.storage,
       )
+      payload.mount_path = mountPath
       if (realMode) {
         const created = editingMount
           ? await bridge.cloud.storageUpdate(editingMount.id, payload)
@@ -948,15 +1508,16 @@ export function CloudDrive() {
       }
       setAddOpen(false)
     } catch (err) {
-      setFormError(String(err))
-      toast(`保存挂载失败：${String(err)}`, 'error')
+      failMount(String(err))
     } finally {
       setFormBusy(false)
     }
   }
 
   const toggleMountEnabled = async (mount: Mount) => {
+    if (busyMountId) return
     const enabled = Boolean(mount.disabled)
+    setBusyMountId(mount.id)
     try {
       if (realMode) {
         await bridge.cloud.storageSetEnabled(mount.id, enabled)
@@ -973,11 +1534,15 @@ export function CloudDrive() {
       toast(enabled ? `已启用挂载「${mount.name}」` : `已禁用挂载「${mount.name}」`, 'success')
     } catch (err) {
       toast(`切换挂载状态失败：${String(err)}`, 'error')
+    } finally {
+      setBusyMountId(null)
     }
   }
 
   const removeMount = async (mount: Mount) => {
     if (!window.confirm(`确定删除挂载「${mount.name}」？此操作不可恢复。`)) return
+    if (busyMountId) return
+    setBusyMountId(mount.id)
     try {
       if (realMode) {
         await bridge.cloud.storageDelete(mount.id)
@@ -989,21 +1554,56 @@ export function CloudDrive() {
       toast(`已删除挂载「${mount.name}」`, 'success')
     } catch (err) {
       toast(`删除挂载失败：${String(err)}`, 'error')
+    } finally {
+      setBusyMountId(null)
     }
   }
 
   const openConsole = () => {
     void bridge.cloud
       .openConsole()
-      .then(() => toast('已在浏览器打开 OpenList 本地控制台', 'success'))
+      .then(() => toast(`已打开 OpenList 后台存储页：${OPENLIST_STORAGE_CONSOLE}`, 'success'))
       .catch((err: unknown) => toast(`打开 OpenList 控制台失败：${String(err)}`, 'error'))
   }
+
+  const pickLocalFolder = () => {
+    const folderField = selectedInfo?.fields.find(
+      (field) => field.name === 'root_folder_path' || field.type === 'folder',
+    )
+    const current = folderField ? String(fieldValues[driverFieldKey(folderField)] ?? '') : ''
+    void bridge.app
+      .pickDirectory(current || undefined)
+      .then((picked) => {
+        if (!picked) return
+        if (folderField) {
+          setDriverFieldValue(folderField, picked)
+          toast('已填入本地目录', 'success')
+        } else {
+          toast(`已选择目录：${picked}，请手动填入驱动参数`, 'info')
+        }
+      })
+      .catch((err: unknown) => toast(`选择文件夹失败：${String(err)}`, 'error'))
+  }
+
+  const localFolderValue = (() => {
+    const folderField = selectedInfo?.fields.find(
+      (field) => field.name === 'root_folder_path' || field.type === 'folder',
+    )
+    return folderField ? String(fieldValues[driverFieldKey(folderField)] ?? '') : ''
+  })()
 
   const renderDriverField = (field: OpenListDriverField) => {
     const key = driverFieldKey(field)
     const value = fieldValues[key]
     const label = driverFieldLabel(field)
-    const hint = field.help || undefined
+    const tutorial = selectedTutorial ?? tutorialForDriver(selectedDriver)
+    const hint =
+      field.name === 'mount_path'
+        ? `以 / 开头，例如 ${tutorial.mountPlaceholder}；保存时自动补齐前导 /`
+        : ROOT_FIELD_NAMES.has(field.name)
+          ? `${field.help ? `${field.help} · ` : ''}保持默认即挂载全盘`
+          : field.help || undefined
+    const credentialIssue = credentialFieldIssue(field, value, selectedInfo?.driver)
     const inputId = `driver-field-${key.replace(/[:.]/g, '-')}`
     if (field.type === 'boolean') {
       return (
@@ -1028,6 +1628,7 @@ export function CloudDrive() {
         <Field key={key} label={label} hint={hint} htmlFor={inputId}>
           <Select
             id={inputId}
+            data-testid={`cloud-field-${field.name}`}
             value={currentValue}
             onChange={(event) => setDriverFieldValue(field, event.target.value)}
           >
@@ -1046,10 +1647,16 @@ export function CloudDrive() {
         <Field key={key} label={label} hint={hint} htmlFor={inputId}>
           <Textarea
             id={inputId}
+            data-testid={`cloud-field-${field.name}`}
             rows={3}
             value={String(value ?? '')}
             onChange={(event) => setDriverFieldValue(field, event.target.value)}
           />
+          {credentialIssue && (
+            <p className="text-[11.5px] text-error" data-testid={`cloud-field-issue-${field.name}`}>
+              {credentialIssue}
+            </p>
+          )}
         </Field>
       )
     }
@@ -1059,13 +1666,14 @@ export function CloudDrive() {
           <div className="flex items-center gap-2">
             <Input
               id={inputId}
+              data-testid={`cloud-field-${field.name}`}
               value={String(value ?? '')}
               onChange={(event) => setDriverFieldValue(field, event.target.value)}
               placeholder={field.type === 'folder' ? '例如：D:\\Media' : '选择或填写文件路径'}
               className="font-mono text-[13px]"
             />
             <Button variant="secondary" size="sm" onClick={() => pickDriverFieldPath(field)}>
-              {field.type === 'folder' ? '选择目录' : '选择文件'}
+              {field.type === 'folder' ? '选择文件夹' : '选择文件'}
             </Button>
           </div>
         </Field>
@@ -1081,6 +1689,7 @@ export function CloudDrive() {
       <Field key={key} label={label} hint={hint} htmlFor={inputId}>
         <Input
           id={inputId}
+          data-testid={`cloud-field-${field.name}`}
           type={inputType}
           value={String(value ?? '')}
           onChange={(event) =>
@@ -1091,8 +1700,18 @@ export function CloudDrive() {
                 : event.target.value,
             )
           }
-          placeholder={field.default || undefined}
+          onBlur={
+            field.name === 'mount_path'
+              ? () => setDriverFieldValue(field, normalizeMountPath(String(value ?? '')))
+              : undefined
+          }
+          placeholder={field.name === 'mount_path' ? tutorial.mountPlaceholder : field.default || undefined}
         />
+        {credentialIssue && (
+          <p className="text-[11.5px] text-error" data-testid={`cloud-field-issue-${field.name}`}>
+            {credentialIssue}
+          </p>
+        )}
       </Field>
     )
   }
@@ -1208,6 +1827,28 @@ export function CloudDrive() {
             </div>
 
             <div className="space-y-1.5">
+              {mounts.length === 0 && (
+                <div
+                  data-testid="cloud-mounts-empty"
+                  className="rounded-md border border-dashed border-hairline px-3 py-5 text-center"
+                >
+                  <BookOpen className="mx-auto h-5 w-5 text-muted-soft" />
+                  <p className="mt-2 text-[12.5px] font-medium text-ink">还没有挂载任何网盘</p>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-muted">
+                    先看一份图文教程，再添加第一个挂载；115 / 123 / PikPak 等驱动也能接入。
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                    <Button variant="secondary" size="sm" onClick={() => openTutorial('aliyun')} data-testid="cloud-tutorial-empty">
+                      <BookOpen className="h-3.5 w-3.5" />
+                      挂载教程
+                    </Button>
+                    <Button variant="primary" size="sm" onClick={openAddDialog}>
+                      <Plus className="h-3.5 w-3.5" />
+                      添加挂载
+                    </Button>
+                  </div>
+                </div>
+              )}
               {mounts.map((m) => {
                 const active = m.id === activeMount?.id
                 const pct = m.totalGB > 0 ? Math.min(100, Math.round((m.usedGB / m.totalGB) * 100)) : 0
@@ -1284,13 +1925,14 @@ export function CloudDrive() {
                         type="button"
                         title={m.disabled ? '启用挂载' : '禁用挂载'}
                         aria-label={m.disabled ? '启用挂载' : '禁用挂载'}
+                        disabled={busyMountId === m.id}
                         onClick={(event) => {
                           event.stopPropagation()
                           void toggleMountEnabled(m)
                         }}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-soft hover:text-ink"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-soft hover:text-ink disabled:pointer-events-none disabled:opacity-40"
                       >
-                        <Power className="h-3.5 w-3.5" />
+                        {busyMountId === m.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Power className="h-3.5 w-3.5" />}
                       </button>
                       <button
                         type="button"
@@ -1308,11 +1950,12 @@ export function CloudDrive() {
                         type="button"
                         title="删除挂载"
                         aria-label="删除挂载"
+                        disabled={busyMountId === m.id}
                         onClick={(event) => {
                           event.stopPropagation()
                           void removeMount(m)
                         }}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-soft hover:text-error"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-soft hover:text-error disabled:pointer-events-none disabled:opacity-40"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1509,8 +2152,10 @@ export function CloudDrive() {
                 </Badge>
                 <Switch
                   checked={webdavActive}
+                  disabled={webdavBusy}
                   onChange={(v) => {
                     if (realMode) {
+                      setWebdavBusy(true)
                       void bridge.cloud
                         .setWebdav(v)
                         .then((state) => {
@@ -1521,6 +2166,7 @@ export function CloudDrive() {
                           )
                         })
                         .catch((err: unknown) => toast(`WebDAV 切换失败：${String(err)}`, 'error'))
+                        .finally(() => setWebdavBusy(false))
                       return
                     }
                     setWebdavOn(v)
@@ -1580,9 +2226,31 @@ export function CloudDrive() {
             ? '修改 OpenList 存储配置，保存后立即生效。'
             : '选择常用网盘或搜索 OpenList 全量驱动，按驱动 schema 填写参数。'
         }
-        width={760}
+        width={1080}
         footer={
           <>
+            <div className="mr-auto flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted">
+              <span className="shrink-0">配置其他网盘</span>
+              <button
+                type="button"
+                onClick={openConsole}
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+                data-testid="cloud-open-storage-console"
+              >
+                <ExternalLink className="h-3 w-3" />
+                打开 OpenList 后台存储页
+              </button>
+              <span className="break-all font-mono text-[10.5px] text-muted-soft">{OPENLIST_STORAGE_CONSOLE}</span>
+              <span className="text-muted-soft">·</span>
+              <button
+                type="button"
+                onClick={() => openExternal(OPENLIST_DRIVER_DOCS)}
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+              >
+                <ExternalLink className="h-3 w-3" />
+                官方驱动文档
+              </button>
+            </div>
             <Button variant="secondary" disabled={formBusy} onClick={() => setAddOpen(false)}>
               取消
             </Button>
@@ -1590,8 +2258,9 @@ export function CloudDrive() {
               variant="primary"
               disabled={formBusy || !selectedInfo}
               onClick={() => void handleDialogSubmit()}
+              data-testid="cloud-mount-submit"
             >
-              <Plus className="h-4 w-4" />
+              {formBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
               {formBusy ? '保存中…' : editingMount ? '保存修改' : '添加挂载'}
             </Button>
           </>
@@ -1604,143 +2273,327 @@ export function CloudDrive() {
             </div>
           )}
 
-          {!editingMount && (
-            <>
-              <div>
-                <div className="type-caption-upper text-muted">常用网盘</div>
-                <div className="mt-2 grid grid-cols-4 gap-2">
-                  {DRIVER_SHORTCUTS.map((shortcut) => (
-                    <button
-                      key={shortcut.key}
-                      type="button"
-                      onClick={() => chooseShortcut(shortcut)}
-                      className={cn(
-                        'rounded-md border px-3 py-2 text-left transition-colors',
-                        selectedDriver === shortcut.driver
-                          ? 'border-primary bg-surface-soft'
-                          : 'border-hairline-soft bg-canvas hover:bg-surface-soft',
-                      )}
-                    >
-                      <span className="block truncate text-[12.5px] font-medium text-ink">
-                        {shortcut.label}
-                      </span>
-                      <span className="block truncate text-[10.5px] text-muted-soft">{shortcut.hint}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[12px] text-muted">选网盘 → 按右侧教程获取凭证 → 保存即可挂载</p>
+            <div className="flex flex-wrap items-center gap-2">
+              {!narrowMain && !showTutorialPanel && (
+                <Button variant="ghost" size="sm" onClick={() => setShowTutorialPanel(true)}>
+                  <BookOpen className="h-3.5 w-3.5" />
+                  展开获取凭证教程
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => openTutorial()}
+                data-testid="cloud-tutorial-button"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                挂载教程
+              </Button>
+            </div>
+          </div>
 
-              <div>
-                <Field
-                  label="全量驱动"
-                  htmlFor="driver-search"
-                  hint="搜索 OpenList 内置驱动，选中后按驱动 schema 动态渲染表单。"
-                >
-                  <Input
-                    id="driver-search"
-                    placeholder="搜索驱动名，例如 WebDav / S3 / AliyundriveOpen…"
-                    value={driverQuery}
-                    onChange={(event) => setDriverQuery(event.target.value)}
+          {narrowMain && (
+            <details
+              className="rounded-lg border border-hairline-soft bg-surface-soft"
+              data-testid="cloud-tutorial-accordion"
+              data-tutorial-key={selectedTutorial?.key ?? 'none'}
+            >
+              <summary className="cursor-pointer list-none px-4 py-3 text-[13px] font-medium text-ink">
+                <span className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2">
+                    <BookOpen className="h-4 w-4 text-muted" />
+                    获取凭证教程{selectedTutorial ? ` · ${selectedTutorial.label}` : ''}
+                  </span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-muted" />
+                </span>
+              </summary>
+              <div className="border-t border-hairline-soft px-4 py-4">
+                {selectedTutorial ? (
+                  <CredentialTutorialBody
+                    tutorial={selectedTutorial}
+                    localPath={localFolderValue}
+                    onPickFolder={pickLocalFolder}
+                    onOpenConsole={openConsole}
                   />
-                </Field>
-                {driversLoading ? (
-                  <div className="mt-2 text-[12px] text-muted">正在加载驱动列表…</div>
-                ) : driversError ? (
-                  <div className="mt-2 rounded-md border border-hairline bg-surface-soft px-3 py-2 text-[12px] text-error">
-                    {driversError}
-                    <div className="mt-1 text-muted">请确认 OpenList 服务已启动后重试。</div>
-                  </div>
                 ) : (
-                  <div className="mt-2 max-h-44 overflow-auto rounded-md border border-hairline-soft">
-                    {filteredDrivers.length === 0 ? (
-                      <div className="px-3 py-6 text-center text-[12px] text-muted">没有匹配的驱动</div>
-                    ) : (
-                      filteredDrivers.map((info) => (
-                        <button
-                          key={info.driver}
-                          type="button"
-                          onClick={() => chooseDriver(info)}
-                          className={cn(
-                            'flex w-full items-center gap-3 border-b border-hairline-soft px-3 py-2 text-left last:border-b-0 hover:bg-surface-soft',
-                            selectedDriver === info.driver && 'bg-surface-soft',
-                          )}
-                        >
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-[12.5px] text-ink">
-                              {driverDisplayName(info)}{' '}
-                              <span className="font-mono text-[10.5px] text-muted-soft">{info.driver}</span>
-                            </span>
-                            {info.description && (
-                              <span className="block truncate text-[10.5px] text-muted-soft">
-                                {info.description}
-                              </span>
-                            )}
-                          </span>
-                          {selectedDriver === info.driver && (
-                            <span className="shrink-0 text-[11px] text-primary">已选择</span>
-                          )}
-                        </button>
-                      ))
-                    )}
-                  </div>
+                  <p className="text-[12px] text-muted">先选择一个网盘，这里会显示对应的获取凭证教程。</p>
                 )}
               </div>
-            </>
+            </details>
           )}
 
-          {editingMount && selectedInfo && (
-            <div className="flex items-center gap-2 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2 text-[12.5px] text-ink">
-              <span className="text-muted">驱动</span>
-              <span className="font-medium">{driverDisplayName(selectedInfo)}</span>
-              <span className="font-mono text-[10.5px] text-muted-soft">{selectedInfo.driver}</span>
-              <span className="ml-auto text-[11px] text-muted-soft">已有挂载不允许修改驱动类型</span>
-            </div>
-          )}
+          <div
+            className={cn(
+              'grid items-start gap-5',
+              narrowMain ? 'grid-cols-1' : showTutorialPanel ? 'grid-cols-[minmax(0,1fr)_330px]' : 'grid-cols-1',
+            )}
+          >
+            <div className="min-w-0 space-y-4">
+              {!editingMount && (
+                <>
+                  <div>
+                    <div className="type-caption-upper text-muted">常用网盘</div>
+                    <div className="mt-2 grid grid-cols-4 gap-2">
+                      {DRIVER_SHORTCUTS.map((shortcut) => (
+                        <button
+                          key={shortcut.key}
+                          type="button"
+                          onClick={() => chooseShortcut(shortcut)}
+                          data-testid={`cloud-driver-${shortcut.key}`}
+                          className={cn(
+                            'rounded-md border px-3 py-2 text-left transition-colors',
+                            selectedDriver === shortcut.driver
+                              ? 'border-primary bg-surface-soft'
+                              : 'border-hairline-soft bg-canvas hover:bg-surface-soft',
+                          )}
+                        >
+                          <span className="block truncate text-[12.5px] font-medium text-ink">
+                            {shortcut.label}
+                          </span>
+                          <span className="block truncate text-[10.5px] text-muted-soft">{shortcut.hint}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-          {selectedInfo ? (
-            <>
-              {driverCoreFields.length > 0 && (
-                <div className="grid grid-cols-2 gap-3">{driverCoreFields.map(renderDriverField)}</div>
+                  <div>
+                    <Field
+                      label="全量驱动"
+                      htmlFor="driver-search"
+                      hint="搜索 OpenList 内置驱动，选中后按驱动 schema 动态渲染表单。"
+                    >
+                      <Input
+                        id="driver-search"
+                        placeholder="搜索驱动名，例如 WebDav / S3 / AliyundriveOpen…"
+                        value={driverQuery}
+                        onChange={(event) => setDriverQuery(event.target.value)}
+                      />
+                    </Field>
+                    {driversLoading ? (
+                      <div className="mt-2 text-[12px] text-muted">正在加载驱动列表…</div>
+                    ) : driversError ? (
+                      <div className="mt-2 rounded-md border border-hairline bg-surface-soft px-3 py-2 text-[12px] text-error">
+                        {driversError}
+                        <div className="mt-1 text-muted">请确认 OpenList 服务已启动后重试。</div>
+                      </div>
+                    ) : (
+                      <div className="mt-2 max-h-44 overflow-auto rounded-md border border-hairline-soft">
+                        {filteredDrivers.length === 0 ? (
+                          <div className="px-3 py-6 text-center text-[12px] text-muted">没有匹配的驱动</div>
+                        ) : (
+                          filteredDrivers.map((info) => (
+                            <button
+                              key={info.driver}
+                              type="button"
+                              onClick={() => chooseDriver(info)}
+                              className={cn(
+                                'flex w-full items-center gap-3 border-b border-hairline-soft px-3 py-2 text-left last:border-b-0 hover:bg-surface-soft',
+                                selectedDriver === info.driver && 'bg-surface-soft',
+                              )}
+                            >
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-[12.5px] text-ink">
+                                  {driverDisplayName(info)}{' '}
+                                  <span className="font-mono text-[10.5px] text-muted-soft">{info.driver}</span>
+                                </span>
+                                {info.description && (
+                                  <span className="block truncate text-[10.5px] text-muted-soft">
+                                    {info.description}
+                                  </span>
+                                )}
+                              </span>
+                              {selectedDriver === info.driver && (
+                                <span className="shrink-0 text-[11px] text-primary">已选择</span>
+                              )}
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
-              {driverAdditionalFields.length > 0 && (
-                <div className="space-y-3">
-                  <div className="type-caption-upper text-muted">驱动参数</div>
-                  {driverAdditionalFields.map(renderDriverField)}
+
+              {editingMount && selectedInfo && (
+                <div className="flex items-center gap-2 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2 text-[12.5px] text-ink">
+                  <span className="text-muted">驱动</span>
+                  <span className="font-medium">{driverDisplayName(selectedInfo)}</span>
+                  <span className="font-mono text-[10.5px] text-muted-soft">{selectedInfo.driver}</span>
+                  <span className="ml-auto text-[11px] text-muted-soft">已有挂载不允许修改驱动类型</span>
                 </div>
               )}
-              {driverAdvancedFields.length > 0 && (
-                <details className="rounded-md border border-hairline-soft px-3 py-2">
-                  <summary className="cursor-pointer text-[12.5px] text-muted">
-                    高级存储选项（{driverAdvancedFields.length}）
-                  </summary>
-                  <div className="mt-3 space-y-3">{driverAdvancedFields.map(renderDriverField)}</div>
-                </details>
+
+              {selectedInfo ? (
+                <>
+                  {driverCoreFields.length > 0 && (
+                    <div className="grid grid-cols-2 gap-3">{driverCoreFields.map(renderDriverField)}</div>
+                  )}
+                  {driverAdditionalFields.length > 0 && (
+                    <div className="space-y-3">
+                      <div className="type-caption-upper text-muted">驱动参数</div>
+                      {driverAdditionalFields.map(renderDriverField)}
+                    </div>
+                  )}
+                  {driverAdvancedFields.length > 0 && (
+                    <details className="rounded-md border border-hairline-soft px-3 py-2">
+                      <summary className="cursor-pointer text-[12.5px] text-muted">
+                        高级存储选项（{driverAdvancedFields.length}）
+                      </summary>
+                      <div className="mt-3 space-y-3">{driverAdvancedFields.map(renderDriverField)}</div>
+                    </details>
+                  )}
+                  <div className="flex items-center justify-between rounded-md border border-hairline-soft bg-surface-soft px-3 py-2.5">
+                    <div>
+                      <div className="text-[13px] text-ink">禁用挂载</div>
+                      <div className="text-[11.5px] text-muted-soft">
+                        禁用后该挂载不会出现在文件浏览器中，配置保留。
+                      </div>
+                    </div>
+                    <Switch checked={mountDisabled} onChange={setMountDisabled} label="禁用挂载" />
+                  </div>
+                </>
+              ) : (
+                !driversLoading && (
+                  <div className="rounded-md border border-dashed border-hairline px-3 py-6 text-center text-[12.5px] text-muted">
+                    请选择常用网盘快捷方式，或从上方全量驱动列表中选择一个驱动。
+                  </div>
+                )
               )}
-              <div className="flex items-center justify-between rounded-md border border-hairline-soft bg-surface-soft px-3 py-2.5">
-                <div>
-                  <div className="text-[13px] text-ink">禁用挂载</div>
-                  <div className="text-[11.5px] text-muted-soft">
-                    禁用后该挂载不会出现在文件浏览器中，配置保留。
+
+              {formError && (
+                <div
+                  className="rounded-md border border-error/40 bg-error/10 px-3 py-2.5 text-[12px]"
+                  data-testid="cloud-mount-error"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-error" />
+                    <div className="min-w-0">
+                      <p className="font-medium text-ink">{formError.title}</p>
+                      {formError.hint && <p className="mt-0.5 text-muted">{formError.hint}</p>}
+                      {formError.raw && (
+                        <details className="mt-1.5">
+                          <summary className="cursor-pointer text-[11px] text-muted-soft">查看原始错误摘要</summary>
+                          <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded bg-surface-soft p-2 font-mono text-[10.5px] text-muted">
+                            {formError.raw}
+                          </pre>
+                        </details>
+                      )}
+                    </div>
                   </div>
                 </div>
-                <Switch checked={mountDisabled} onChange={setMountDisabled} label="禁用挂载" />
-              </div>
-            </>
-          ) : (
-            !driversLoading && (
-              <div className="rounded-md border border-dashed border-hairline px-3 py-6 text-center text-[12.5px] text-muted">
-                请选择常用网盘快捷方式，或从上方全量驱动列表中选择一个驱动。
-              </div>
-            )
-          )}
-
-          {formError && (
-            <div className="whitespace-pre-wrap rounded-md border border-hairline bg-surface-soft px-3 py-2 text-[12px] text-error">
-              {formError}
+              )}
             </div>
-          )}
+
+            {!narrowMain && showTutorialPanel && (
+              <aside
+                className="min-w-0 rounded-lg border border-hairline-soft bg-surface-soft p-4"
+                data-testid="cloud-tutorial-panel"
+                data-tutorial-key={selectedTutorial?.key ?? 'none'}
+              >
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <BookOpen className="h-3.5 w-3.5 text-muted" />
+                    <h3 className="text-[12.5px] font-medium text-ink">获取凭证教程</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTutorialPanel(false)}
+                    aria-label="收起获取凭证教程"
+                    className="inline-flex items-center gap-1 text-[11.5px] text-muted hover:text-ink"
+                  >
+                    收起
+                    <ChevronDown className="h-3.5 w-3.5 rotate-90" />
+                  </button>
+                </div>
+                {selectedTutorial ? (
+                  <CredentialTutorialBody
+                    tutorial={selectedTutorial}
+                    localPath={localFolderValue}
+                    onPickFolder={pickLocalFolder}
+                    onOpenConsole={openConsole}
+                  />
+                ) : (
+                  <p className="text-[12px] text-muted">先选择一个网盘，这里会显示对应的获取凭证教程。</p>
+                )}
+              </aside>
+            )}
+          </div>
         </div>
       </Modal>
+
+      <Drawer
+        open={tutorialOpen}
+        onClose={() => setTutorialOpen(false)}
+        title="挂载教程"
+        subtitle="按网盘选择教程；所有凭证只保存在本机，不会上传。"
+        width={720}
+        testId="cloud-tutorial-drawer"
+        footer={
+          <>
+            <div className="mr-auto flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted">
+              <span className="shrink-0">配置其他网盘</span>
+              <button
+                type="button"
+                onClick={openConsole}
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+              >
+                <ExternalLink className="h-3 w-3" />
+                打开 OpenList 后台存储页
+              </button>
+              <span className="break-all font-mono text-[10.5px] text-muted-soft">{OPENLIST_STORAGE_CONSOLE}</span>
+              <span className="text-muted-soft">·</span>
+              <button
+                type="button"
+                onClick={() => openExternal(OPENLIST_DRIVER_DOCS)}
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+              >
+                <ExternalLink className="h-3 w-3" />
+                官方驱动文档
+              </button>
+            </div>
+            <Button variant="secondary" onClick={() => setTutorialOpen(false)}>
+              关闭
+            </Button>
+          </>
+        }
+      >
+        <Tabs
+          items={[
+            { id: 'all', label: '全部' },
+            ...Object.values(DRIVER_TUTORIALS).map((tutorial) => ({ id: tutorial.key, label: tutorial.tabLabel })),
+          ]}
+          value={tutorialTab}
+          onChange={setTutorialTab}
+        />
+        <div className="mt-4 space-y-4">
+          {tutorialTab === 'all' ? (
+            Object.values(DRIVER_TUTORIALS).map((tutorial) => (
+              <section
+                key={tutorial.key}
+                className="rounded-lg border border-hairline-soft bg-surface-soft p-4"
+                data-testid={`cloud-tutorial-section-${tutorial.key}`}
+              >
+                <CredentialTutorialBody
+                  tutorial={tutorial}
+                  localPath={tutorial.key === 'local' ? localFolderValue : ''}
+                  onPickFolder={pickLocalFolder}
+                  onOpenConsole={openConsole}
+                  showOtherDrives={tutorial.key === 'other'}
+                />
+              </section>
+            ))
+          ) : (
+            <CredentialTutorialBody
+              tutorial={DRIVER_TUTORIALS[tutorialTab as TutorialKey] ?? DRIVER_TUTORIALS.other}
+              localPath={tutorialTab === 'local' ? localFolderValue : ''}
+              onPickFolder={pickLocalFolder}
+              onOpenConsole={openConsole}
+            />
+          )}
+        </div>
+      </Drawer>
     </>
   )
 }

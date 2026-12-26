@@ -2,6 +2,7 @@
 //! Phase 1.5: interaction/experience foundation. Business engines stay in Phase 2.
 
 pub mod app_state;
+pub mod async_util;
 pub mod bookmarks;
 pub mod campus_auth;
 pub mod clipboard;
