@@ -18,11 +18,18 @@ import {
 import { Badge, Button, Card, IconTile, Input, Kbd, PageHeader, SectionHeading, Switch, cn } from '../../components/ui'
 import { PathField } from '../../components/PathField'
 import { DEFAULT_GREETING, useApp, type ThemeSetting } from '../../lib/app-context'
+import { bridge } from '../../lib/bridge'
 import { ZOOM_LEVELS, type PluginTrustMode } from '../../lib/app-config'
 import { SpikeMark } from '../../components/AppShell'
 import { TrayMenuConfigurator } from '../../components/TrayMenuConfigurator'
 
 const DEFAULT_DATA_DIR = 'D:\\UsefulTool\\data'
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === 'string') return error
+  return String(error)
+}
 
 const THEME_OPTIONS: Array<{
   id: ThemeSetting
@@ -162,6 +169,8 @@ function ToggleRow({
 export function Settings() {
   const { theme, resolvedTheme, setTheme, greeting, setGreeting, toast, config, updateConfig, setZoomPercent } = useApp()
   const [dataDir, setDataDir] = useState(DEFAULT_DATA_DIR)
+  const [configTask, setConfigTask] = useState<'export' | 'import' | null>(null)
+  const [lastExportPath, setLastExportPath] = useState('')
 
   const pickTheme = (next: ThemeSetting) => {
     if (next === theme) return
@@ -195,6 +204,42 @@ export function Settings() {
     }))
     setDataDir(DEFAULT_DATA_DIR)
     toast('已恢复默认设置（主题：浅色）', 'success')
+  }
+
+  const exportConfigSnapshot = async () => {
+    if (configTask) return
+    setConfigTask('export')
+    try {
+      const path = await bridge.config.exportSafe()
+      setLastExportPath(path)
+      toast(`已导出配置快照：${path}`, 'success')
+    } catch (error) {
+      toast(`导出失败：${describeError(error)}`, 'error')
+    } finally {
+      setConfigTask(null)
+    }
+  }
+
+  const importConfigSnapshot = async () => {
+    if (configTask) return
+    setConfigTask('import')
+    try {
+      const picked = await bridge.app.pickFiles({
+        filters: [{ name: 'JSON 配置快照', extensions: ['json'] }],
+        multiple: false,
+        title: '选择配置快照',
+      })
+      const path = picked[0]
+      if (!path) return
+      const summary = await bridge.config.importSafe(path)
+      const snapshot = await bridge.app.getSnapshot()
+      updateConfig(snapshot.config)
+      toast(summary, 'success')
+    } catch (error) {
+      toast(`导入失败：${describeError(error)}`, 'error')
+    } finally {
+      setConfigTask(null)
+    }
   }
 
   return (
@@ -337,6 +382,49 @@ export function Settings() {
               checked={config.showSplash}
               onChange={(value) => updateConfig((prev) => ({ ...prev, showSplash: value }))}
             />
+          </div>
+        </Panel>
+
+        {/* ---- safe config snapshot export / import ---- */}
+        <Panel
+          className="col-span-12 min-w-0"
+          title="配置备份与恢复"
+          description="导出一份脱敏快照，用于换机迁移或分享给其他 Useful Tool 用户。"
+          action={<ShieldCheck className="h-4 w-4 text-muted" strokeWidth={1.7} />}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="settings-config-export"
+              disabled={configTask !== null}
+              onClick={() => void exportConfigSnapshot()}
+            >
+              <Download className="h-3.5 w-3.5" />
+              {configTask === 'export' ? '导出中…' : '导出快照'}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="settings-config-import"
+              disabled={configTask !== null}
+              onClick={() => void importConfigSnapshot()}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              {configTask === 'import' ? '导入中…' : '导入快照'}
+            </Button>
+            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-soft" title={lastExportPath || undefined}>
+              {lastExportPath ? `最近导出：${lastExportPath}` : '默认导出到数据目录，导出后显示完整路径'}
+            </span>
+          </div>
+          <div className="mt-3 flex items-start gap-2.5 rounded-md bg-surface-soft px-3.5 py-2.5">
+            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-teal" strokeWidth={1.8} />
+            <p className="text-[12px] leading-[1.6] text-body">
+              <span className="font-medium text-ink">导出文件不含密码与密钥，可安全分享或跨机器迁移。</span>
+              <span className="text-muted">
+                {' '}导入时会保留本机的 aria2 RPC 密钥、yt-dlp Cookie 路径、OpenList 管理员状态与高级覆盖配置，并先把原 config.json 备份为 config.json.bak。
+              </span>
+            </p>
           </div>
         </Panel>
 
@@ -517,59 +605,6 @@ export function Settings() {
           <div className="flex items-center gap-1.5 border-t border-hairline-soft px-5 py-2.5 text-[11px] text-muted-soft">
             <Keyboard className="h-3.5 w-3.5" />
             快捷键为全局生效；与系统或其他应用冲突时会提示重新分配。
-          </div>
-        </Panel>
-
-        {/* ---- config management ---- */}
-        <Panel
-          className="col-span-12 min-w-0 [@container_main_(min-width:760px)]:col-span-7"
-          title="配置管理"
-          description="导出、导入全部设置，换机迁移不用重来。"
-        >
-          <div className="grid grid-cols-1 gap-3 [@container_main_(min-width:560px)]:grid-cols-2">
-            <div className="rounded-lg border border-hairline-soft p-4">
-              <div className="flex items-center gap-2">
-                <span className="flex h-8 w-8 items-center justify-center rounded-md bg-surface-card text-ink">
-                  <Download className="h-4 w-4" strokeWidth={1.8} />
-                </span>
-                <span className="type-title-sm text-ink">导出配置</span>
-              </div>
-              <p className="mt-2 text-[12px] text-muted">把外观、托盘、快捷键等设置导出为 useful-tool-config.json。</p>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="mt-3"
-                onClick={() => toast('已导出配置 → useful-tool-config.json（不含 DPAPI 凭据）', 'success')}
-              >
-                <Download className="h-3.5 w-3.5" />
-                导出配置
-              </Button>
-            </div>
-            <div className="rounded-lg border border-hairline-soft p-4">
-              <div className="flex items-center gap-2">
-                <span className="flex h-8 w-8 items-center justify-center rounded-md bg-surface-card text-ink">
-                  <Upload className="h-4 w-4" strokeWidth={1.8} />
-                </span>
-                <span className="type-title-sm text-ink">导入配置</span>
-              </div>
-              <p className="mt-2 text-[12px] text-muted">选择之前导出的 JSON 文件，恢复设置并合并到当前配置。</p>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="mt-3"
-                onClick={() => toast('已选择 useful-tool-config.json · 将导入 18 项设置（原型演示）', 'info')}
-              >
-                <Upload className="h-3.5 w-3.5" />
-                导入配置
-              </Button>
-            </div>
-          </div>
-          <div className="mt-3 flex items-start gap-2.5 rounded-md bg-surface-soft px-3.5 py-3">
-            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" strokeWidth={1.8} />
-            <p className="text-[12px] leading-[1.6] text-body">
-              <span className="font-medium text-ink">DPAPI 加密凭据不写入导出文件</span>
-              <span className="text-muted"> · 校园网密码、代理订阅凭据只留在本机。</span>
-            </p>
           </div>
         </Panel>
 

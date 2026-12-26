@@ -102,6 +102,17 @@ export interface SidecarStatus {
   startedAt: number
 }
 
+/** M4 环境自检单项状态。 */
+export type EnvHealthStatus = 'ok' | 'warn' | 'error'
+
+export interface EnvHealthItem {
+  key: string
+  label: string
+  status: EnvHealthStatus
+  message: string
+  suggestion: string
+}
+
 export interface DragDropPayload {
   paths: string[]
 }
@@ -1015,6 +1026,40 @@ const memoryComponents = [
   installState: ['ffmpeg', 'pandoc'].includes(String(id)) ? 'missing' : 'installed',
   downloadError: null,
 }))
+
+/** M4 环境自检演示数据：与组件列表/端口演示保持一致。 */
+function buildMockEnvHealthItems(): EnvHealthItem[] {
+  const ports: EnvHealthItem[] = [
+    { key: 'port-7890', label: 'mihomo 代理端口 7890', status: 'ok', message: '端口 7890 由本应用（mihomo）占用，运行正常', suggestion: '' },
+    { key: 'port-6800', label: 'aria2 下载端口 6800', status: 'ok', message: '端口 6800 由本应用（aria2c）占用，运行正常', suggestion: '' },
+    { key: 'port-5244', label: 'OpenList 网盘端口 5244', status: 'ok', message: '端口 5244 由本应用（OpenList）占用，运行正常', suggestion: '' },
+  ]
+  const components: EnvHealthItem[] = memoryComponents.map((component) => ({
+    key: `component-${component.id}`,
+    label: component.name,
+    status: component.installed ? 'ok' : 'warn',
+    message: component.installed ? `已安装 · v${component.version}` : '未安装（需要时可在组件管理下载）',
+    suggestion: component.installed ? '' : `前往「组件管理」下载 ${component.fileName}`,
+  }))
+  return [
+    ...ports,
+    ...components,
+    {
+      key: 'data-dir',
+      label: '数据目录读写权限',
+      status: 'ok',
+      message: '数据目录可读写：D:\\UsefulTool\\data',
+      suggestion: '',
+    },
+    {
+      key: 'ut-helper',
+      label: 'ut-helper 提权助手',
+      status: 'warn',
+      message: '未找到 ut-helper.exe，TUN 模式与部分系统维护功能不可用',
+      suggestion: '请确认安装包完整解压；开发环境请先构建 crates/ut-helper 并把产物放到应用目录',
+    },
+  ]
+}
 
 const memoryPlugins: PluginView[] = PLUGIN_ROUTE_KEYS.map((key) => {
   const meta = PLUGIN_META[key]
@@ -2399,6 +2444,8 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
       memorySidecars = memorySidecars.map((s) => (s.name === name ? { ...s, running: false, pid: null } : s))
       return null
     }
+    case 'env_health_check':
+      return buildMockEnvHealthItems()
     case 'components_list':
       return memoryComponents
     case 'components_download':
@@ -3445,6 +3492,17 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
     }
     case 'bookmarks_open_url':
       return true
+    case 'config_export_safe': {
+      const requested = typeof args?.path === 'string' ? args.path.trim() : ''
+      if (requested) return requested
+      const now = new Date()
+      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+      return `D:\\UsefulTool\\data\\useful-tool-config-${stamp}.json`
+    }
+    case 'config_import_safe': {
+      const path = typeof args?.path === 'string' ? args.path : ''
+      return `配置导入完成（模拟）：${path} · 本机敏感字段已保留`
+    }
     case 'plugin:dialog|open': {
       const options = (args?.options ?? {}) as Record<string, unknown>
       if (options.directory) return ['D:\\Music']
@@ -3523,6 +3581,11 @@ export const bridge = {
     openPath: (path: string) => invoke<boolean>('app_open_path', { path }),
     refreshTray: () => invoke<void>('tray_refresh'),
   },
+  /** 安全配置快照：导出文件不含密码与密钥，导入时保留本机敏感字段。 */
+  config: {
+    exportSafe: (path?: string) => invoke<string>('config_export_safe', path ? { path } : undefined),
+    importSafe: (path: string) => invoke<string>('config_import_safe', { path }),
+  },
   logs: {
     query: (opts?: { limit?: number; module?: string; level?: string }) =>
       invoke<LogEntry[]>('logs_query', { limit: opts?.limit, module: opts?.module, level: opts?.level }),
@@ -3534,6 +3597,10 @@ export const bridge = {
   sidecars: {
     list: () => invoke<SidecarStatus[]>('sidecar_list'),
     stop: (name: string) => invoke<void>('sidecar_stop', { name }),
+  },
+  diagnostics: {
+    /** M4：端口 / 核心组件 / 数据目录 / ut-helper 一键自检。 */
+    envHealthCheck: () => invoke<EnvHealthItem[]>('env_health_check'),
   },
   components: {
     list: () => invoke<ComponentStatus[]>('components_list'),

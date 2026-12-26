@@ -18,14 +18,14 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react'
-import { Badge, Button, Card, IconTile, Input, PageHeader, Progress, SectionHeading, Switch, cn } from '../../components/ui'
+import { Badge, Button, Card, IconTile, Input, Modal, PageHeader, Progress, SectionHeading, StatusDot, Switch, cn } from '../../components/ui'
 import { EngineSettingsButton } from '../../components/EngineSettingsDrawer'
 import { PathField } from '../../components/PathField'
 import { useApp } from '../../lib/app-context'
 import type { EngineId } from '../../lib/app-config'
 import { PLUGIN_INDEX_BY_ID } from '../../lib/routes'
 import { isPluginBlocked } from '../../lib/plugin-policy'
-import { bridge, isTauri, type ComponentStatus, type SidecarStatus } from '../../lib/bridge'
+import { bridge, isTauri, type ComponentStatus, type EnvHealthItem, type SidecarStatus } from '../../lib/bridge'
 
 type CompId = 'mihomo' | 'aria2c' | 'openlist' | 'ytdlp' | 'ncmdump' | 'ffmpeg' | 'pandoc'
 
@@ -571,11 +571,16 @@ export function Components() {
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set<string>())
   const [cancellingIds, setCancellingIds] = useState<ReadonlySet<string>>(() => new Set<string>())
   const [optionalRequests, setOptionalRequests] = useState<string[]>([])
+  const [envHealthOpen, setEnvHealthOpen] = useState(false)
+  const [envHealthLoading, setEnvHealthLoading] = useState(false)
+  const [envHealthItems, setEnvHealthItems] = useState<EnvHealthItem[]>([])
+  const [envHealthError, setEnvHealthError] = useState<string | null>(null)
   const announcedRef = useRef<Set<string>>(new Set())
   const pendingRef = useRef<Set<string>>(new Set())
   const cancellingRef = useRef<Set<string>>(new Set())
   const checkingRef = useRef(false)
   const checkingUpdatesRef = useRef(false)
+  const envHealthLoadingRef = useRef(false)
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
   const lastRefreshErrorRef = useRef<string | null>(null)
@@ -614,6 +619,11 @@ export function Components() {
   }, [components])
   const { installedCount, runningCount, updatableCount, installedSize, runningNames, updatableNames } = summary
   const activeCount = tasks.filter((t) => t.status === 'downloading').length
+  const envHealthSummary = useMemo(() => {
+    const counts = { ok: 0, warn: 0, error: 0 }
+    for (const item of envHealthItems) counts[item.status] += 1
+    return counts
+  }, [envHealthItems])
 
   const markPending = useCallback((id: string): boolean => {
     if (pendingRef.current.has(id)) return false
@@ -1066,6 +1076,31 @@ export function Components() {
     }
   }, [installedCount, refreshComponents, tauri, toast])
 
+  /**
+   * M4 环境自检：端口 / 核心组件 / 数据目录 / ut-helper 一次性体检。
+   * 弹窗独立加载，不阻塞组件列表；失败时 toast + 弹窗内错误块双提示。
+   */
+  const runEnvHealth = useCallback(async () => {
+    if (envHealthLoadingRef.current) return
+    envHealthLoadingRef.current = true
+    setEnvHealthOpen(true)
+    setEnvHealthLoading(true)
+    setEnvHealthError(null)
+    try {
+      const items = await bridge.diagnostics.envHealthCheck()
+      if (!mountedRef.current) return
+      setEnvHealthItems(items)
+    } catch (err) {
+      if (!mountedRef.current) return
+      const message = err instanceof Error ? err.message : String(err)
+      setEnvHealthError(message)
+      toast(`环境自检失败：${message}`, 'error')
+    } finally {
+      envHealthLoadingRef.current = false
+      if (mountedRef.current) setEnvHealthLoading(false)
+    }
+  }, [toast])
+
   return (
     <>
       <PageHeader
@@ -1074,6 +1109,16 @@ export function Components() {
         description="7 个核心组件，按需下载、随用随启。默认从可配置的全局组件仓库加载（默认 bin/），也支持为单个组件指定本机 .exe 路径。"
         actions={
           <>
+            <Button
+              variant="secondary"
+              onClick={() => void runEnvHealth()}
+              disabled={envHealthLoading}
+              data-testid="components-env-health"
+              aria-busy={envHealthLoading}
+            >
+              <ShieldCheck className="h-4 w-4" />
+              {envHealthLoading ? '自检中…' : '环境自检'}
+            </Button>
             <Button
               variant="secondary"
               onClick={() => void refreshComponents(true)}
@@ -1467,6 +1512,74 @@ export function Components() {
           </Card>
         </div>
       </section>
+
+      <Modal
+        open={envHealthOpen}
+        onClose={() => setEnvHealthOpen(false)}
+        title="环境自检"
+        description="端口 · 核心组件 · 数据目录 · ut-helper 一次性体检，不联网、不启动引擎"
+        width={560}
+        footer={
+          <Button variant="secondary" onClick={() => setEnvHealthOpen(false)}>
+            关闭
+          </Button>
+        }
+      >
+        {envHealthLoading ? (
+          <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-muted" data-testid="env-health-loading">
+            <RefreshCw className="h-4 w-4 animate-spin" />
+            正在检查端口、组件与数据目录…
+          </div>
+        ) : envHealthError ? (
+          <div
+            className="rounded-md border border-error/40 bg-error/10 px-3 py-2 text-[12.5px] text-error"
+            data-testid="env-health-error"
+          >
+            环境自检失败：{envHealthError}
+          </div>
+        ) : envHealthItems.length === 0 ? (
+          <p className="py-8 text-center text-[13px] text-muted">暂无自检结果，请点击「重新检测」。</p>
+        ) : (
+          <div data-testid="env-health-results">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <Badge tone="success">{envHealthSummary.ok} 正常</Badge>
+              <Badge tone="warning">{envHealthSummary.warn} 警告</Badge>
+              <Badge tone="error">{envHealthSummary.error} 错误</Badge>
+              <Button variant="secondary" size="sm" className="ml-auto" onClick={() => void runEnvHealth()}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                重新检测
+              </Button>
+            </div>
+            <ul className="divide-y divide-hairline-soft overflow-hidden rounded-md border border-hairline-soft">
+              {envHealthItems.map((item) => (
+                <li key={item.key} className="flex items-start gap-2.5 px-3 py-2.5" data-testid={`env-health-${item.key}`}>
+                  <StatusDot
+                    color={item.status === 'ok' ? 'success' : item.status === 'warn' ? 'warning' : 'error'}
+                    className="mt-1.5"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-[13px] font-medium text-ink">{item.label}</span>
+                      <span
+                        className={cn(
+                          'text-[10.5px] font-medium uppercase tracking-wide',
+                          item.status === 'ok' ? 'text-success' : item.status === 'warn' ? 'text-warning' : 'text-error',
+                        )}
+                      >
+                        {item.status === 'ok' ? '正常' : item.status === 'warn' ? '警告' : '错误'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[12px] leading-[1.5] text-muted">{item.message}</p>
+                    {item.suggestion && (
+                      <p className="mt-0.5 text-[11.5px] leading-[1.5] text-muted-soft">建议：{item.suggestion}</p>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </Modal>
     </>
   )
 }

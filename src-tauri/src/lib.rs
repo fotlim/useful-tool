@@ -8,7 +8,9 @@ pub mod campus_auth;
 pub mod clipboard;
 pub mod cloud_drive;
 pub mod components;
+pub mod config;
 pub mod converter;
+pub mod diagnostics;
 pub mod downloader;
 pub mod helper_client;
 pub mod logger;
@@ -61,6 +63,8 @@ pub fn run() {
             app_state::app_launched_silent,
             app_state::app_set_config,
             app_state::app_reset_config,
+            config::config_export_safe,
+            config::config_import_safe,
             memory::memory_get_telemetry,
             memory::memory_clean_now,
             memory::memory_history_command,
@@ -163,6 +167,7 @@ pub fn run() {
             converter::converter_clear_finished,
             converter::converter_remove_task,
             converter::converter_open_output,
+            diagnostics::env_health_check,
             bookmarks::bookmarks_discover_sources,
             bookmarks::bookmarks_load,
             bookmarks::bookmarks_import_html,

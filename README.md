@@ -180,6 +180,15 @@
 | React 可中断切页 | `src/lib/app-context.tsx` · `src/components/AppShell.tsx` | `navigate`/`hashchange` 走 `startTransition`；Sidebar/TopBar memo + 显式 props，AppShell 根不订阅 context；快速连点 30 次最终路由正确、侧栏/顶栏不重建、0 pageerror。 |
 | 多网盘内嵌教程 | `src/pages/file/CloudDrive.tsx` | 添加挂载弹窗左表单 + 右教程面板（<760 手风琴）；阿里云/百度/夸克/OneDrive/WebDAV/本地 6 类 3 步教程实时联动；mount_path 自动前导 `/`、root 默认值、错误中文化；空态与弹窗教程入口、OpenList 存储页外链、115/123/PikPak 兜底。 |
 
+## Phase 2D-0 无人值守收口
+
+| 里程碑 | 交付 | 关键结果 |
+|---|---|---|
+| M1 容错与全站响应式 | `src/components/ErrorBoundary.tsx` · `AppShell.tsx` · 剩余 9 页 | 内容区页面级 ErrorBoundary（重试/返回工作台/复制报错，侧栏顶栏不白屏、切页重置）；网络工具/格式转换/开机自启/文件哈希/局域网互传/二维码/插件中心/日志中心/全局设置全部容器查询防崩；smoke 三视口覆盖 **全站 19 页**。 |
+| M2 Ctrl+K 快捷指令 | `src/components/AppShell.tsx` · `scripts/smoke.mjs` | 页面索引 20 条 + 中文/英文/别名/拼音首字母模糊匹配；10 个即时动作（内存清理、系统代理、校园网认证、主题、侧栏折叠、三引擎重启、新建下载/视频）；最近使用 localStorage 5 条；完整键盘/ARIA 支持。 |
+| M3 冷启动与开屏 | `tauri.conf.json` · `lib.rs` · `index.html` · `SplashOverlay.tsx` · `Settings.tsx` | 主窗口 `visible:false` + 匹配底色 + 1500ms Rust 强制显窗兜底；index.html 在 React 前按主题设置底色；500ms Editorial 开屏（点击/Esc 跳过、reduced-motion/webdriver 跳过）；设置新增「启动时显示开屏入场动效」并持久化。 |
+| M4 安全备份与自检 | `src-tauri/src/config.rs` · `diagnostics.rs` · `Settings.tsx` · `Components.tsx` | 配置快照导出强制脱敏（rpcSecret/cookiesFile/adminPassword/engineAdvanced/mihomo.secret），导入严格 Schema + 自动 `.bak` + 保留本机密钥；环境自检检查 7890/6800/5244 端口、7 组件、数据目录写权限与 ut-helper，组件页 Modal 展示绿黄红建议。 |
+
 ### 铁律（Phase 1 底座，Phase 1.5 / 1.6 / 1.7 / 1.8 延续）
 
 - **界面同源**：Phase 1 零重写平移 Phase 0 定稿（含 `.bg-surface-dark` 作用域修复）；Phase 1.5 只做本指令的体验升级，继续只用 `tokens.css`。
@@ -197,7 +206,7 @@ pnpm install
 pnpm dev          # http://127.0.0.1:4173（另开一个终端跑下面的 smoke / shots）
 pnpm build        # tsc --noEmit + vite build → dist/
 pnpm preview      # 预览构建产物（默认 4173，先停 dev）
-pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 83/83）
+pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 87/87）
 pnpm shots        # 重拍 65 张最终截图（含 Phase 1.8 的 4 张新图，需要 dev 在 4173）
 pnpm tauri:dev    # Tauri v2 桌面开发（beforeDevCommand = pnpm dev, devUrl = 127.0.0.1:4173）
 pnpm tauri:build  # 打 Windows 安装包（NSIS/MSI 骨架）
