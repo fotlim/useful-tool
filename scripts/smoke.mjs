@@ -1928,6 +1928,8 @@ await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 
   assert.equal(WALLPAPER_UI_HTML.includes('_3840x2160.jpg'), false, 'Bing Provider 不应拼接 3840x2160')
   assert.ok(WALLPAPER_UI_HTML.includes('extensionFromMime'), 'Wallhaven 资源扩展名应支持 file_type/mime')
   assert.ok(WALLPAPER_UI_HTML.includes('api.ui.toast'), '今日壁纸应统一调用宿主 ui.toast')
+  assert.equal(WALLPAPER_UI_HTML.includes('<select'), false, '今日壁纸源码不应残留原生 <select>')
+  assert.equal(WALLPAPER_WIDGET_HTML.includes('<select'), false, '今日壁纸卡片源码不应残留原生 <select>')
   const privateToastPattern = /wp-toast|wallpaper-toasts|window\.alert\s*\(|window\.confirm\s*\(/
   const htmlSources = [WALLPAPER_UI_HTML, WALLPAPER_WIDGET_HTML, ...readHtmlTree(new URL('../plugins-builtin/', import.meta.url))]
   for (const source of htmlSources) {
@@ -1992,6 +1994,9 @@ await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 
   const wallpaperFrame = page.frameLocator('[data-testid="local-plugin-view"]')
   const wallpaperPage = wallpaperFrame.locator('[data-testid="wallpaper-page"]')
   await wallpaperPage.waitFor({ state: 'visible', timeout: 5000 })
+  await page.waitForTimeout(1500)
+  assert.equal(await wallpaperFrame.locator('select').count(), 0, '今日壁纸主页面不应残留原生 <select>')
+  assert.equal(await wallpaperFrame.locator('[data-testid="wallpaper-source-select"]').count(), 0, '今日壁纸不应保留隐藏的原生来源筛选')
   assert.equal(await wallpaperFrame.locator('[data-testid="wallpaper-provider-filters"]').isVisible(), false, 'Bing 每日无分类筛选时应隐藏筛选下拉框')
   for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
     await page.setViewportSize({ width, height })
@@ -2062,6 +2067,23 @@ await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 
       assert.equal(visual.toolbarSameRow, true, '今日壁纸筛选输入框与刷新按钮未同行')
       assert.equal(visual.locationText, '晨光 1', `Bing 拍摄地解析异常：${visual.locationText}`)
       assert.equal(visual.copyrightText.includes(visual.locationText), false, `Bing 拍摄地重复渲染：${visual.copyrightText}`)
+      const autoSwitch = wallpaperFrame.locator('[data-testid="wallpaper-auto-rotate"]')
+      const autoBefore = await autoSwitch.getAttribute('aria-checked')
+      await autoSwitch.evaluate((el) => el.click())
+      const autoAfterFirstClick = await autoSwitch.getAttribute('aria-checked')
+      assert.notEqual(
+        autoAfterFirstClick,
+        autoBefore,
+        `自动轮换开关点击后状态未变化（before=${autoBefore}, after=${autoAfterFirstClick}, html=${await autoSwitch.evaluate((el) => el.outerHTML)}）`,
+      )
+      if (autoAfterFirstClick !== 'true') await autoSwitch.evaluate((el) => el.click())
+      assert.equal(await autoSwitch.getAttribute('aria-checked'), 'true', '自动轮换开关未切换为开启')
+      await wallpaperFrame.locator('[data-testid="wallpaper-schedule"] [data-value="6h"]').evaluate((el) => el.click())
+      assert.equal(await wallpaperFrame.locator('[data-testid="wallpaper-schedule"] [data-value="6h"]').getAttribute('aria-pressed'), 'true', '轮换周期分段按钮未切换')
+      assert.equal(await wallpaperFrame.locator('#wallpaper-auto-options').getAttribute('aria-disabled'), 'false', '自动轮换开启后分段组仍被禁用')
+      await autoSwitch.evaluate((el) => el.click())
+      assert.equal(await autoSwitch.getAttribute('aria-checked'), 'false', '自动轮换开关未切换回关闭')
+      assert.equal(await wallpaperFrame.locator('#wallpaper-auto-options').getAttribute('aria-disabled'), 'true', '自动轮换关闭后分段组未进入禁用态')
       const firstCard = wallpaperFrame.locator('.wallpaper-card').first()
       await firstCard.waitFor({ state: 'visible', timeout: 3000 })
       const bingImage = await firstCard.locator('img').getAttribute('src')
@@ -2086,7 +2108,13 @@ await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 
   await page.waitForTimeout(250)
   assert.ok((await wallpaperFrame.locator('[data-testid="wallpaper-grid"]').count()) === 1, 'Wallhaven 来源未渲染画册网格')
   assert.equal(await wallpaperFrame.locator('[data-testid="wallpaper-provider-filters"]').isVisible(), true, 'Wallhaven 应显示分类/分辨率筛选')
-  assert.equal(await wallpaperFrame.locator('[data-testid="wallpaper-source-select"]').isVisible(), false, 'Bing/Wallhaven 不应显示无意义的来源筛选')
+  const categoryTrigger = wallpaperFrame.locator('[data-testid="wallpaper-filter-category"] .ut-select__trigger')
+  await categoryTrigger.evaluate((el) => el.click())
+  assert.equal(await wallpaperFrame.locator('[data-testid="wallpaper-filter-category"] .ut-select__panel').isVisible(), true, '自定义分类下拉未打开')
+  await wallpaperFrame.locator('[data-testid="wallpaper-filter-category"] [data-value="100"]').evaluate((el) => el.click())
+  assert.equal((await categoryTrigger.locator('.ut-select__value').innerText()).trim(), 'General', '自定义分类下拉未更新选中文案')
+  await wallpaperFrame.locator('[data-testid="wallpaper-filter-resolution"] [data-value="2560x1440"]').evaluate((el) => el.click())
+  assert.equal(await wallpaperFrame.locator('[data-testid="wallpaper-filter-resolution"] [data-value="2560x1440"]').getAttribute('aria-pressed'), 'true', '最低分辨率分段按钮未切换')
   const wallhavenCard = wallpaperFrame.locator('.wallpaper-card').first()
   await wallhavenCard.waitFor({ state: 'visible', timeout: 3000 })
   const wallhavenAsset = await wallhavenCard.getAttribute('data-asset-filename')

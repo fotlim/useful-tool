@@ -1128,6 +1128,9 @@
       gap: 9px;
     }
     .wp-provider-filters[hidden] { display: none; }
+    .wp-auto__grid[data-disabled="true"] { opacity: .55; pointer-events: none; }
+    #wallpaper-auto-options { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    #wallpaper-auto-options .wp-field { width: 100%; }
 
     .wp-provider-pills { gap: 4px; }
     .wp-provider-pill {
@@ -1275,29 +1278,30 @@
 
         <div class="wp-provider-pills" id="provider-pills" aria-label="壁纸来源"></div>
 
-        <label class="wp-field" for="wallpaper-source-select" hidden>
-          <span>来源筛选 <small id="source-hint">切换来源会刷新画册</small></span>
-          <select class="wp-select ut-select" data-testid="wallpaper-source-select" id="wallpaper-source-select"></select>
-        </label>
-
         <div class="wp-provider-filters" id="provider-filter-block" data-testid="wallpaper-provider-filters" hidden>
-          <label class="wp-field" for="wallpaper-filter-category">
+          <label class="wp-field">
             <span>分类</span>
-            <select class="wp-select ut-select" data-testid="wallpaper-filter-category" id="wallpaper-filter-category">
-              <option value="111">General + Anime + People</option>
-              <option value="100">General</option>
-              <option value="010">Anime</option>
-              <option value="001">People</option>
-              <option value="110">General + Anime</option>
-            </select>
+            <div class="ut-select" data-select-id="wallpaper-filter-category" data-testid="wallpaper-filter-category">
+              <button class="ut-select__trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
+                <span class="ut-select__value">General + Anime + People</span>
+                <svg class="ut-select__caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+              </button>
+              <div class="ut-select__panel" role="listbox" hidden>
+                <button class="ut-select__option" type="button" role="option" data-value="111" aria-selected="true">General + Anime + People</button>
+                <button class="ut-select__option" type="button" role="option" data-value="100" aria-selected="false">General</button>
+                <button class="ut-select__option" type="button" role="option" data-value="010" aria-selected="false">Anime</button>
+                <button class="ut-select__option" type="button" role="option" data-value="001" aria-selected="false">People</button>
+                <button class="ut-select__option" type="button" role="option" data-value="110" aria-selected="false">General + Anime</button>
+              </div>
+            </div>
           </label>
-          <label class="wp-field" for="wallpaper-filter-resolution">
+          <label class="wp-field">
             <span>最低分辨率</span>
-            <select class="wp-select ut-select" data-testid="wallpaper-filter-resolution" id="wallpaper-filter-resolution">
-              <option value="1920x1080">1920 × 1080</option>
-              <option value="2560x1440">2560 × 1440</option>
-              <option value="3840x2160">3840 × 2160</option>
-            </select>
+            <div class="ut-segmented" data-segmented-id="wallpaper-filter-resolution" data-testid="wallpaper-filter-resolution" role="group" aria-label="最低分辨率">
+              <button class="ut-segment" type="button" data-value="1920x1080" aria-pressed="true">1920 × 1080</button>
+              <button class="ut-segment" type="button" data-value="2560x1440" aria-pressed="false">2560 × 1440</button>
+              <button class="ut-segment" type="button" data-value="3840x2160" aria-pressed="false">3840 × 2160</button>
+            </div>
           </label>
         </div>
 
@@ -1307,24 +1311,24 @@
               <strong>自动轮换</strong>
               <small id="auto-rotate-desc">按周期自动更换壁纸</small>
             </div>
-            <button class="wp-switch" type="button" role="switch" aria-checked="false" aria-label="自动轮换" data-testid="wallpaper-auto-rotate" id="wallpaper-auto-rotate"></button>
+            <button class="ut-switch" type="button" role="switch" aria-checked="false" aria-label="自动轮换" data-testid="wallpaper-auto-rotate" id="wallpaper-auto-rotate"></button>
           </div>
-          <div class="wp-auto__grid">
-            <label class="wp-field" for="wallpaper-schedule">
+          <div class="wp-auto__grid" id="wallpaper-auto-options">
+            <label class="wp-field">
               <span>轮换周期</span>
-              <select class="wp-select ut-select" data-testid="wallpaper-schedule" id="wallpaper-schedule">
-                <option value="daily">每天一次</option>
-                <option value="6h">每 6 小时</option>
-                <option value="startup">每次启动</option>
-              </select>
+              <div class="ut-segmented" data-segmented-id="wallpaper-schedule" data-testid="wallpaper-schedule" role="group" aria-label="轮换周期">
+                <button class="ut-segment" type="button" data-value="daily" aria-pressed="true">每天一次</button>
+                <button class="ut-segment" type="button" data-value="6h" aria-pressed="false">每 6 小时</button>
+                <button class="ut-segment" type="button" data-value="startup" aria-pressed="false">每次启动</button>
+              </div>
             </label>
-            <label class="wp-field" for="wallpaper-apply-target">
+            <label class="wp-field">
               <span>应用目标</span>
-              <select class="wp-select ut-select" data-testid="wallpaper-apply-target" id="wallpaper-apply-target">
-                <option value="desktop">仅桌面</option>
-                <option value="lockscreen">仅锁屏</option>
-                <option value="both">同时应用</option>
-              </select>
+              <div class="ut-segmented" data-segmented-id="wallpaper-apply-target" data-testid="wallpaper-apply-target" role="group" aria-label="应用目标">
+                <button class="ut-segment" type="button" data-value="desktop" aria-pressed="false">仅桌面</button>
+                <button class="ut-segment" type="button" data-value="lockscreen" aria-pressed="false">仅锁屏</button>
+                <button class="ut-segment" type="button" data-value="both" aria-pressed="true">同时应用</button>
+              </div>
             </label>
           </div>
           <p class="wp-next" id="next-rotate">下次换图：自动轮换已关闭</p>
@@ -1396,14 +1400,14 @@
       <div class="wp-drawer__body">
         <section class="wp-panel">
           <h3>显示与填充</h3>
-          <label class="wp-field" for="wallpaper-fill-mode">
+          <label class="wp-field">
             <span>填充方式</span>
-            <select class="wp-select ut-select" id="wallpaper-fill-mode" data-testid="wallpaper-fill-mode">
-              <option value="fill">填充（裁剪铺满）</option>
-              <option value="fit">适应（完整显示）</option>
-              <option value="stretch">拉伸（铺满可能变形）</option>
-              <option value="center">居中（原始尺寸）</option>
-            </select>
+            <div class="ut-segmented" data-segmented-id="wallpaper-fill-mode" data-testid="wallpaper-fill-mode" role="group" aria-label="填充方式">
+              <button class="ut-segment" type="button" data-value="fill" aria-pressed="true">填充</button>
+              <button class="ut-segment" type="button" data-value="fit" aria-pressed="false">适应</button>
+              <button class="ut-segment" type="button" data-value="stretch" aria-pressed="false">拉伸</button>
+              <button class="ut-segment" type="button" data-value="center" aria-pressed="false">居中</button>
+            </div>
           </label>
           <div class="wp-cache">
             <div>
@@ -1419,14 +1423,14 @@
           <p>Bing 与 Wallhaven 使用安全网络请求；本地画册只读取你在文件选择器里授权的目录。</p>
 
           <h4>Bing 每日</h4>
-          <label class="wp-field" for="wallpaper-bing-market">
+          <label class="wp-field">
             <span>图片市场</span>
-            <select class="wp-select ut-select" id="wallpaper-bing-market">
-              <option value="zh-CN">中国大陆 · zh-CN</option>
-              <option value="en-US">美国 · en-US</option>
-              <option value="ja-JP">日本 · ja-JP</option>
-              <option value="en-GB">英国 · en-GB</option>
-            </select>
+            <div class="ut-segmented" data-segmented-id="wallpaper-bing-market" data-testid="wallpaper-bing-market" role="group" aria-label="图片市场">
+              <button class="ut-segment" type="button" data-value="zh-CN" aria-pressed="true">中国</button>
+              <button class="ut-segment" type="button" data-value="en-US" aria-pressed="false">美国</button>
+              <button class="ut-segment" type="button" data-value="ja-JP" aria-pressed="false">日本</button>
+              <button class="ut-segment" type="button" data-value="en-GB" aria-pressed="false">英国</button>
+            </div>
           </label>
 
           <h4>Wallhaven 精选</h4>
@@ -1439,23 +1443,29 @@
             <button class="wp-btn wp-btn--sm" type="button" id="wallpaper-key-save" data-testid="wallpaper-provider-save">保存</button>
           </div>
           <div class="wp-auto__grid" style="margin-top:12px">
-            <label class="wp-field" for="wallpaper-wallhaven-category">
+            <label class="wp-field">
               <span>默认分类</span>
-              <select class="wp-select ut-select" id="wallpaper-wallhaven-category">
-                <option value="111">General + Anime + People</option>
-                <option value="100">General</option>
-                <option value="010">Anime</option>
-                <option value="001">People</option>
-                <option value="110">General + Anime</option>
-              </select>
+              <div class="ut-select" data-select-id="wallpaper-wallhaven-category" data-testid="wallpaper-wallhaven-category">
+                <button class="ut-select__trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
+                  <span class="ut-select__value">General + Anime + People</span>
+                  <svg class="ut-select__caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+                </button>
+                <div class="ut-select__panel" role="listbox" hidden>
+                  <button class="ut-select__option" type="button" role="option" data-value="111" aria-selected="true">General + Anime + People</button>
+                  <button class="ut-select__option" type="button" role="option" data-value="100" aria-selected="false">General</button>
+                  <button class="ut-select__option" type="button" role="option" data-value="010" aria-selected="false">Anime</button>
+                  <button class="ut-select__option" type="button" role="option" data-value="001" aria-selected="false">People</button>
+                  <button class="ut-select__option" type="button" role="option" data-value="110" aria-selected="false">General + Anime</button>
+                </div>
+              </div>
             </label>
-            <label class="wp-field" for="wallpaper-wallhaven-resolution">
+            <label class="wp-field">
               <span>最低分辨率</span>
-              <select class="wp-select ut-select" id="wallpaper-wallhaven-resolution">
-                <option value="1920x1080">1920 × 1080</option>
-                <option value="2560x1440">2560 × 1440</option>
-                <option value="3840x2160">3840 × 2160</option>
-              </select>
+              <div class="ut-segmented" data-segmented-id="wallpaper-wallhaven-resolution" data-testid="wallpaper-wallhaven-resolution" role="group" aria-label="最低分辨率">
+                <button class="ut-segment" type="button" data-value="1920x1080" aria-pressed="true">1920 × 1080</button>
+                <button class="ut-segment" type="button" data-value="2560x1440" aria-pressed="false">2560 × 1440</button>
+                <button class="ut-segment" type="button" data-value="3840x2160" aria-pressed="false">3840 × 2160</button>
+              </div>
             </label>
           </div>
 
@@ -1514,6 +1524,113 @@
       var $ = function (selector, root) { return (root || document).querySelector(selector) }
       var $$ = function (selector, root) { return Array.prototype.slice.call((root || document).querySelectorAll(selector)) }
       var host = function () { return window.usefulTool || {} }
+
+      function customSelectRoot(id) {
+        return $('[data-select-id="' + id + '"]')
+      }
+
+      function setCustomSelectValue(id, value) {
+        var root = customSelectRoot(id)
+        if (!root) return
+        var next = String(value)
+        root.dataset.value = next
+        $$('.ut-select__option', root).forEach(function (option) {
+          var selected = option.dataset.value === next
+          option.setAttribute('aria-selected', selected ? 'true' : 'false')
+          if (selected) {
+            var valueElement = $('.ut-select__value', root)
+            if (valueElement) valueElement.textContent = option.textContent
+          }
+        })
+      }
+
+      function initCustomSelect(id, onChange) {
+        var root = customSelectRoot(id)
+        if (!root) return
+        var trigger = $('.ut-select__trigger', root)
+        var panel = $('.ut-select__panel', root)
+        if (!trigger || !panel) return
+        var close = function () {
+          panel.hidden = true
+          root.dataset.open = 'false'
+          trigger.setAttribute('aria-expanded', 'false')
+        }
+        var open = function () {
+          $$('.ut-select').forEach(function (other) {
+            if (other !== root) {
+              other.dataset.open = 'false'
+              var otherPanel = $('.ut-select__panel', other)
+              var otherTrigger = $('.ut-select__trigger', other)
+              if (otherPanel) otherPanel.hidden = true
+              if (otherTrigger) otherTrigger.setAttribute('aria-expanded', 'false')
+            }
+          })
+          panel.hidden = false
+          root.dataset.open = 'true'
+          trigger.setAttribute('aria-expanded', 'true')
+        }
+        trigger.addEventListener('click', function (event) {
+          event.stopPropagation()
+          if (panel.hidden) open()
+          else close()
+        })
+        $$('.ut-select__option', root).forEach(function (option) {
+          option.addEventListener('click', function (event) {
+            event.stopPropagation()
+            setCustomSelectValue(id, option.dataset.value)
+            close()
+            trigger.focus()
+            if (onChange) onChange(option.dataset.value)
+          })
+        })
+        root.addEventListener('keydown', function (event) {
+          if (event.key === 'Escape') {
+            close()
+            trigger.focus()
+          }
+        })
+      }
+
+      function setSegmentedValue(id, value) {
+        var root = $('[data-segmented-id="' + id + '"]')
+        if (!root) return
+        $$('.ut-segment', root).forEach(function (option) {
+          option.setAttribute('aria-pressed', option.dataset.value === String(value) ? 'true' : 'false')
+        })
+      }
+
+      function initSegmented(id, onChange) {
+        var root = $('[data-segmented-id="' + id + '"]')
+        if (!root) return
+        $$('.ut-segment', root).forEach(function (option) {
+          option.addEventListener('click', function () {
+            setSegmentedValue(id, option.dataset.value)
+            if (onChange) onChange(option.dataset.value)
+          })
+        })
+      }
+
+      document.addEventListener('click', function () {
+        $$('.ut-select').forEach(function (root) {
+          var panel = $('.ut-select__panel', root)
+          var trigger = $('.ut-select__trigger', root)
+          if (!panel || panel.hidden) return
+          panel.hidden = true
+          root.dataset.open = 'false'
+          if (trigger) trigger.setAttribute('aria-expanded', 'false')
+        })
+      })
+      document.addEventListener('keydown', function (event) {
+        if (event.key !== 'Escape') return
+        $$('.ut-select').forEach(function (root) {
+          var panel = $('.ut-select__panel', root)
+          var trigger = $('.ut-select__trigger', root)
+          if (!panel || panel.hidden) return
+          panel.hidden = true
+          root.dataset.open = 'false'
+          if (trigger) trigger.setAttribute('aria-expanded', 'false')
+        })
+      })
 
       function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms) }) }
 
@@ -2187,22 +2304,12 @@
         var visible = !!provider && provider.id === 'wallhaven'
         block.hidden = !visible
         if (!visible) return
-        var category = $('#wallpaper-filter-category')
-        if (category) category.value = state.settings.wallhavenCategory
-        var resolution = $('#wallpaper-filter-resolution')
-        if (resolution) resolution.value = state.settings.wallhavenMinResolution
+        setCustomSelectValue('wallpaper-filter-category', state.settings.wallhavenCategory)
+        setSegmentedValue('wallpaper-filter-resolution', state.settings.wallhavenMinResolution)
       }
 
       function renderSourceOptions() {
-        var select = $('#wallpaper-source-select')
-        if (!select || !state.registry) return
-        var current = select.value || state.sourceFilter || 'all'
-        var options = ['<option value="all">全部来源</option>'].concat(state.registry.list().map(function (provider) {
-          return '<option value="' + escapeHtml(provider.id) + '">' + escapeHtml(provider.name) + '</option>'
-        }))
-        select.innerHTML = options.join('')
-        var exists = Array.prototype.some.call(select.options, function (option) { return option.value === current })
-        select.value = exists ? current : 'all'
+        /* 来源切换由上方 provider pills 承担，不再保留原生 select。 */
       }
 
       /* ------------------------------------------------------------------ */
@@ -2703,7 +2810,12 @@
         var desc = $('#auto-rotate-desc')
         var next = $('#next-rotate')
         if (toggle) toggle.setAttribute('aria-checked', state.settings.autoRotate ? 'true' : 'false')
-        if (desc) desc.textContent = state.settings.autoRotate ? ('当前：' + scheduleLabel() + ' · ' + ({ desktop: '仅桌面', lockscreen: '仅锁屏', both: '同时应用' }[state.settings.applyTarget] || '同时应用')) : '按周期自动更换壁纸'
+        if (desc) desc.textContent = '按周期自动更换壁纸'
+        var options = $('#wallpaper-auto-options')
+        if (options) {
+          options.dataset.disabled = state.settings.autoRotate ? 'false' : 'true'
+          options.setAttribute('aria-disabled', state.settings.autoRotate ? 'false' : 'true')
+        }
         if (next) {
           if (!state.settings.autoRotate) next.textContent = '下次换图：自动轮换已关闭'
           else if (state.settings.schedule === 'startup') next.textContent = '下次换图：应用启动时'
@@ -2863,20 +2975,14 @@
       /* 13. 设置抽屉与配置                                                  */
       /* ------------------------------------------------------------------ */
       function syncSettingsUI() {
-        var fill = $('#wallpaper-fill-mode')
-        if (fill) fill.value = state.settings.fillMode
-        var schedule = $('#wallpaper-schedule')
-        if (schedule) schedule.value = state.settings.schedule
-        var target = $('#wallpaper-apply-target')
-        if (target) target.value = state.settings.applyTarget
-        var market = $('#wallpaper-bing-market')
-        if (market) market.value = state.settings.bingMarket
+        setSegmentedValue('wallpaper-fill-mode', state.settings.fillMode)
+        setSegmentedValue('wallpaper-schedule', state.settings.schedule)
+        setSegmentedValue('wallpaper-apply-target', state.settings.applyTarget)
+        setSegmentedValue('wallpaper-bing-market', state.settings.bingMarket)
         var key = $('#wallpaper-wallhaven-key')
         if (key) key.value = state.settings.wallhavenApiKey
-        var category = $('#wallpaper-wallhaven-category')
-        if (category) category.value = state.settings.wallhavenCategory
-        var resolution = $('#wallpaper-wallhaven-resolution')
-        if (resolution) resolution.value = state.settings.wallhavenMinResolution
+        setCustomSelectValue('wallpaper-wallhaven-category', state.settings.wallhavenCategory)
+        setSegmentedValue('wallpaper-wallhaven-resolution', state.settings.wallhavenMinResolution)
         updateAutoRotateUI()
         renderFolderList()
       }
@@ -3056,34 +3162,18 @@
           renderGallery()
         })
 
-        $('#wallpaper-source-select').addEventListener('change', function (event) {
-          var value = event.target.value
-          if (state.tab === 'featured' && value !== 'all') {
-            switchProvider(value)
-          } else {
-            state.sourceFilter = value
-            renderGallery()
-          }
+        initCustomSelect('wallpaper-filter-category', async function (value) {
+          state.settings.wallhavenCategory = value
+          await kvSet('wallpaper.settings', state.settings)
+          toast('分类筛选已更新', 'info')
+          await refreshGallery(false)
         })
-
-        var sideCategory = $('#wallpaper-filter-category')
-        if (sideCategory) {
-          sideCategory.addEventListener('change', async function (event) {
-            state.settings.wallhavenCategory = event.target.value
-            await kvSet('wallpaper.settings', state.settings)
-            toast('分类筛选已更新', 'info')
-            await refreshGallery(false)
-          })
-        }
-        var sideResolution = $('#wallpaper-filter-resolution')
-        if (sideResolution) {
-          sideResolution.addEventListener('change', async function (event) {
-            state.settings.wallhavenMinResolution = event.target.value
-            await kvSet('wallpaper.settings', state.settings)
-            toast('最低分辨率已更新', 'info')
-            await refreshGallery(false)
-          })
-        }
+        initSegmented('wallpaper-filter-resolution', async function (value) {
+          state.settings.wallhavenMinResolution = value
+          await kvSet('wallpaper.settings', state.settings)
+          toast('最低分辨率已更新', 'info')
+          await refreshGallery(false)
+        })
 
         $('#wallpaper-refresh').addEventListener('click', function () {
           if (state.tab === 'local') refreshLocal()
@@ -3103,28 +3193,29 @@
           toast(state.settings.autoRotate ? '自动轮换已开启' : '自动轮换已关闭', 'info')
         })
 
-        $('#wallpaper-schedule').addEventListener('change', function (event) {
-          state.settings.schedule = event.target.value
+        initSegmented('wallpaper-schedule', function (value) {
+          state.settings.schedule = value
           state.settings.nextRotateAt = 0
           kvSet('wallpaper.settings', state.settings)
           armAutoRotate(false)
           refreshStatus()
         })
 
-        $('#wallpaper-apply-target').addEventListener('change', function (event) {
-          state.settings.applyTarget = event.target.value
+        initSegmented('wallpaper-apply-target', function (value) {
+          state.settings.applyTarget = value
           kvSet('wallpaper.settings', state.settings)
           updateAutoRotateUI()
         })
 
-        $('#wallpaper-fill-mode').addEventListener('change', function (event) {
-          state.settings.fillMode = event.target.value
+        initSegmented('wallpaper-fill-mode', function (value) {
+          state.settings.fillMode = value
           kvSet('wallpaper.settings', state.settings)
-          toast('填充方式已更新为「' + event.target.options[event.target.selectedIndex].text + '」', 'info')
+          var labels = { fill: '填充', fit: '适应', stretch: '拉伸', center: '居中' }
+          toast('填充方式已更新为「' + (labels[value] || value) + '」', 'info')
         })
 
-        $('#wallpaper-bing-market').addEventListener('change', function (event) {
-          state.settings.bingMarket = event.target.value
+        initSegmented('wallpaper-bing-market', function (value) {
+          state.settings.bingMarket = value
           kvSet('wallpaper.settings', state.settings)
           toast('Bing 市场已更新，下次刷新生效', 'info')
         })
@@ -3146,14 +3237,14 @@
           this.textContent = show ? '隐藏' : '显示'
         })
 
-        $('#wallpaper-wallhaven-category').addEventListener('change', function (event) {
-          state.settings.wallhavenCategory = event.target.value
+        initCustomSelect('wallpaper-wallhaven-category', function (value) {
+          state.settings.wallhavenCategory = value
           kvSet('wallpaper.settings', state.settings)
           toast('Wallhaven 分类已更新，下次刷新生效', 'info')
         })
 
-        $('#wallpaper-wallhaven-resolution').addEventListener('change', function (event) {
-          state.settings.wallhavenMinResolution = event.target.value
+        initSegmented('wallpaper-wallhaven-resolution', function (value) {
+          state.settings.wallhavenMinResolution = value
           kvSet('wallpaper.settings', state.settings)
           toast('最低分辨率已更新，下次刷新生效', 'info')
         })

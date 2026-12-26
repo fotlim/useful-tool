@@ -350,6 +350,15 @@ v1.4 新增 `system.wallpaper`（`PERMISSIONS` 现为 17 项）：仅允许修�
 - 前台单次点击操作只允许弹 **1 条**宿主全局 Toast；连续重复的 `ui.toast` / `tray.notify` 由宿主按「同插件 + 同 level + 同文案」在 **800ms** 内合并去重。
 - 插件必须使用宿主 `ut-plugin-base.css` 的 `.ut-*` 组件和 Token；提示文案保持用户语言，技术错误只写日志或开发模式。
 
+### 5.4 表单控件皮肤规范
+
+外部插件必须完全使用宿主 `ut-plugin-base.css` 提供的 Editorial 控件，**严禁直接使用未替换皮肤的浏览器原生 `<select>`**，也不得自绘与宿主风格不一致的开关：
+
+- **2–4 个固定短选项**：使用 `.ut-segmented` + `.ut-segment`（32px 高、6px 圆角、3px 内边距），选中态使用 `surface-card` + `ink`，禁止使用原生 `<select>` 或大药丸。
+- **≥5 个选项或长文本筛选**：使用宿主标准自定义下拉 `.ut-select`（`.ut-select__trigger` + `.ut-select__panel` + `.ut-select__option`），必须支持 Esc、点击外部关闭、键盘可聚焦；禁止依赖浏览器原生弹出菜单，暗色模式下不得出现系统白/灰菜单。
+- **开关**：使用 `.ut-switch`（36 × 20px 药丸轨）；开启为珊瑚橙 `#cc785c` 轨 + 纯白滑块，关闭为柔和暖灰轨 + 白色滑块。
+- 若插件自定义控件类名，必须映射到上述宿主语义，不得引入第二套颜色/字体/圆角 Token。
+
 ### 5.1 v1.1 新增权限的 Host IPC SDK 契约
 
 | 权限 | Host API | 契约 |
