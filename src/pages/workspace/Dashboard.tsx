@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { LayoutGrid, Palette, Pencil, Plus, RotateCcw, Sparkles } from 'lucide-react'
 import { useApp } from '../../lib/app-context'
 import {
@@ -98,6 +98,30 @@ function withUsableCards(layout: DashboardLayoutConfig, config: ReturnType<typeo
   return removed ? compactLayout(cleaned) : layout.cards
 }
 
+/**
+ * Measure the app's scrollable <main> container instead of the window so the Bento
+ * render layer maps columns to the space it actually gets (sidebar + zoom aware).
+ */
+function useMainContainerWidth(revision?: number): number {
+  const [width, setWidth] = useState(() =>
+    typeof document === 'undefined' ? 0 : document.getElementById('ut-main')?.clientWidth ?? window.innerWidth,
+  )
+  useLayoutEffect(() => {
+    const main = document.getElementById('ut-main')
+    if (!main) return
+    const measure = () => setWidth(main.clientWidth)
+    measure()
+    const frame = requestAnimationFrame(measure)
+    const observer = new ResizeObserver(measure)
+    observer.observe(main)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [revision])
+  return width
+}
+
 /** Phase 1.7 — the single 4-column magnetic Bento workbench. */
 export function Dashboard() {
   const { greeting, toast, navigate, config, updateConfig } = useApp()
@@ -105,7 +129,7 @@ export function Dashboard() {
   const [beautyOpen, setBeautyOpen] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [styleKey, setStyleKey] = useState<string | null>(null)
-  const [viewportWidth, setViewportWidth] = useState(() => (typeof window === 'undefined' ? 1440 : window.innerWidth))
+  const mainWidth = useMainContainerWidth(config.zoomPercent)
 
   useEffect(() => installUsefulToolWidgetSdk(), [])
   useEffect(() => {
@@ -116,16 +140,10 @@ export function Dashboard() {
       contract.onVisibilityChange?.(card.visible && isWidgetAvailable(card.key, config))
     }
   }, [config])
-  useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth)
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
-
   const layout = config.dashboardLayout
-  // In narrow viewports / 125% zoom the display falls back to 2 columns. The persisted
-  // 4-column x/y/w/h are never touched by this derived display.
-  const displayCols = config.zoomPercent >= 125 || viewportWidth < 1100 ? 2 : 4
+  // Render-layer only: map the <main> container width to 4 / 2 / 1 columns.
+  // The persisted 4-column x/y/w/h are never touched by this derived display.
+  const displayCols = mainWidth >= 960 ? 4 : mainWidth >= 560 ? 2 : 1
   const usableCards = useMemo(() => withUsableCards(layout, config), [layout, config])
   const visibleCards = useMemo(() => usableCards.filter((card) => card.visible), [usableCards])
   const enabledPluginCount = useMemo(
@@ -272,11 +290,12 @@ export function Dashboard() {
 
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted">
           <span data-testid="bento-summary">
-            4 列磁吸画布 · {visibleCards.length} 张卡片上墙 · 已启用 {enabledPluginCount} / {totalPluginCount} 个插件
+            {displayCols} 列磁吸画布 · {visibleCards.length} 张卡片上墙 · 已启用 {enabledPluginCount} / {totalPluginCount} 个插件
           </span>
           <span className="flex items-center gap-2 text-muted-soft">
             <span className="h-1.5 w-1.5 rounded-full bg-accent-teal" />
-            单格 168px · {displayCols === 4 ? '标准 4 列' : '紧凑 2 列展示（底层 4 列坐标保留）'}
+            单格 168px ·{' '}
+            {displayCols === 4 ? '标准 4 列' : displayCols === 2 ? '紧凑 2 列展示（底层 4 列坐标保留）' : '单列展示（底层 4 列坐标保留）'}
           </span>
         </div>
 
@@ -323,7 +342,7 @@ export function Dashboard() {
 
         {editing && displayCols < 4 && (
           <div className="mt-3 rounded-md border border-hairline bg-surface-soft px-3 py-2 text-[12px] text-muted">
-            当前为窄视口 / 125% 缩放下的 2 列展示视图，布局编辑已暂停；底层 4 列坐标未丢失，切回 100% 后可继续拖拽。
+            当前为窄容器下的 {displayCols} 列展示视图，布局编辑已暂停；底层 4 列坐标未丢失，容器宽度恢复后可继续拖拽。
           </div>
         )}
       </div>

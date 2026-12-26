@@ -366,6 +366,64 @@ button:disabled {
 }
 
 /* --------------------------------------------------------------------------
+   Phase 2C-Hotfix2.1-UI · 主内容容器查询与 min-width 收缩安全网
+   仅新增工具类，不改动任何 token；页面可按 <main id="ut-main"> 的可用宽度降级。
+   -------------------------------------------------------------------------- */
+.ut-main-scroll {
+  container-type: inline-size;
+  container-name: main;
+  min-width: 0;
+}
+
+/* Flex / Grid 子项默认允许收缩：长路径、宽表格只在自己的容器内滚动或截断，
+   不把应用外壳与 <main> 撑出横向溢出。 */
+.ut-min-w-0,
+.ut-flex-min-0 > *,
+.ut-grid-min-0 > * {
+  min-width: 0;
+}
+
+.ut-grid-responsive {
+  display: grid;
+  grid-template-columns: repeat(var(--ut-grid-cols, 4), minmax(0, 1fr));
+  gap: var(--ut-grid-gap, 1rem);
+  min-width: 0;
+}
+.ut-grid-responsive > * {
+  min-width: 0;
+}
+
+/* 与 Bento 列映射同口径：main ≥960 → 4 列；560–959 → 2 列；<560 → 1 列。 */
+@container main (max-width: 959px) {
+  .ut-grid-responsive {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ut-hide-narrow {
+    display: none !important;
+  }
+}
+
+@container main (max-width: 559px) {
+  .ut-grid-responsive {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ut-stack-responsive {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+.ut-grid-auto-fit {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--ut-grid-min, 260px)), 1fr));
+  gap: var(--ut-grid-gap, 1rem);
+  min-width: 0;
+}
+.ut-grid-auto-fit > * {
+  min-width: 0;
+}
+
+/* --------------------------------------------------------------------------
    Phase 1.7 · Bento canvas — only DESIGN.md tokens, no new hue
    -------------------------------------------------------------------------- */
 .bento-backdrop-dot {

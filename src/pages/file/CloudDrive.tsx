@@ -238,6 +238,13 @@ function fmtCapacity(gb: number): string {
   return `${Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1)} ${unit}`
 }
 
+/** OpenList 的版本字符串可能夹带 `(Commit: …) - Frontend…` 等构建信息，只保留首个 semver。 */
+function formatOpenListVersion(raw?: string | null): string {
+  if (!raw) return ''
+  const match = raw.match(/(\d+\.\d+\.\d+)/)
+  return match ? `v${match[1]}` : ''
+}
+
 function fmtBytes(bytes: number): string {
   if (!bytes) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -683,6 +690,7 @@ export function CloudDrive() {
   const webdavActive = realMode ? Boolean(cloudState?.running && cloudState?.webdavEnabled) : webdavOn
   const webdavAddress = realMode ? cloudState?.webdavUrl || cloudState?.listenUrl || WEBDAV_ADDRESS : WEBDAV_ADDRESS
   const webdavPort = realMode ? cloudState?.port ?? 5244 : 5244
+  const openlistVersion = formatOpenListVersion(cloudState?.version)
 
   const totalGB = mounts.reduce((sum, m) => sum + m.totalGB, 0)
   const usedGB = mounts.reduce((sum, m) => sum + m.usedGB, 0)
@@ -1126,7 +1134,7 @@ export function CloudDrive() {
               <Badge tone={cloudState?.running ? 'success' : cloudState?.installed === false ? 'outline' : 'outline'} dot={Boolean(cloudState?.running)}>
                 {cloudState?.running ? '运行中' : cloudState?.installed === false ? '未安装' : '未运行'}
               </Badge>
-              {cloudState?.version && <span className="text-[11.5px] text-muted-soft">v{cloudState.version}</span>}
+              {openlistVersion && <span className="text-[11.5px] text-muted-soft">{openlistVersion}</span>}
             </div>
             <p className="mt-0.5 truncate text-[12px] text-muted">
               端口 <span className="ut-tnum text-ink">{cloudState?.port ?? '—'}</span>
@@ -1176,27 +1184,27 @@ export function CloudDrive() {
         </Card>
       )}
 
-      <section className="mb-4 grid grid-cols-4 gap-4" aria-label="网盘概览">
+      <section className="mb-4 grid grid-cols-4 gap-4 @max-[760px]/main:grid-cols-2" aria-label="网盘概览">
         {overview.map((o) => (
-          <Card key={o.label} className="px-5 py-3.5">
+          <Card key={o.label} className="min-w-0 px-5 py-3.5">
             <div className="type-caption-upper text-muted">{o.label}</div>
-            <div className="mt-0.5 flex items-baseline gap-2">
-              <span className="ut-tnum type-display-sm text-ink">{o.value}</span>
-              <span className="text-[12px] text-muted-soft">{o.sub}</span>
+            <div className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-2">
+              <span className="ut-tnum type-display-sm break-words text-ink">{o.value}</span>
+              <span className="min-w-0 break-words text-[12px] text-muted-soft">{o.sub}</span>
             </div>
           </Card>
         ))}
       </section>
 
-      <section className="grid grid-cols-12 items-start gap-4">
-        <aside className="col-span-3">
+      <section className="grid grid-cols-12 items-start gap-4 @max-[760px]/main:grid-cols-1">
+        <aside className="col-span-3 min-w-0 @max-[760px]/main:col-span-1">
           <Card className="p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <div>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
                 <div className="type-caption-upper text-muted">MOUNTS</div>
                 <h2 className="type-title-sm text-ink">挂载列表</h2>
               </div>
-              <Badge>{mounts.length} 个</Badge>
+              <Badge className="shrink-0">{mounts.length} 个</Badge>
             </div>
 
             <div className="space-y-1.5">
@@ -1322,15 +1330,15 @@ export function CloudDrive() {
           </Card>
         </aside>
 
-        <div className="col-span-9">
+        <div className="col-span-9 min-w-0 @max-[760px]/main:col-span-1">
           <Card className="overflow-hidden">
-            <div className="flex items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3">
+              <div className="flex min-w-0 items-center gap-2 whitespace-nowrap">
                 <FolderOpen className="h-4 w-4 text-primary" />
                 <h2 className="type-title-sm text-ink">文件浏览器</h2>
               </div>
-              <div className="flex items-center gap-2">
-                <div className="relative w-56">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative w-56 max-w-full min-w-0">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
                   <Input
                     aria-label="搜索当前目录"
@@ -1359,7 +1367,7 @@ export function CloudDrive() {
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 border-b border-hairline-soft bg-surface-soft px-5 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft bg-surface-soft px-5 py-2.5">
               <nav aria-label="面包屑" className="flex min-w-0 items-center gap-1 text-[13px]">
                 {breadcrumbItems.map((crumb, index) => (
                   <span key={`${crumb.label}-${index}`} className="flex items-center gap-1">
@@ -1375,7 +1383,7 @@ export function CloudDrive() {
                 ))}
                 {breadcrumbItems.length <= 1 && <span className="ml-1 text-[11px] text-muted-soft">根目录</span>}
               </nav>
-              <span className="shrink-0 text-[12px] text-muted-soft">
+              <span className="min-w-0 max-w-full truncate text-[12px] text-muted-soft">
                 {activeMount
                   ? `${activeMount.name} · ${fmtCapacity(activeMount.usedGB)} / ${fmtCapacity(activeMount.totalGB)}`
                   : '未选择挂载'}
@@ -1391,7 +1399,7 @@ export function CloudDrive() {
                   <th scope="col" className="type-caption-upper w-[96px] px-4 py-2.5 text-right font-medium text-muted">
                     大小
                   </th>
-                  <th scope="col" className="type-caption-upper w-[168px] px-4 py-2.5 font-medium text-muted">
+                  <th scope="col" className="type-caption-upper w-[168px] px-4 py-2.5 font-medium text-muted @max-[760px]/main:hidden">
                     修改日期
                   </th>
                   <th scope="col" className="type-caption-upper w-[140px] px-5 py-2.5 text-right font-medium text-muted">
@@ -1421,7 +1429,7 @@ export function CloudDrive() {
                     <td className="ut-tnum px-4 py-2.5 text-right text-[12.5px] text-muted">
                       {node.kind === 'folder' ? (node.children ? `${node.children.length} 项` : '文件夹') : node.size}
                     </td>
-                    <td className="ut-tnum whitespace-nowrap px-4 py-2.5 text-[12.5px] text-muted">{node.date}</td>
+                    <td className="ut-tnum whitespace-nowrap px-4 py-2.5 text-[12.5px] text-muted @max-[760px]/main:hidden">{node.date}</td>
                     <td className="px-5 py-2.5 text-right">
                       {node.kind === 'folder' ? (
                         <button
@@ -1472,7 +1480,7 @@ export function CloudDrive() {
               </tbody>
             </table>
 
-            <div className="flex items-center justify-between border-t border-hairline-soft px-5 py-2.5 text-[12px] text-muted">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft px-5 py-2.5 text-[12px] text-muted">
               <span>
                 共 {realMode ? realTotal : currentNodes.length} 项 · {folderCount} 个文件夹 · {fileCount} 个文件
                 {realMode && realProvider ? ` · ${realProvider}` : ''}
@@ -1484,8 +1492,8 @@ export function CloudDrive() {
           </Card>
 
           <Card tone="dark" className="mt-4 border border-hairline p-5" style={{ borderColor: 'var(--c-hairline)' }}>
-            <div className="flex items-start justify-between gap-6">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <Server className="h-4 w-4 text-accent-teal" />
                   <span className="type-caption-upper text-on-dark-soft">WEBDAV 服务</span>
@@ -1526,7 +1534,7 @@ export function CloudDrive() {
             <div className="mt-4 flex items-center gap-2">
               <div
                 className={cn(
-                  'flex h-10 flex-1 items-center rounded-md border border-hairline bg-surface-dark-soft px-3 font-mono text-[13px]',
+                  'flex h-10 min-w-0 flex-1 items-center truncate rounded-md border border-hairline bg-surface-dark-soft px-3 font-mono text-[13px]',
                   webdavActive ? 'text-on-dark' : 'text-on-dark-soft line-through',
                 )}
               >

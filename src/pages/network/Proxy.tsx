@@ -590,7 +590,7 @@ export function ProxyPage() {
         status={
           <span
             data-testid="proxy-engine-state"
-            className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
           >
             <StatusDot color={proxyState?.running ? 'success' : 'muted'} pulse={Boolean(proxyState?.running)} />
             mihomo · {proxyState?.running ? '运行中' : '未运行'}
@@ -608,8 +608,8 @@ export function ProxyPage() {
       />
 
       {realMode && proxyState?.staleBackup && (
-        <Card className="mb-4 flex items-center justify-between gap-4 p-4" data-testid="proxy-stale-banner">
-          <div className="flex items-start gap-2.5">
+        <Card className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-4 overflow-hidden p-4" data-testid="proxy-stale-banner">
+          <div className="flex min-w-0 items-start gap-2.5">
             <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
             <div>
               <div className="type-title-sm text-ink">检测到上次异常退出残留的系统代理备份</div>
@@ -631,17 +631,17 @@ export function ProxyPage() {
         </div>
       )}
 
-      <section className="grid grid-cols-12 gap-4" aria-label="代理控制">
-        <Card className="col-span-8 p-5">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
+      <section className="grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-12" aria-label="代理控制">
+        <Card className="col-span-1 min-w-0 overflow-hidden p-5 [@container_main_(min-width:760px)]:col-span-8">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-start gap-3">
               <IconTile tone={proxyOn ? 'coral' : 'card'}>
                 <Globe2 className="h-5 w-5" />
               </IconTile>
               <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="type-title-md text-ink">系统代理</h2>
-                  <span data-testid="proxy-status">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="type-title-md whitespace-nowrap text-ink">系统代理</h2>
+                  <span data-testid="proxy-status" className="whitespace-nowrap">
                     <Badge tone={proxyOn ? 'teal' : 'neutral'} dot>
                       {proxyOn ? '已开启' : '已关闭'}
                     </Badge>
@@ -650,7 +650,7 @@ export function ProxyPage() {
                     <span
                       data-testid="proxy-engine-state"
                       data-running={connected ? 'true' : 'false'}
-                      className="rounded-pill border border-hairline px-2 py-0.5 text-[11px] text-muted"
+                      className="whitespace-nowrap rounded-pill border border-hairline px-2 py-0.5 text-[11px] text-muted"
                     >
                       {connected ? `mihomo 运行中${proxyState?.pid ? ` · pid ${proxyState.pid}` : ''}` : 'mihomo 未运行'}
                     </span>
@@ -661,7 +661,9 @@ export function ProxyPage() {
                 </p>
               </div>
             </div>
-            <Switch checked={proxyOn} onChange={handleProxyToggle} label="系统代理开关" />
+            <span className="shrink-0">
+              <Switch checked={proxyOn} onChange={handleProxyToggle} label="系统代理开关" />
+            </span>
           </div>
 
           <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 rounded-md bg-surface-soft px-3.5 py-2 font-mono text-[12px] text-muted">
@@ -675,7 +677,7 @@ export function ProxyPage() {
               <span className="type-caption text-ink">代理模式</span>
               <span className="text-[12px] text-muted-soft">三选一</span>
             </div>
-            <div className="mt-2 grid grid-cols-3 gap-2" role="radiogroup" aria-label="代理模式">
+            <div className="mt-2 flex flex-wrap gap-2" role="radiogroup" aria-label="代理模式">
               {MODES.map((m) => {
                 const active = mode === m.id
                 return (
@@ -687,7 +689,7 @@ export function ProxyPage() {
                     disabled={!proxyOn}
                     onClick={() => handleModeChange(m.id)}
                     className={cn(
-                      'rounded-md border px-3.5 py-3 text-left transition-colors disabled:opacity-50',
+                      'min-w-[140px] flex-1 basis-[30%] rounded-md border px-3.5 py-3 text-left transition-colors disabled:opacity-50',
                       active ? 'border-primary bg-surface-cream-strong' : 'border-hairline-soft bg-canvas hover:bg-surface-soft',
                     )}
                   >
@@ -709,37 +711,39 @@ export function ProxyPage() {
             </div>
           </div>
 
-          <div className="mt-4 flex items-center justify-between gap-4 border-t border-hairline-soft pt-4">
-            <div className="flex items-start gap-2.5">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft pt-4">
+            <div className="flex min-w-0 items-start gap-2.5">
               <Shield className="mt-0.5 h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="type-caption text-ink">TUN 模式</span>
-                  <Badge tone="amber">需管理员权限</Badge>
-                  {tunOn && <Badge tone="teal">已开启</Badge>}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="type-caption whitespace-nowrap text-ink">TUN 模式</span>
+                  <span className="whitespace-nowrap"><Badge tone="amber">需管理员权限</Badge></span>
+                  {tunOn && <span className="whitespace-nowrap"><Badge tone="teal">已开启</Badge></span>}
                 </div>
                 <p className="mt-0.5 text-[12px] text-muted">创建 wintun 虚拟网卡，接管 UDP 与不遵循系统代理的程序。</p>
               </div>
             </div>
-            <Switch checked={tunOn} onChange={handleTunToggle} label="TUN 模式开关" />
+            <span className="shrink-0">
+              <Switch checked={tunOn} onChange={handleTunToggle} label="TUN 模式开关" />
+            </span>
           </div>
           {tunOn && (
             <p className="mt-2 text-[11px] text-muted-soft">wintun 适配器「Useful-Tool-TUN」 · 路由 0.0.0.0/0 已接管 · 需重启后完全生效的规则除外</p>
           )}
         </Card>
 
-        <Card tone="dark" className="col-span-4 flex flex-col p-5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="type-caption-upper text-on-dark-soft">当前节点 · ACTIVE</span>
-            <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
+        <Card tone="dark" className="col-span-1 flex min-w-0 flex-col overflow-hidden p-5 [@container_main_(min-width:760px)]:col-span-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="type-caption-upper whitespace-nowrap text-on-dark-soft">当前节点 · ACTIVE</span>
+            <span className="flex items-center gap-1.5 whitespace-nowrap text-[12px] text-accent-teal">
               <span className={cn('h-1.5 w-1.5 rounded-full bg-accent-teal', connected && 'ut-pulse')} />
               {connected ? '已连接' : '未运行'}
             </span>
           </div>
           <div className="mt-3">
-            <div className="type-title-lg text-on-dark">{selected.name}</div>
+            <div className="type-title-lg break-words text-on-dark [overflow-wrap:anywhere]">{selected.name}</div>
             <div className="mt-0.5 text-[12.5px] text-on-dark-soft">{selected.tier} · {selected.protocol}</div>
-            <div className="mt-1 font-mono text-[11px] text-on-dark-soft">{selected.endpoint}</div>
+            <div className="mt-1 break-all font-mono text-[11px] text-on-dark-soft">{selected.endpoint}</div>
           </div>
           <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/10 pt-3">
             <div>
@@ -757,33 +761,34 @@ export function ProxyPage() {
               </div>
             </div>
           </div>
-          <div className="mt-auto flex items-center justify-between border-t border-white/10 pt-3 text-[12px] text-on-dark-soft">
+          <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3 text-[12px] text-on-dark-soft">
             <span>{realMode ? `mihomo · ${connected ? '运行中' : '未运行'}` : 'mihomo v1.19.12'}</span>
-            <span className="ut-tnum">
+            <span className="ut-tnum whitespace-nowrap">
               {realMode ? `↑ ${upNow.toFixed(1)} · ↓ ${downNow.toFixed(1)} MB/s` : '↑ 1.2 · ↓ 8.6 MB/s'}
             </span>
           </div>
         </Card>
       </section>
 
-      <section className="mt-4 grid grid-cols-12 gap-4" aria-label="节点与流量">
-        <Card className="col-span-8 overflow-hidden">
-          <div className="flex items-center justify-between gap-4 border-b border-hairline-soft px-5 py-4">
-            <div>
-              <h2 className="type-title-md text-ink">节点列表</h2>
+      <section className="mt-4 grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-12" aria-label="节点与流量">
+        <Card className="col-span-1 min-w-0 overflow-hidden [@container_main_(min-width:760px)]:col-span-8">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-5 py-4">
+            <div className="min-w-0">
+              <h2 className="type-title-md whitespace-nowrap text-ink">节点列表</h2>
               <p className="mt-0.5 text-[12.5px] text-muted">
                 {realMode
                   ? `共 ${nodes.length} 个节点${activeSub ? ` · 来自 ${activeSub.name}` : ''}`
                   : '共 42 个节点 · 显示 10 个 · 来自 Campus-Plus 订阅'}
               </p>
             </div>
-            <Button variant="secondary" size="sm" onClick={runSpeedTest} disabled={testing} data-testid="proxy-speedtest">
+            <Button className="shrink-0" variant="secondary" size="sm" onClick={runSpeedTest} disabled={testing} data-testid="proxy-speedtest">
               {testing ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Gauge className="h-3.5 w-3.5" />}
               {testing ? '测速中…' : '全部测速'}
             </Button>
           </div>
 
-          <div className="grid grid-cols-[28px_minmax(0,1fr)_100px_80px_118px] gap-3 border-b border-hairline-soft px-5 py-2 type-caption-upper text-muted">
+          <div className="overflow-x-auto">
+          <div className="grid min-w-[560px] grid-cols-[28px_minmax(0,1fr)_100px_80px_118px] gap-3 border-b border-hairline-soft px-5 py-2 type-caption-upper text-muted">
             <span aria-hidden />
             <span>节点</span>
             <span>协议</span>
@@ -808,7 +813,7 @@ export function ProxyPage() {
                   onClick={() => selectNode(n.id)}
                   data-testid={`proxy-node-${safeTestId(n.id)}`}
                   className={cn(
-                    'grid w-full grid-cols-[28px_minmax(0,1fr)_100px_80px_118px] items-center gap-3 px-5 py-2.5 text-left transition-colors',
+                    'grid w-full min-w-[560px] grid-cols-[28px_minmax(0,1fr)_100px_80px_118px] items-center gap-3 px-5 py-2.5 text-left transition-colors',
                     active ? 'bg-surface-cream-strong' : 'hover:bg-surface-soft',
                   )}
                 >
@@ -839,13 +844,14 @@ export function ProxyPage() {
               )
             })}
           </div>
+          </div>
         </Card>
 
-        <div className="col-span-4 flex flex-col gap-4">
-          <Card className="p-5">
-            <div className="flex items-start justify-between">
-              <div>
-                <h2 className="type-title-sm text-ink">实时流量</h2>
+        <div className="col-span-1 flex min-w-0 flex-col gap-4 [@container_main_(min-width:760px)]:col-span-4">
+          <Card className="min-w-0 overflow-hidden p-5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="type-title-sm whitespace-nowrap text-ink">实时流量</h2>
                 <p className="mt-0.5 text-[12px] text-muted">最近 60 秒 · 1 秒采样</p>
               </div>
               <Activity className="h-4 w-4 text-muted" strokeWidth={1.8} />
@@ -876,10 +882,10 @@ export function ProxyPage() {
             </div>
           </Card>
 
-          <Card className="p-5">
+          <Card className="min-w-0 overflow-hidden p-5">
             <div className="flex items-center gap-2">
               <Router className="h-4 w-4 text-muted" strokeWidth={1.8} />
-              <h2 className="type-title-sm text-ink">本地端口</h2>
+              <h2 className="type-title-sm whitespace-nowrap text-ink">本地端口</h2>
             </div>
             <div className="mt-3 space-y-2">
               {portRows.map((p) => (
@@ -911,10 +917,10 @@ export function ProxyPage() {
 
       {realMode && (
         <section className="mt-4" aria-label="策略组">
-          <Card className="p-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="type-title-sm text-ink">策略组</h2>
+          <Card className="min-w-0 overflow-hidden p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="type-title-sm whitespace-nowrap text-ink">策略组</h2>
                 <p className="mt-0.5 text-[12.5px] text-muted">
                   mihomo 实时策略组 · 共 {proxyState?.groups.length ?? 0} 个 · 点击成员切换当前节点
                 </p>
@@ -928,7 +934,7 @@ export function ProxyPage() {
                 暂无策略组 · 启动内核并选择订阅后，这里会显示真实的 Selector / URLTest 策略组
               </div>
             ) : (
-              <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2" data-testid="proxy-group-list">
+              <div className="mt-3 grid grid-cols-1 gap-3 [@container_main_(min-width:900px)]:grid-cols-2" data-testid="proxy-group-list">
                 {(proxyState?.groups ?? []).map((group, index) => {
                   const current = group.now || ''
                   const busy = testingGroup === group.name
@@ -938,9 +944,9 @@ export function ProxyPage() {
                       data-testid={`proxy-group-${safeTestId(group.name)}`}
                       className="rounded-md border border-hairline-soft bg-surface-soft px-3 py-3"
                     >
-                      <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="truncate text-[13px] font-medium text-ink">{group.name}</span>
                             <Badge tone="neutral">{group.kind || 'Selector'}</Badge>
                           </div>
@@ -949,6 +955,7 @@ export function ProxyPage() {
                           </p>
                         </div>
                         <Button
+                          className="shrink-0"
                           variant="ghost"
                           size="sm"
                           onClick={() => runGroupSpeedTest(group.name)}
@@ -994,11 +1001,11 @@ export function ProxyPage() {
         </section>
       )}
 
-      <section className="mt-4 grid grid-cols-12 gap-4" aria-label="订阅与规则摘要">
-        <Card className="col-span-5 p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="type-title-sm text-ink">订阅</h2>
+      <section className="mt-4 grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-12" aria-label="订阅与规则摘要">
+        <Card className="col-span-1 min-w-0 overflow-hidden p-5 [@container_main_(min-width:760px)]:col-span-5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="type-title-sm whitespace-nowrap text-ink">订阅</h2>
               <p className="mt-0.5 text-[12.5px] text-muted">
                 {realMode
                   ? proxyState?.profileName
@@ -1007,7 +1014,7 @@ export function ProxyPage() {
                   : 'Campus-Plus · 远程订阅'}
               </p>
             </div>
-            <Button variant="secondary" size="sm" onClick={updateSubscription} disabled={subUpdating}>
+            <Button className="shrink-0" variant="secondary" size="sm" onClick={updateSubscription} disabled={subUpdating}>
               <RefreshCw className={cn('h-3.5 w-3.5', subUpdating && 'animate-spin')} />
               {subUpdating ? '更新中…' : '更新订阅'}
             </Button>
@@ -1065,22 +1072,22 @@ export function ProxyPage() {
                   )
                 })}
               </div>
-              <div className="mt-3 grid grid-cols-[minmax(0,1fr)_120px_auto] gap-2">
+              <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Input
                   aria-label="订阅 URL"
                   value={subUrl}
                   onChange={(e) => setSubUrl(e.target.value)}
                   placeholder="https://example.com/sub.yaml"
-                  className="font-mono text-[12px]"
+                  className="min-w-0 flex-1 font-mono text-[12px]"
                 />
                 <Input
                   aria-label="订阅名称"
                   value={subName}
                   onChange={(e) => setSubName(e.target.value)}
                   placeholder="名称（可选）"
-                  className="text-[12px]"
+                  className="w-[120px] shrink-0 text-[12px]"
                 />
-                <Button variant="primary" size="sm" onClick={addSubscription} disabled={subBusy || !subUrl.trim()}>
+                <Button className="shrink-0" variant="primary" size="sm" onClick={addSubscription} disabled={subBusy || !subUrl.trim()}>
                   添加订阅
                 </Button>
               </div>
@@ -1132,19 +1139,21 @@ export function ProxyPage() {
           )}
         </Card>
 
-        <Card className="col-span-7 p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="type-title-sm text-ink">规则摘要</h2>
+        <Card className="col-span-1 min-w-0 overflow-hidden p-5 [@container_main_(min-width:760px)]:col-span-7">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="type-title-sm whitespace-nowrap text-ink">规则摘要</h2>
               <p className="mt-0.5 text-[12.5px] text-muted">
                 {realMode
                   ? `mihomo 规则集 · 代理组 ${proxyState?.groups.length ?? 0} 个 · 节点 ${nodes.length} 个`
                   : 'mihomo 规则集 · 12,843 条 · 今日命中 4,218 次'}
               </p>
             </div>
-            <Badge tone={mode === 'rule' ? 'teal' : 'outline'} dot={mode === 'rule'}>
-              {mode === 'rule' ? '规则模式生效中' : mode === 'global' ? '全局模式生效中' : '直连模式生效中'}
-            </Badge>
+            <span className="whitespace-nowrap">
+              <Badge tone={mode === 'rule' ? 'teal' : 'outline'} dot={mode === 'rule'}>
+                {mode === 'rule' ? '规则模式生效中' : mode === 'global' ? '全局模式生效中' : '直连模式生效中'}
+              </Badge>
+            </span>
           </div>
           <div className="mt-4 flex h-2 overflow-hidden rounded-pill bg-surface-cream-strong">
             <span className="h-full bg-accent-teal" style={{ width: '61%' }} />
@@ -1156,7 +1165,7 @@ export function ProxyPage() {
             <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-primary" /> PROXY 36% · 1,518 次</span>
             <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-accent-amber" /> REJECT 3% · 127 次</span>
           </div>
-          <div className="mt-4 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2 font-mono text-[12px] leading-[1.8] text-muted">
+          <div className="mt-4 overflow-x-auto rounded-md border border-hairline-soft bg-surface-soft px-3 py-2 font-mono text-[12px] leading-[1.8] text-muted">
             {RULE_SAMPLES.map((r) => (
               <div key={r} className="whitespace-pre">{r}</div>
             ))}
@@ -1165,7 +1174,7 @@ export function ProxyPage() {
         </Card>
       </section>
 
-      <div className="mt-4 flex items-center justify-between text-[11px] text-muted-soft">
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-soft">
         <span>
           {realMode
             ? `mihomo · ${connected ? `运行中 pid ${proxyState?.pid ?? '—'}` : '未运行'} · 控制接口 ${proxyState?.externalController ?? '127.0.0.1:9090'}`

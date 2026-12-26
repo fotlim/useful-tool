@@ -445,8 +445,8 @@ export function ClipboardPage() {
         </div>
       </Card>
 
-      <section className="mt-4 grid grid-cols-12 items-start gap-4">
-        <div className="col-span-8 space-y-4">
+      <section className="mt-4 grid grid-cols-12 items-start gap-4 @max-[760px]/main:grid-cols-1">
+        <div className="col-span-8 min-w-0 space-y-4 @max-[760px]/main:col-span-1">
           <div>
             <SectionHeading
               title="常用片段置顶"
@@ -456,13 +456,13 @@ export function ClipboardPage() {
             {pinnedView.length === 0 ? (
               <Card className="px-5 py-8 text-center text-[13px] text-muted">暂无置顶片段</Card>
             ) : (
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-3 gap-3 @max-[760px]/main:grid-cols-1">
                 {pinnedView.map((p) => (
                   <Card key={p.id} className="flex flex-col p-4">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <Badge tone="outline">{p.kind === 'code' ? '代码' : '文本'}</Badge>
-                        <span className="type-caption truncate text-muted">{p.tag}</span>
+                        <span className="type-caption min-w-0 truncate text-muted">{p.tag}</span>
                       </div>
                       <button
                         type="button"
@@ -510,7 +510,7 @@ export function ClipboardPage() {
                 <Badge>{items.length} 条{realMode ? '记录' : '示例'}</Badge>
               </div>
               <div className="flex items-center gap-2">
-                <div className="relative w-60">
+                <div className="relative w-60 max-w-full min-w-0">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
                   <Input
                     aria-label="搜索剪贴板历史"
@@ -543,28 +543,36 @@ export function ClipboardPage() {
                       className={cn(
                         'grid items-center gap-3 border-b border-hairline-soft px-5 py-2.5 transition-colors last:border-b-0 hover:bg-surface-soft',
                         realMode
-                          ? 'grid-cols-[32px_minmax(0,1fr)_112px_88px_92px] cursor-pointer'
-                          : 'grid-cols-[32px_minmax(0,1fr)_112px_88px_64px]',
+                          ? 'grid-cols-[32px_minmax(0,1fr)_112px_88px_92px] cursor-pointer @max-[760px]/main:grid-cols-[32px_minmax(0,1fr)_auto]'
+                          : 'grid-cols-[32px_minmax(0,1fr)_112px_88px_64px] @max-[760px]/main:grid-cols-[32px_minmax(0,1fr)_auto]',
                       )}
                     >
-                      <span className="flex h-8 w-8 items-center justify-center rounded-md bg-surface-card text-muted">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-surface-card text-muted">
                         <TypeIcon type={item.type} className="h-4 w-4" />
                       </span>
                       <div className="min-w-0">
-                        <p
-                          className={cn(
-                            'truncate text-[13px] text-ink',
-                            item.type === 'code' && 'font-mono text-[12px]',
-                            item.type === 'image' && 'italic',
-                          )}
-                        >
-                          {item.content}
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="hidden shrink-0 whitespace-nowrap rounded-pill bg-surface-card px-2 py-[2px] text-[11px] text-muted @max-[760px]/main:inline-flex">
+                            {TYPE_LABEL[item.type]}
+                          </span>
+                          <p
+                            className={cn(
+                              'min-w-0 flex-1 truncate text-[13px] text-ink',
+                              item.type === 'code' && 'font-mono text-[12px]',
+                              item.type === 'image' && 'italic',
+                            )}
+                          >
+                            {item.content}
+                          </p>
+                        </div>
+                        <p className="hidden truncate text-[11px] text-muted-soft @max-[760px]/main:block">
+                          {item.source} · {item.time}
                         </p>
-                        <p className="text-[11px] text-muted-soft">{TYPE_LABEL[item.type]}</p>
+                        <p className="shrink-0 whitespace-nowrap text-[11px] text-muted-soft @max-[760px]/main:hidden">{TYPE_LABEL[item.type]}</p>
                       </div>
-                      <span className="truncate text-[12px] text-muted">{item.source}</span>
-                      <span className="text-right text-[12px] text-muted-soft">{item.time}</span>
-                      <div className="flex justify-end gap-0.5">
+                      <span className="truncate text-[12px] text-muted @max-[760px]/main:hidden">{item.source}</span>
+                      <span className="text-right text-[12px] text-muted-soft @max-[760px]/main:hidden">{item.time}</span>
+                      <div className="flex shrink-0 justify-end gap-0.5">
                         <button
                           type="button"
                           aria-label={realMode ? `回贴 ${item.content}` : `复制 ${item.content}`}
@@ -619,7 +627,7 @@ export function ClipboardPage() {
               </div>
             )}
 
-            <div className="flex items-center justify-between border-t border-hairline-soft px-5 py-2.5 text-[12px] text-muted">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft px-5 py-2.5 text-[12px] text-muted">
               <span>
                 显示 {visible.length} / {items.length} 条{realMode ? '记录' : '示例'} · 已记录 {recordedCount} 条
               </span>
@@ -632,7 +640,7 @@ export function ClipboardPage() {
           </Card>
         </div>
 
-        <div className="col-span-4 space-y-4">
+        <div className="col-span-4 min-w-0 space-y-4 @max-[760px]/main:col-span-1">
           <Card className="p-5">
             <div className="flex items-center gap-2.5">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-card text-accent-teal">
@@ -668,24 +676,22 @@ export function ClipboardPage() {
                 <span className="type-caption text-ink">敏感应用列表</span>
                 <span className="ut-tnum text-[11px] text-muted-soft">{sensitiveApps.length} 个</span>
               </div>
-              <div className="mt-2 space-y-1.5">
+              <div className="mt-2 flex flex-wrap gap-2">
                 {sensitiveApps.map((app) => (
                   <div
                     key={app}
-                    className="flex items-center justify-between rounded-md border border-hairline-soft px-2.5 py-2"
+                    className="flex max-w-full min-w-0 items-center gap-1.5 rounded-md border border-hairline-soft px-2.5 py-1.5"
                   >
-                    <span className="flex items-center gap-2 text-[13px] text-ink">
-                      <span className="flex h-6 w-6 items-center justify-center rounded-[4px] bg-surface-card text-[10px] font-semibold text-muted">
-                        {app[0]}
-                      </span>
-                      {app}
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] bg-surface-card text-[10px] font-semibold text-muted">
+                      {app[0]}
                     </span>
+                    <span className="min-w-0 truncate text-[12.5px] text-ink">{app}</span>
                     <button
                       type="button"
                       aria-label={`移除 ${app}`}
                       title="移除"
                       onClick={() => removeSensitiveApp(app)}
-                      className="rounded p-1 text-muted-soft transition-colors hover:bg-surface-soft hover:text-error"
+                      className="shrink-0 rounded p-0.5 text-muted-soft transition-colors hover:bg-surface-soft hover:text-error"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -704,7 +710,7 @@ export function ClipboardPage() {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') addSensitiveApp()
                     }}
-                    className="h-9"
+                    className="h-9 min-w-0 flex-1"
                   />
                   <Button variant="primary" size="sm" onClick={addSensitiveApp}>
                     添加
@@ -745,8 +751,8 @@ export function ClipboardPage() {
             </div>
             <div className="mt-3 space-y-2 text-[12px]">
               <div className="flex items-center justify-between gap-3">
-                <span className="text-muted">数据库</span>
-                <span className="truncate font-mono text-[11px] text-ink">{storagePath}</span>
+                <span className="shrink-0 text-muted">数据库</span>
+                <span className="min-w-0 flex-1 truncate text-right font-mono text-[11px] text-ink">{storagePath}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-muted">占用空间</span>

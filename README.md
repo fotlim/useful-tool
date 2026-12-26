@@ -149,11 +149,33 @@
 | 托盘稳定性 | `src-tauri/src/tray.rs` · `src-tauri/src/memory.rs` | 编译期内嵌 `icons/32x32.png` 解码为 RGBA（不依赖运行期路径/default_window_icon）；菜单签名缓存 Diff，签名一致跳过 `set_menu`；移除内存遥测每 2 秒刷新托盘的高频调用。 |
 | 移除设计规范页 | `src/lib/routes.ts` · `src/App.tsx` · `src/components/AppShell.tsx` · `scripts/smoke.mjs` | 删除 `#/design-system` 路由、侧栏/命令面板入口、页面组件与 smoke 断言；旧 hash 自动回落到工作台；全局 CSS / Design Tokens 不动。 |
 
+## Phase 2C-Hotfix2.1 交付一览
+
+### 引擎与日志收口
+
+| 修复 | 落点 | 关键结果 |
+|---|---|---|
+| Aria2 `rpc-secret` 与删除/种子 | `src-tauri/src/downloader.rs` · `src/pages/media/Downloader.tsx` | 空 secret 自动生成 32 hex 持久化，conf 不写空值；`forceRemove → removeDownloadResult → saveSession` 两段幂等删除 + `removed` 过滤；`aria2_add_torrent_file` 校验扩展名/≤32MB 并 Base64 导入；下载器双 Tab + `useTauriFileDrop` 种子直投 + 删除乐观移除。 |
+| OpenList `admin set` 判定 | `src-tauri/src/cloud_drive.rs` | v4.2.10 参数顺序核验；退出码 0 + ANSI 清理后无 `FATA/ERRO/Usage:/unknown flag/Error:` 即通过；失败写 `cloud_drive` ERROR 日志并脱敏摘要；补 `init_status`/`init/setup` 首启管理员初始化。 |
+| yt-dlp Cookie 与封面 | `src-tauri/src/video.rs` · `src/pages/media/VideoDownload.tsx` | `cookieMode=auto` 按站点路由（公开站空 Cookie、强依赖站 cookies.txt/Edge/Chrome）、`cookieDefaultBrowser`/`cookieDomains`；封面默认不勾，封面转码失败自动去参数重试保视频，`--ffmpeg-location` 固定注入。 |
+| 深度内存清理 | `crates/ut-helper/src/main.rs` · `src-tauri/src/memory.rs` · `src/pages/system/MemoryCleaner.tsx` | Mem Reduct 5 步顺序 + `NtQuerySystemInformation(80)` 真实待机统计 + 特权/NTSTATUS 错误透出；`elevated/cacheAvailable/standbyAvailable`；未提权显示「系统缓存/待机：未提权跳过」+ 一键提权。 |
+| 日志中心真实流 | `src-tauri/src/logs.rs` · `src/pages/platform/Logs.tsx` · `src/lib/bridge.ts` | Tauri 桌面态彻底移除模拟定时器与假日志；`logs_modules`/`logs_export` + 真实 query/subscribe/clear/export；空态与模块/级别/搜索基于真实环形缓冲。 |
+
+### 响应式与版面精修（Hotfix2.1-UI）
+
+| 修复 | 落点 | 关键结果 |
+|---|---|---|
+| 窗口与外壳防线 | `src-tauri/tauri.conf.json` · `src/components/AppShell.tsx` · `src/index.css` | 主窗口最小 **760×560**；TopBar 面包屑单行截断、搜索框弹性收缩、右侧控件 `shrink-0`；Sidebar 三段 Flex（Brand / 可滚动 nav / 底部引擎卡），<1080px 自动 64px 图标栏 + 手动展开；`#ut-main` 声明 `container-type:inline-size; container-name:main`。 |
+| PageHeader 防骑标题 | `src/components/ui.tsx` | 标题/眉标/按钮同一 Flex 行且按钮组可整体换行；简介移出双栏、独占整行（`max-w-[960px]`），任何宽度不被按钮挤压成竖条。 |
+| 多栏与卡片防溢出 | Proxy / Downloader / Video / NcmUnlock / Clipboard / CloudDrive / Dashboard | 基于 `<main>` 容器查询降列：Proxy 顶部/底部件 12→1；Downloader 4 KPI→2×2、任务表内滚；Video 队列表内滚；NCM/Clipboard/Cloud 双栏→单列、KPI→2×2、文件表窄屏隐藏低优先列；Bento 渲染层 ≥960→4 / 560–959→2 / <560→1（持久化 4 列配置不变）。 |
+| 书签 & 校园网减法 | `src/pages/file/Bookmarks.tsx` · `src/pages/network/CampusAuth.tsx` | 书签页头三按钮统一、移除假只读标签、文案与数字单源（来源行合计=体检总数）、<760 单列；校园网删除在线时长/守护参数/阈值重复、连接详情并入左卡、3 列指标防撞、<760 单列。 |
+| 全站多视口防崩 Smoke | `scripts/smoke.mjs` | 1440×900 / 1024×720 / 760×720 遍历 9 核心页：无横向溢出、面包屑单行≤32px、PageHeader 按钮不与标题/眉标相交、简介宽度≥内容区 75%、侧栏底部不遮导航、Proxy「添加订阅」不越卡右界。 |
+
 ### 铁律（Phase 1 底座，Phase 1.5 / 1.6 / 1.7 / 1.8 延续）
 
 - **界面同源**：Phase 1 零重写平移 Phase 0 定稿（含 `.bg-surface-dark` 作用域修复）；Phase 1.5 只做本指令的体验升级，继续只用 `tokens.css`。
 - **主进程绝不整体提权**：主窗口普通用户运行，确保 Tauri v2 `onDragDropEvent` 文件拖拽不被 UIPI 拦截；提权只走 `crates/ut-helper` 的固定白名单。
-- **严格控界**：Phase 2A 实装 ut-helper + 内存清理 / 校园网认证 / 开机自启 / 网络工具；Phase 2B 已交付 Mihomo / Aria2 / yt-dlp / ncmdump 四项真实引擎、组件管理器真实下载解压、统一引擎设置抽屉真生效与托盘/Bento 联动，并同步完成 Phase 2A-fix 校园网多网关升级；Phase 2C 已交付剪贴板、OpenList 多网盘、离线格式转换、多浏览器书签与组件 openlist/pandoc 官方源，并完成 Phase 2C-Hotfix 五项实机体验修复。
+ - **严格控界**：Phase 2A 实装 ut-helper + 内存清理 / 校园网认证 / 开机自启 / 网络工具；Phase 2B 已交付 Mihomo / Aria2 / yt-dlp / ncmdump 四项真实引擎、组件管理器真实下载解压、统一引擎设置抽屉真生效与托盘/Bento 联动，并同步完成 Phase 2A-fix 校园网多网关升级；Phase 2C 已交付剪贴板、OpenList 多网盘、离线格式转换、多浏览器书签与组件 openlist/pandoc 官方源；Phase 2C-Hotfix / Hotfix2 / Hotfix2.1 完成实机引擎、日志与全站响应式收口，Hotfix2.1-UI 锁定 760×560 最小窗口与容器查询布局。
 - **双模桥接**：所有后端调用收口 `src/lib/bridge.ts`，浏览器下缓存内存演示数据，76 项 UI smoke 全过。
 
 ## 快速开始
@@ -166,7 +188,7 @@ pnpm install
 pnpm dev          # http://127.0.0.1:4173（另开一个终端跑下面的 smoke / shots）
 pnpm build        # tsc --noEmit + vite build → dist/
 pnpm preview      # 预览构建产物（默认 4173，先停 dev）
-pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 76/76）
+pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 82/82）
 pnpm shots        # 重拍 65 张最终截图（含 Phase 1.8 的 4 张新图，需要 dev 在 4173）
 pnpm tauri:dev    # Tauri v2 桌面开发（beforeDevCommand = pnpm dev, devUrl = 127.0.0.1:4173）
 pnpm tauri:build  # 打 Windows 安装包（NSIS/MSI 骨架）
@@ -306,6 +328,9 @@ useful-tool/
 - Phase 2C-Hotfix2 前端：`pnpm typecheck` 0 error；`pnpm build` 成功；`pnpm smoke`（Web 回退）**76 passed / 0 failed**。
 - Phase 2C-Hotfix2 Release 构建：`cargo build --release --workspace` 成功；`tauri build --no-bundle` 成功，最终 `target/release/useful-tool.exe` **38,808,576 bytes**，同目录 `ut-helper.exe` **666,624 bytes**。
 - Phase 2C-Hotfix2 本机验证：Agent 用等价 `aria2.conf` 实跑 aria2c 1.37.0 验证 `aria2.getVersion` 返回 1.37.0 且未提前退出；下载器失败态模拟确认 `E_ARIA2_START_TIMEOUT` 详情、内联启动按钮、`0.0 MB/s` / `0 KB/s` 无演示残留；Converter 用双页文本 PDF 验证 TXT/Markdown 闭环，扫描件返回 `E_PDF_NO_TEXT_LAYER`、加密分类返回 `E_PDF_ENCRYPTED`；OpenList 401 自愈与存储 CRUD 用 loopback mock 验证；Tauri 托盘图标测试校验宽高与非空 RGBA 像素。本机未安装真实 openlist/pandoc，真实网盘授权与 UAC 未在无人值守下验证。
+- Phase 2C-Hotfix2.1 Rust：`cargo fmt --all -- --check` 通过；`cargo check --workspace --all-targets` 0 error；`cargo test --workspace` **516 passed / 0 failed**（useful-tool lib 475 + ut-helper 41）；本阶段仅改 `tauri.conf.json` 窗口最小尺寸，未改 Rust 业务功能。模块测试数：downloader 57、video 58、cloud_drive 24、logs 5、memory 14、ut-helper 41。
+- Phase 2C-Hotfix2.1-UI 前端：`pnpm typecheck` 0 error；`pnpm build` 成功；`pnpm smoke`（Web 回退）**82 passed / 0 failed**。新增多视口硬防崩：1440×900 / 1024×720 / 760×720 遍历 9 核心页，校验无横向溢出、面包屑单行 ≤32px、PageHeader 按钮不与标题/眉标相交、简介宽度 ≥内容区 75%、侧栏底部不遮导航且末项完整可见、Proxy「添加订阅」不越卡右界；另含书签双栏/单列、校园网三列指标不裁切等 3 条版面断言。
+- Phase 2C-Hotfix2.1 Release 构建：`cargo build --release --workspace` 成功；`tauri build --no-bundle` 成功，最终 `target/release/useful-tool.exe` **34,903,040 bytes**，同目录 `ut-helper.exe` **650,752 bytes**。
 - 项目目录已从 `C:\Users\LinOcean\Documents\deepseek-harness\小应用开发\useful-tool` 迁移至 **`F:\useful-tool`**；C 盘旧目录已核对全部文件 SHA-256 一致后删除，C 盘释放约 36 GB。
 
 > 说明：纯浏览器回退（`pnpm dev` / Playwright）中数据仍是内存演示数据，刷新重置、拖拽为模拟（`click to choose`）；在 Tauri 桌面容器内，前端经 `src/lib/bridge.ts` 走真实 `invoke` / `listen`，窗口控制与 `onDragDropEvent` 已接上。Phase 2C 已将剪贴板、OpenList、格式转换、书签全部接入，后续 Phase 2D 再接三个示例插件与第二梯队进阶插件。

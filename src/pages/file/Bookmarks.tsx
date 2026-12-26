@@ -119,17 +119,6 @@ const BOOKMARKS: BookmarkItem[] = [
   { id: 28, title: '百度网盘（重复）', url: 'https://pan.baidu.com/', folder: '未分类', status: 'ok', source: 'Edge', duplicate: true },
 ]
 
-const CATEGORIES = [
-  { name: '开发工具', count: 486 },
-  { name: '阅读学习', count: 352 },
-  { name: '影音娱乐', count: 298 },
-  { name: '购物生活', count: 214 },
-  { name: '设计素材', count: 176 },
-  { name: '云盘文档', count: 165 },
-  { name: '社交资讯', count: 142 },
-  { name: '未分类', count: 1014 },
-]
-
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message
   if (typeof error === 'object' && error !== null && 'message' in error) {
@@ -291,31 +280,31 @@ export function Bookmarks() {
   const [backupLoading, setBackupLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
 
-  const selectedSources = sources.filter((s) => s.enabled)
-  const selectedTotal = selectedSources.reduce((sum, s) => sum + s.count, 0)
-  const stats = useMemo(() => {
-    if (tauri) {
-      const total = summary?.total ?? items.length
-      const ok = summary
-        ? summary.ok + summary.redirect
-        : items.filter((item) => item.status === 'ok' || item.status === 'redirect').length
-      const dead = summary
-        ? summary.dead + summary.restricted
-        : items.filter(
-            (item) =>
-              item.status === 'dead' ||
-              item.status === 'restricted' ||
-              item.status === '404' ||
-              item.status === 'timeout',
-          ).length
-      const dup = summary?.duplicates ?? items.filter((item) => item.duplicate).length
-      return { total, dead, dup, ok }
+  const selectedSources = useMemo(() => sources.filter((s) => s.enabled), [sources])
+  const baseList = useMemo(() => items.filter((b) => !removedIds.has(b.id)), [items, removedIds])
+  const sourceMatches = (source: BrowserSource, item: BookmarkItem) =>
+    item.sourceId ? item.sourceId === source.id : item.source === source.name
+  const selectedEntries = useMemo(
+    () => baseList.filter((item) => selectedSources.some((source) => sourceMatches(source, item))),
+    [baseList, selectedSources],
+  )
+  const selectedTotal = selectedEntries.length
+  const sourceCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const source of sources) {
+      counts.set(source.id, baseList.filter((item) => sourceMatches(source, item)).length)
     }
-    const total = selectedTotal
-    const dead = Math.round((total * 37) / 2847)
-    const dup = Math.round((total * 128) / 2847)
-    return { total, dead, dup, ok: total - dead }
-  }, [selectedTotal, tauri, summary, items])
+    return counts
+  }, [sources, baseList])
+  const stats = useMemo(() => {
+    const total = selectedEntries.length
+    const ok = selectedEntries.filter((item) => item.status === 'ok' || item.status === 'redirect').length
+    const dead = selectedEntries.filter(
+      (item) => item.status === 'dead' || item.status === 'restricted' || item.status === '404' || item.status === 'timeout',
+    ).length
+    const dup = selectedEntries.filter((item) => item.duplicate).length
+    return { total, dead, dup, ok }
+  }, [selectedEntries])
 
   const refreshItems = async () => {
     const entries = await bridge.bookmarks.getItems()
@@ -400,6 +389,7 @@ export function Bookmarks() {
   }, [tauri])
 
   const toggleSource = (id: string) => {
+    setSummary(null)
     setSources((prev) => prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)))
   }
 
@@ -451,15 +441,14 @@ export function Bookmarks() {
     toast(`开始扫描 ${selectedSources.map((s) => s.name).join(' / ')} · ${selectedTotal} 条书签`, 'info')
   }
 
-  const baseList = useMemo(() => items.filter((b) => !removedIds.has(b.id)), [items, removedIds])
   const visibleBookmarks = useMemo(() => {
-    let list = baseList
+    let list = selectedEntries
     if (tab === 'dead') list = list.filter((b) => b.status !== 'ok' && b.status !== 'redirect' && b.status !== 'unknown')
     if (tab === 'dupes') list = list.filter((b) => b.duplicate)
     const q = query.trim().toLowerCase()
     if (q) list = list.filter((b) => `${b.title} ${b.url} ${b.folder} ${b.source}`.toLowerCase().includes(q))
     return list
-  }, [baseList, tab, query])
+  }, [selectedEntries, tab, query])
 
   const allVisibleChecked = visibleBookmarks.length > 0 && visibleBookmarks.every((b) => selected.has(b.id))
 
@@ -655,6 +644,26 @@ export function Bookmarks() {
         })
         if (!path) return
         const entries = await bridge.bookmarks.importHtml({ path })
+        const imported = entries[0]
+        if (imported) {
+          const sourceId = imported.sourceId || 'html:import'
+          const sourceName = imported.source || 'HTML 导入'
+          setSources((prev) =>
+            prev.some((source) => source.id === sourceId || source.name === sourceName)
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    id: sourceId,
+                    name: sourceName,
+                    count: 0,
+                    meta: 'HTML 导入',
+                    path,
+                    enabled: true,
+                  },
+                ],
+          )
+        }
         setItems(entries.map(mapEntry))
         setSummary(null)
         toast(`已导入 ${entries.length} 条 HTML 书签`, 'success')
@@ -665,16 +674,15 @@ export function Bookmarks() {
   }
 
   const categoryList = useMemo(() => {
-    if (!tauri) return CATEGORIES
     const counts = new Map<string, number>()
-    for (const item of items) {
+    for (const item of selectedEntries) {
       const name = item.folder.trim() || '未分类'
       counts.set(name, (counts.get(name) ?? 0) + 1)
     }
     return Array.from(counts.entries())
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count)
-  }, [tauri, items])
+  }, [selectedEntries])
 
   const tabItems = [
     { id: 'all', label: '全部书签', count: stats.total },
@@ -683,41 +691,34 @@ export function Bookmarks() {
     { id: 'categories', label: '分类整理' },
   ]
 
-  const hasScanResult = tauri ? summary !== null : true
-  const okMetric = hasScanResult ? stats.ok : '—'
-  const deadMetric = hasScanResult ? stats.dead : '—'
-  const dupMetric = hasScanResult ? stats.dup : '—'
-  const healthPct = hasScanResult && stats.total > 0 ? Math.round((stats.ok / stats.total) * 100) : 0
+  const healthPct = stats.total > 0 ? Math.round((stats.ok / stats.total) * 100) : 0
 
   return (
     <>
       <PageHeader
         eyebrow="文件与效率 · BOOKMARKS"
         title="书签管理"
-        description="统一扫描 Chrome、Edge、Firefox 的本地书签，找出死链与重复项，再按主题重新整理。"
+        description="只读扫描 Chrome、Edge、Firefox 的本地书签，找出死链与重复项；仅手动清理时写回浏览器。"
         actions={
           <>
-            {tauri && (
-              <>
-                <Button variant="secondary" onClick={openBackupDialog}>
-                  <ArchiveRestore className="h-4 w-4" />
-                  备份恢复
-                </Button>
-                <Button variant="secondary" onClick={exportHtml} disabled={exporting}>
-                  <FileDown className="h-4 w-4" />
-                  {exporting ? '导出中…' : '导出 HTML'}
-                </Button>
-              </>
-            )}
-            <Badge tone="outline" className="h-10 px-4">
-              {tauri ? '扫描只读 · 清理会写回' : '只读扫描 · 不改浏览器数据'}
-            </Badge>
+            <Button variant="secondary" onClick={openBackupDialog}>
+              <ArchiveRestore className="h-4 w-4" />
+              备份恢复
+            </Button>
+            <Button variant="secondary" onClick={exportHtml} disabled={exporting}>
+              <FileDown className="h-4 w-4" />
+              {exporting ? '导出中…' : '导出 HTML'}
+            </Button>
+            <Button variant="secondary" onClick={importBookmarksHtml}>
+              <FileUp className="h-4 w-4" />
+              导入 HTML
+            </Button>
           </>
         }
       />
 
-      <section className="grid grid-cols-12 items-stretch gap-4" aria-label="书签概览">
-        <Card className="col-span-7 flex min-h-[300px] flex-col p-5">
+      <section className="@container/main grid grid-cols-12 items-stretch gap-4" aria-label="书签概览">
+        <Card className="col-span-7 flex min-h-[300px] min-w-0 flex-col overflow-hidden p-5 @max-[760px]/main:col-span-12">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -725,17 +726,13 @@ export function Bookmarks() {
                 <h2 className="type-title-md text-ink">书签来源与分布</h2>
               </div>
               <p className="mt-1 text-[12.5px] text-muted">
-                已选 <span className="ut-tnum text-ink">{selectedSources.length}</span> / {sources.length} 个来源 · 本地只读扫描
+                已选 <span className="ut-tnum text-ink">{selectedSources.length}</span> / {sources.length} 个来源
               </p>
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center">
               <Button variant="ghost" size="sm" onClick={rescanSources}>
                 <RefreshCw className="h-3.5 w-3.5" />
                 重新扫描来源
-              </Button>
-              <Button variant="ghost" size="sm" onClick={importBookmarksHtml}>
-                <FileUp className="h-3.5 w-3.5" />
-                导入 HTML
               </Button>
             </div>
           </div>
@@ -776,11 +773,8 @@ export function Bookmarks() {
                   </div>
                   <div className="shrink-0 text-right">
                     <div className="ut-tnum text-[16px] leading-none text-ink">
-                      {s.count}
+                      {sourceCounts.get(s.id) ?? 0}
                       <span className="ml-1 text-[11px] font-normal text-muted">条</span>
-                    </div>
-                    <div className={cn('mt-1 text-[10.5px]', s.enabled ? 'text-primary' : 'text-muted-soft')}>
-                      {s.enabled ? '已选择' : '未选择'}
                     </div>
                   </div>
                 </div>
@@ -789,7 +783,7 @@ export function Bookmarks() {
           </div>
 
           <div className="mt-auto pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <div className="flex items-center gap-2">
                 <Layers className="h-3.5 w-3.5 text-muted" />
                 <span className="type-caption-upper text-muted">文件夹分布</span>
@@ -825,14 +819,11 @@ export function Bookmarks() {
           </div>
         </Card>
 
-        <Card className="col-span-5 flex flex-col p-5">
+        <Card className="col-span-5 flex min-w-0 flex-col overflow-hidden p-5 @max-[760px]/main:col-span-12">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="type-caption-upper text-muted">LINK CHECK</div>
               <h2 className="mt-1 type-title-md text-ink">书签体检</h2>
-              <p className="mt-1 text-[12.5px] leading-[1.5] text-muted">
-                逐个检查 HTTP 状态与重复 URL；只读扫描，不会改动浏览器数据。
-              </p>
             </div>
             <Badge tone={scanning ? 'warning' : 'success'} dot className="mt-0.5 shrink-0">
               {scanning ? '扫描中' : '就绪'}
@@ -846,22 +837,22 @@ export function Bookmarks() {
             </div>
             <div className="px-3">
               <div className="type-caption-upper text-muted">可用</div>
-              <div className="ut-tnum mt-0.5 font-mono text-[20px] leading-tight text-accent-teal">{okMetric}</div>
+              <div className="ut-tnum mt-0.5 font-mono text-[20px] leading-tight text-accent-teal">{stats.ok}</div>
             </div>
             <div className="px-3">
               <div className="type-caption-upper text-muted">失效</div>
-              <div className="ut-tnum mt-0.5 font-mono text-[20px] leading-tight text-error">{deadMetric}</div>
+              <div className="ut-tnum mt-0.5 font-mono text-[20px] leading-tight text-error">{stats.dead}</div>
             </div>
             <div className="px-3 pr-4">
               <div className="type-caption-upper text-muted">重复</div>
-              <div className="ut-tnum mt-0.5 font-mono text-[20px] leading-tight text-ink">{dupMetric}</div>
+              <div className="ut-tnum mt-0.5 font-mono text-[20px] leading-tight text-ink">{stats.dup}</div>
             </div>
           </div>
 
           <div className="mt-3">
             <div className="flex items-center justify-between text-[11.5px]">
               <span className="text-muted">健康度</span>
-              <span className="ut-tnum text-ink">{hasScanResult ? `${healthPct}%` : '待扫描'}</span>
+              <span className="ut-tnum text-ink">{healthPct}%</span>
             </div>
             <Progress
               value={healthPct}
@@ -871,40 +862,31 @@ export function Bookmarks() {
             />
           </div>
 
-          <div className="mt-3">
-            {scanning ? (
-              <div className="rounded-md border border-hairline-soft bg-surface-soft px-3 py-2.5">
-                <div className="flex justify-between text-[12px] text-muted">
-                  <span>正在扫描 {selectedSources.length} 个来源…</span>
-                  <span className="ut-tnum">{scanProgress}%</span>
-                </div>
-                <Progress value={scanProgress} className="mt-2" />
-                <div className="ut-tnum mt-1 text-[11px] text-muted-soft">
-                  已检查 {scanDetail ? scanDetail.scanned : Math.round((selectedTotal * scanProgress) / 100)} /{' '}
-                  {scanDetail ? scanDetail.total : selectedTotal} 条链接
-                </div>
+          {scanning && (
+            <div className="mt-3 rounded-md border border-hairline-soft bg-surface-soft px-3 py-2.5">
+              <div className="flex justify-between text-[12px] text-muted">
+                <span>正在扫描 {selectedSources.length} 个来源…</span>
+                <span className="ut-tnum">{scanProgress}%</span>
               </div>
-            ) : (
-              <div className="flex items-center justify-between text-[12px] text-muted">
-                <span>
-                  已选 {selectedSources.length} / {sources.length} 个来源
-                </span>
-                <span>只读扫描 · 不改浏览器数据</span>
+              <Progress value={scanProgress} className="mt-2" />
+              <div className="ut-tnum mt-1 text-[11px] text-muted-soft">
+                已检查 {scanDetail ? scanDetail.scanned : Math.round((selectedTotal * scanProgress) / 100)} /{' '}
+                {scanDetail ? scanDetail.total : selectedTotal} 条链接
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
-          <Button variant="primary" className="mt-3 w-full" onClick={startScan} disabled={scanning}>
-            <RefreshCw className={cn('h-4 w-4', scanning && 'animate-spin')} />
-            {scanning ? '正在扫描…' : '开始扫描'}
-          </Button>
-          <p className="mt-2 text-center text-[11px] text-muted-soft">
-            {tauri
-              ? summary
-                ? `上次扫描：${summary.total} 条 · 用时 ${(summary.elapsedMs / 1000).toFixed(1)} 秒`
-                : '尚未扫描'
-              : '上次扫描：今天 09:42 · 用时 1.6 秒'}
-          </p>
+          <div className="mt-auto pt-3">
+            <Button variant="primary" className="w-full" onClick={startScan} disabled={scanning}>
+              <RefreshCw className={cn('h-4 w-4', scanning && 'animate-spin')} />
+              {scanning ? '正在扫描…' : '开始扫描'}
+            </Button>
+          </div>
+          {summary && summary.total === stats.total && (
+            <p className="mt-2 text-center text-[11px] text-muted-soft">
+              上次扫描：{summary.total} 条 · 用时 {(summary.elapsedMs / 1000).toFixed(1)} 秒
+            </p>
+          )}
         </Card>
       </section>
 
@@ -976,9 +958,7 @@ export function Bookmarks() {
               <div>
                 <h3 className="type-title-md text-ink">分类整理</h3>
                 <p className="mt-1 text-[12.5px] text-muted">
-                  {tauri
-                    ? `按浏览器书签文件夹归类 · ${categoryList.length} 个分类 · 共 ${items.length} 条书签。`
-                    : '按域名与标题关键词自动归类 · 8 个分类 · 已归类 1833 条，未分类 1014 条。'}
+                  按浏览器书签文件夹归类 · {categoryList.length} 个分类 · 共 {stats.total} 条书签。
                 </p>
               </div>
               <Button
@@ -986,7 +966,7 @@ export function Bookmarks() {
                 size="sm"
                 onClick={() =>
                   toast(
-                    tauri ? '分类整理为只读预览，不会写回浏览器书签' : '已按分类建议整理 1014 条未分类书签',
+                    tauri ? '分类整理为只读预览，不会写回浏览器书签' : `已按分类建议整理 ${stats.total} 条书签`,
                     tauri ? 'info' : 'success',
                   )
                 }
@@ -1016,7 +996,7 @@ export function Bookmarks() {
                     <span>{c.name}</span>
                     <span className="ut-tnum text-muted">{c.count}</span>
                   </div>
-                  <Progress value={Math.round((c.count / (tauri ? stats.total || 1 : 2847)) * 100)} className="mt-2" height={4} />
+                  <Progress value={Math.round((c.count / (stats.total || 1)) * 100)} className="mt-2" height={4} />
                 </div>
               ))}
             </div>
@@ -1024,7 +1004,8 @@ export function Bookmarks() {
           </div>
         ) : (
           <>
-            <table className="w-full table-fixed border-collapse text-left">
+            <div className="overflow-x-auto">
+              <table className="w-full table-fixed border-collapse text-left">
               <thead>
                 <tr className="border-b border-hairline-soft">
                   <th scope="col" className="w-10 px-4 py-2.5">
@@ -1115,7 +1096,8 @@ export function Bookmarks() {
                   </tr>
                 )}
               </tbody>
-            </table>
+              </table>
+            </div>
             <div className="flex items-center justify-between border-t border-hairline-soft px-5 py-2.5 text-[12px] text-muted">
               <span>显示 {visibleBookmarks.length} 条{tauri ? '' : '示例'}</span>
               <span className="text-muted-soft">

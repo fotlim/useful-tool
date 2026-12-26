@@ -1390,7 +1390,170 @@ await test('PLUGIN_SPEC v1.4 渲染：dev Tab 新权限/绑定/trayItems；Manif
   for (const term of ['TranslucentTB', 'GPL-3.0', '独立进程隔离', '按需下载', 'settings.json']) assert.ok(notices.includes(term), `NOTICES missing ${term}`)
 })
 
-console.log('\n[13] 控制台错误汇总')
+console.log('\n[12.5] Hotfix2.1-UI 书签 / 校园网版面')
+await test('书签页头三按钮同款、来源行合计等于体检总数、无只读徽标', async () => {
+  await go('bookmarks')
+  const names = ['备份恢复', '导出 HTML', '导入 HTML']
+  const styles = []
+  for (const name of names) {
+    const button = page.getByRole('button', { name, exact: true }).first()
+    assert.equal(await button.count(), 1, `missing header button ${name}`)
+    const box = await button.boundingBox()
+    const css = await button.evaluate((el) => ({ font: getComputedStyle(el).fontSize, radius: getComputedStyle(el).borderRadius }))
+    styles.push(`${Math.round(box.height)}|${css.font}|${css.radius}`)
+  }
+  assert.equal(new Set(styles).size, 1, `header button styles differ: ${styles.join(' / ')}`)
+  const text = await bodyText()
+  assert.ok(!text.includes('扫描只读 · 清理会写回'), 'readonly badge still present')
+  assert.ok(!text.includes('只读扫描 · 不改浏览器数据'), 'readonly demo badge still present')
+  const numbers = await page.evaluate(() => {
+    const section = document.querySelector('section[aria-label="书签概览"]')
+    const sourceCard = section.children[0]
+    const healthCard = section.children[1]
+    const rows = [...sourceCard.querySelectorAll('div.border-y .shrink-0.text-right')]
+    const sourceSum = rows.reduce((sum, row) => sum + Number((row.textContent || '').replace(/[^\d]/g, '') || 0), 0)
+    const total = Number((healthCard.querySelector('.ut-tnum.font-mono')?.textContent || '').replace(/[^\d]/g, ''))
+    return { sourceSum, total, rows: rows.length }
+  })
+  assert.ok(numbers.rows >= 3, 'source rows missing')
+  assert.ok(numbers.total > 0, 'health total missing')
+  assert.equal(numbers.sourceSum, numbers.total, `source rows ${numbers.sourceSum} != health total ${numbers.total}`)
+})
+
+await test('响应式 1440/1024/760：书签双栏→单列、校园网三列指标不裁切、无横向溢出', async () => {
+  for (const width of [1440, 1024, 760]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.waitForTimeout(250)
+    await go('bookmarks')
+    const bookmarkLayout = await page.evaluate(() => {
+      const section = document.querySelector('section[aria-label="书签概览"]')
+      const cards = [...section.children]
+      const x = cards.map((card) => card.getBoundingClientRect().x)
+      return { stacked: Math.abs(x[0] - x[1]) < 2, overflow: document.documentElement.scrollWidth > window.innerWidth + 1 }
+    })
+    assert.equal(bookmarkLayout.stacked, width <= 760, `bookmarks should use ${width <= 760 ? 'single' : 'double'} column @${width}`)
+    assert.equal(bookmarkLayout.overflow, false, `bookmarks horizontal overflow @${width}`)
+
+    await go('campus-auth')
+    const campusLayout = await page.evaluate(() => {
+      const section = document.querySelector('main section')
+      const cards = [...section.children]
+      const x = cards.map((card) => card.getBoundingClientRect().x)
+      const metrics = [...section.querySelectorAll(':scope > div:first-child > div.mt-6 > div > div:nth-child(2)')]
+      return {
+        stacked: Math.abs(x[0] - x[1]) < 2,
+        overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+        metricCount: metrics.length,
+        clipped: metrics.some((metric) => metric.scrollWidth > metric.clientWidth + 1),
+      }
+    })
+    assert.equal(campusLayout.stacked, width <= 760, `campus cards should stack @${width}`)
+    assert.equal(campusLayout.overflow, false, `campus horizontal overflow @${width}`)
+    assert.equal(campusLayout.metricCount, 3, `campus top metrics missing @${width}`)
+    assert.equal(campusLayout.clipped, false, `campus metric clipped @${width}`)
+  }
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.waitForTimeout(200)
+})
+
+await test('校园网版面减法：移除本次会话 / 守护时长 / 守护参数 / 阈值重复，本机 IP 只出现一次', async () => {
+  await go('campus-auth')
+  const text = await bodyText()
+  for (const term of ['本次会话', '守护时长', '守护参数', '阈值 500 ms']) assert.ok(!text.includes(term), `campus duplicate copy still present: ${term}`)
+  assert.equal((text.match(/本机 IP/g) || []).length, 1, '本机 IP should appear once')
+  const operatorSpan = await page.evaluate(() => {
+    const dt = [...document.querySelectorAll('dt')].find((item) => item.textContent?.trim() === '运营商 / 平台')
+    return dt ? getComputedStyle(dt.parentElement).gridColumn : null
+  })
+  assert.equal(operatorSpan, 'span 2 / span 2')
+})
+
+console.log('\n[13] 多视口硬防崩（1440/1024/760）')
+const LAYOUT_ROUTES = ['dashboard', 'proxy', 'campus-auth', 'downloader', 'video', 'ncm', 'clipboard', 'cloud', 'bookmarks']
+for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
+  await test(`多视口硬防崩 @${width}×${height}：9 核心页无溢出 / 页头不重叠 / 侧栏不遮导航`, async () => {
+    await page.setViewportSize({ width, height })
+    for (const route of LAYOUT_ROUTES) {
+      await go(route)
+      const layout = await page.evaluate(() => {
+        const doc = document.documentElement
+        const main = document.querySelector('#ut-main')
+        const header = document.querySelector('header[data-tauri-drag-region]')
+        const crumbSpans = header ? [...header.querySelectorAll(':scope > div:first-child span')] : []
+        const crumbRects = crumbSpans.map((el) => el.getBoundingClientRect())
+        const crumbH = crumbRects.length
+          ? Math.max(...crumbRects.map((r) => r.bottom)) - Math.min(...crumbRects.map((r) => r.top))
+          : 0
+        const title = document.querySelector('[data-testid="page-header-title"]')
+        const eyebrow = document.querySelector('[data-testid="page-header-eyebrow"]')
+        const actions = document.querySelector('[data-testid="page-header-actions"]')
+        const description = document.querySelector('[data-testid="page-header-description"]')
+        const content = document.querySelector('#ut-main > div')
+        const overlaps = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)
+        const actionOverlap = actions
+          ? [title, eyebrow]
+              .filter(Boolean)
+              .some((el) => overlaps(actions.getBoundingClientRect(), el.getBoundingClientRect()))
+          : false
+        const descRatio =
+          description && content
+            ? description.getBoundingClientRect().width / Math.max(1, content.getBoundingClientRect().width)
+            : 1
+        const nav = document.querySelector('aside nav')
+        if (nav) {
+          nav.style.scrollBehavior = 'auto'
+          nav.scrollTop = nav.scrollHeight
+        }
+        const navButtons = [...document.querySelectorAll('aside nav [data-nav]')]
+        const lastNav = navButtons[navButtons.length - 1]
+        const core = document.querySelector('[data-testid="core-engine-card"]')
+        const navRect = nav ? nav.getBoundingClientRect() : null
+        const navOverlap =
+          lastNav && core ? lastNav.getBoundingClientRect().bottom > core.getBoundingClientRect().top + 1 : false
+        const lastNavVisible =
+          lastNav && navRect ? lastNav.getBoundingClientRect().bottom <= navRect.bottom + 1 : true
+        return {
+          docOverflow: doc.scrollWidth <= window.innerWidth + 1,
+          mainOverflow: main ? main.scrollWidth <= main.clientWidth + 1 : true,
+          crumbH,
+          actionOverlap,
+          descRatio,
+          navOverlap,
+          lastNavVisible,
+        }
+      })
+      assert.equal(layout.docOverflow, true, `${route} document horizontal overflow @${width}`)
+      assert.equal(layout.mainOverflow, true, `${route} main horizontal overflow @${width}`)
+      assert.ok(layout.crumbH <= 32, `${route} breadcrumb wrapped @${width}: ${layout.crumbH}px`)
+      assert.equal(layout.actionOverlap, false, `${route} PageHeader actions overlap title/eyebrow @${width}`)
+      assert.ok(layout.descRatio >= 0.75, `${route} PageHeader description too narrow @${width}: ${(layout.descRatio * 100).toFixed(1)}%`)
+      assert.equal(layout.navOverlap, false, `${route} sidebar footer overlaps nav @${width}`)
+      assert.equal(layout.lastNavVisible, true, `${route} last nav item clipped by sidebar @${width}`)
+
+      if (route === 'proxy') {
+        const addButton = page.getByRole('button', { name: '添加订阅' }).first()
+        if ((await addButton.count()) > 0) {
+          const fits = await addButton.evaluate((el) => {
+            let parent = el.parentElement
+            while (parent && parent !== document.body) {
+              const rect = parent.getBoundingClientRect()
+              if (getComputedStyle(parent).borderRadius !== '0px' && rect.width > 300) {
+                return el.getBoundingClientRect().right <= rect.right + 1
+              }
+              parent = parent.parentElement
+            }
+            return true
+          })
+          assert.equal(fits, true, `proxy add-subscription button exceeds card @${width}`)
+        }
+      }
+    }
+  })
+}
+await page.setViewportSize({ width: 1440, height: 900 })
+await page.waitForTimeout(200)
+
+console.log('\n[14] 控制台错误汇总')
 await test('无 pageerror / console.error（全程）', async () => {
   assert.deepEqual(consoleErrors, [])
 })

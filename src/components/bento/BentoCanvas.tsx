@@ -23,7 +23,7 @@ export interface BentoWidgetInfo {
 }
 
 export interface BentoRenderContext {
-  /** Actual card width (already constrained to 2 in responsive display). */
+  /** Actual card width (already constrained to the current display column count). */
   displayWidth: number
   /** Actual card height. */
   displayHeight: number
@@ -101,7 +101,7 @@ export interface BentoCanvasProps {
 /**
  * 4-column magnetic Bento canvas.
  * - Full desktop: literal 4-col grid (row height 168px) with stored x/y/w/h.
- * - Narrow / high zoom: a derived 2-col display (never mutates persisted coordinates).
+ * - Narrow / high zoom: a derived 2-col or 1-col display (never mutates persisted coordinates).
  * - Edit mode: pointer drag move with dashed coral ghost + downward push avoidance;
  *   bottom-right pointer resize snapped to supportedSizes; size pills + nudge buttons.
  */

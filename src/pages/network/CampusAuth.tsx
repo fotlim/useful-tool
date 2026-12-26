@@ -11,7 +11,6 @@ import {
   Lock,
   LogOut,
   Router,
-  ShieldCheck,
   TimerReset,
   Wifi,
   WifiOff,
@@ -190,13 +189,6 @@ function dateTimeText(ms: number): string {
   const d = new Date(ms)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-function durationText(lastLoginMs: number): string {
-  if (!lastLoginMs) return '—'
-  const minutes = Math.max(0, Math.floor((Date.now() - lastLoginMs) / 60000))
-  if (minutes < 60) return `${minutes}m`
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
 }
 
 function templatePairsFromParams(data: string): Array<{ name: string; value: string }> {
@@ -742,7 +734,6 @@ export function CampusAuth() {
       ? '—'
       : '28 ms'
   const localIpLabel = realMode ? netStatus?.localIp || '—' : '10.14.23.87'
-  const onlineDurationLabel = realMode ? (backendStatus?.lastLoginMs ? durationText(backendStatus.lastLoginMs) : '—') : '3h 24m'
   const lastUpdatedLabel = realMode ? (backendStatus?.lastLoginMs ? dateTimeText(backendStatus.lastLoginMs) : '—') : '2026-12-21 20:14'
   const credentialBadge = realMode && credentialInfo?.hasCredentials === false ? '未设置' : '已加密'
   const accountMask = realMode
@@ -759,7 +750,6 @@ export function CampusAuth() {
         : heartbeatNote
   const connectionRows: Array<[string, string]> = realMode
     ? [
-        ['本机 IP', netStatus?.localIp || '—'],
         ['接入网卡', netStatus?.adapterName || '—'],
         ['默认网关', netStatus?.gatewayIp || '—'],
         ['DNS', netStatus?.dnsServers && netStatus.dnsServers.length > 0 ? netStatus.dnsServers.join(' · ') : '—'],
@@ -769,7 +759,6 @@ export function CampusAuth() {
         ['认证网关', gatewayUrl || '—'],
       ]
     : [
-        ['本机 IP', '10.14.23.87'],
         ['接入网卡', '以太网 2 · Realtek PCIe GbE'],
         ['默认网关', '10.14.0.1'],
         ['DNS', '10.14.0.2 · 223.5.5.5'],
@@ -815,8 +804,8 @@ export function CampusAuth() {
         }
       />
 
-      <section className="grid grid-cols-12 gap-4" aria-label="认证状态">
-        <Card tone="card" className="col-span-8 p-6">
+      <section className="@container/main grid grid-cols-12 gap-4" aria-label="认证状态">
+        <Card tone="card" className="col-span-8 min-w-0 overflow-hidden p-6 @max-[760px]/main:col-span-12">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
               <div className="type-caption-upper text-muted">连接状态 · CONNECTION</div>
@@ -844,19 +833,24 @@ export function CampusAuth() {
           </div>
 
           <div className="mt-6 grid grid-cols-3 divide-x divide-hairline-soft border-t border-hairline-soft pt-4">
-            <div className="px-4 first:pl-0">
-              <div className="type-caption-upper text-muted">心跳时间</div>
-              <div className="ut-tnum mt-1 font-mono text-[20px] leading-[1.3] text-ink">{heartbeatAt}</div>
+            <div className="min-w-0 px-4 first:pl-0">
+              <div className="type-caption-upper truncate text-muted">心跳时间</div>
+              <div className="ut-tnum mt-1 min-w-0 whitespace-nowrap font-mono text-[16px] leading-[1.3] text-ink xl:text-[20px]">
+                {heartbeatAt}
+              </div>
               <div className="mt-0.5 truncate text-[12px] text-muted">{heartbeatNoteLabel}</div>
             </div>
-            <div className="px-4">
-              <div className="type-caption-upper text-muted">延迟</div>
-              <div className="ut-tnum mt-1 font-mono text-[20px] leading-[1.3] text-ink">{latencyLabel}</div>
-              <div className="mt-0.5 text-[12px] text-muted">阈值 500 ms</div>
+            <div className="min-w-0 px-4">
+              <div className="type-caption-upper truncate text-muted">延迟</div>
+              <div className="ut-tnum mt-1 min-w-0 whitespace-nowrap font-mono text-[16px] leading-[1.3] text-ink xl:text-[20px]">
+                {latencyLabel}
+              </div>
             </div>
-            <div className="px-4">
-              <div className="type-caption-upper text-muted">本机 IP</div>
-              <div className="ut-tnum mt-1 font-mono text-[20px] leading-[1.3] text-ink">{localIpLabel}</div>
+            <div className="min-w-0 px-4">
+              <div className="type-caption-upper truncate text-muted">本机 IP</div>
+              <div className="ut-tnum mt-1 min-w-0 whitespace-nowrap font-mono text-[16px] leading-[1.3] text-ink xl:text-[20px]">
+                {localIpLabel}
+              </div>
               <div className="mt-0.5 truncate text-[12px] text-muted">{realMode ? netStatus?.adapterName || '—' : '10.14.0.0/20'}</div>
             </div>
           </div>
@@ -868,13 +862,6 @@ export function CampusAuth() {
             <span className={cn('rounded-pill border px-2 py-0.5', phase === 'authenticating' ? 'border-warning bg-warning/10 text-ink' : 'border-hairline')}>认证中</span>
             <ArrowRight className="h-3 w-3" />
             <span className={cn('rounded-pill border px-2 py-0.5', phase === 'online' ? 'border-success bg-success/10 text-ink' : 'border-hairline')}>在线</span>
-            <span className="ml-auto inline-flex items-center gap-2">
-              <span>
-                本次会话 <span className="ut-tnum text-ink">{onlineDurationLabel}</span>
-              </span>
-              <span className="text-muted-soft">·</span>
-              <span>立即认证约 900 ms 完成</span>
-            </span>
           </div>
 
           <div className="mt-4 border-t border-hairline-soft pt-4">
@@ -885,7 +872,13 @@ export function CampusAuth() {
             </div>
             <dl className="mt-2 grid grid-cols-2 gap-x-8 text-[12.5px]">
               {connectionRows.map(([k, v]) => (
-                <div key={k} className="flex min-w-0 items-baseline justify-between gap-3 border-b border-hairline-soft py-1.5">
+                <div
+                  key={k}
+                  className={cn(
+                    'flex min-w-0 items-baseline justify-between gap-3 border-b border-hairline-soft py-1.5',
+                    k === '运营商 / 平台' && 'col-span-2',
+                  )}
+                >
                   <dt className="shrink-0 text-muted">{k}</dt>
                   <dd className="min-w-0 truncate text-right text-ink" title={v}>
                     {v}
@@ -893,14 +886,10 @@ export function CampusAuth() {
                 </div>
               ))}
             </dl>
-            <div className="mt-3 flex items-start gap-2 rounded-md border border-hairline-soft bg-surface-soft p-2.5 text-[11.5px] text-muted">
-              <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
-              <span>连接只在本机发起；认证凭据不会上传到任何云端，也不写入日志。</span>
-            </div>
           </div>
         </Card>
 
-        <Card className="col-span-4 flex flex-col p-5">
+        <Card className="col-span-4 flex min-w-0 flex-col self-start overflow-hidden p-5 @max-[760px]/main:col-span-12">
           <div className="flex items-start justify-between">
             <div>
               <h2 className="type-title-md text-ink">今日概览</h2>
@@ -911,7 +900,7 @@ export function CampusAuth() {
           <div className="mt-4 grid grid-cols-2 gap-x-5 gap-y-4">
             <Metric value="4 次" label="今日认证" sub="成功 4 · 失败 0" />
             <Metric value="2,847" label="今日心跳" sub="丢包 0.02%" />
-            <Metric value="28 ms" label="平均延迟" sub="阈值 500 ms" />
+            <Metric value="28 ms" label="平均延迟" />
             <Metric value="1 次" label="今日掉线" sub="已自动恢复" />
           </div>
           <div className="mt-4 border-t border-hairline-soft pt-3">
@@ -921,36 +910,11 @@ export function CampusAuth() {
             </div>
             <Progress value={99.2} tone="teal" className="mt-1.5" height={4} />
           </div>
-          <div className="mt-4 border-t border-hairline-soft pt-3">
-            <div className="type-caption-upper text-muted">守护参数</div>
-            <dl className="mt-2 space-y-1.5 text-[12.5px]">
-              <div className="flex items-center justify-between gap-3">
-                <dt className="text-muted">心跳间隔</dt>
-                <dd className="ut-tnum text-ink">{heartbeat} 秒</dd>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <dt className="text-muted">自动重连</dt>
-                <dd className="text-ink">{autoReconnect ? '已开启' : '已关闭'}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <dt className="shrink-0 text-muted">认证模板</dt>
-                <dd className="truncate text-ink">{templateName}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <dt className="shrink-0 text-muted">上次认证</dt>
-                <dd className="ut-tnum truncate text-ink">{lastUpdatedLabel}</dd>
-              </div>
-            </dl>
-          </div>
-          <div className="mt-auto flex items-center justify-between border-t border-hairline-soft pt-3 text-[12px] text-muted">
-            <span>守护时长</span>
-            <span className="ut-tnum text-ink">3 小时 24 分</span>
-          </div>
         </Card>
       </section>
 
-      <section className="mt-4 grid grid-cols-12 gap-4" aria-label="凭据与认证参数">
-        <Card className="col-span-4 flex flex-col p-5">
+      <section className="@container/main mt-4 grid grid-cols-12 gap-4" aria-label="凭据与认证参数">
+        <Card className="col-span-4 flex min-w-0 flex-col overflow-hidden p-5 @max-[1000px]/main:col-span-12">
           <div className="flex items-center gap-2">
             <Lock className="h-4 w-4 text-primary" strokeWidth={1.8} />
             <h2 className="type-title-sm text-ink">DPAPI 加密凭据</h2>
@@ -1012,7 +976,7 @@ export function CampusAuth() {
           </div>
         </Card>
 
-        <Card className="col-span-8 p-5">
+        <Card className="col-span-8 min-w-0 overflow-hidden p-5 @max-[1000px]/main:col-span-12">
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="type-title-sm text-ink">认证参数</h2>

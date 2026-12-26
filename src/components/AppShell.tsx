@@ -9,6 +9,8 @@ import {
   Info,
   Minus,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   Square,
   Sun,
@@ -78,7 +80,7 @@ function handleChromeDoubleClick(e: ReactMouseEvent<HTMLElement>) {
 /* --------------------------------------------------------------------------
    Sidebar
    -------------------------------------------------------------------------- */
-function Sidebar() {
+function Sidebar({ compact }: { compact: boolean }) {
   const { route, navigate, config, updateConfig } = useApp()
   const pluginEntries = useMemo(
     () =>
@@ -101,18 +103,34 @@ function Sidebar() {
       sidebarCollapsed: { ...prev.sidebarCollapsed, [groupId]: !prev.sidebarCollapsed[groupId] },
     }))
   return (
-    <aside className="flex w-[248px] shrink-0 flex-col border-r border-hairline bg-canvas">
+    <aside
+      id="ut-sidebar"
+      data-testid="app-sidebar"
+      data-compact={compact ? 'true' : 'false'}
+      className={cn(
+        'flex shrink-0 flex-col border-r border-hairline bg-canvas',
+        compact ? 'w-16' : 'w-[240px]',
+      )}
+    >
       <div
         data-tauri-drag-region
         onMouseDown={handleChromeMouseDown}
         onDoubleClick={handleChromeDoubleClick}
-        className="flex h-16 shrink-0 items-center justify-between border-b border-hairline px-5"
+        className={cn(
+          'flex h-16 shrink-0 items-center border-b border-hairline',
+          compact ? 'justify-center px-2' : 'justify-between px-5',
+        )}
       >
-        <BrandWordmark />
-        <span className="rounded-pill bg-primary px-2 py-[3px] text-[9px] font-semibold uppercase tracking-[1.2px] text-on-primary">Web</span>
+        {compact ? <SpikeMark className="h-6 w-6 text-ink" /> : <BrandWordmark />}
+        {!compact && (
+          <span className="rounded-pill bg-primary px-2 py-[3px] text-[9px] font-semibold uppercase tracking-[1.2px] text-on-primary">Web</span>
+        )}
       </div>
 
-      <nav className="ut-sidebar-scroll min-h-0 flex-1 overflow-y-auto px-3 py-1" aria-label="主导航">
+      <nav
+        className={cn('ut-sidebar-scroll min-h-0 flex-1 overflow-y-auto pb-3 pt-1', compact ? 'px-2' : 'px-3')}
+        aria-label="主导航"
+      >
         {NAV_GROUPS.map((group) => {
           const pluginItems = pluginEntries.filter((entry) => entry.meta.group === group.id)
           if (group.id === 'extra' && pluginItems.length === 0) return null
@@ -127,16 +145,35 @@ function Sidebar() {
                   data-testid={`nav-group-toggle-${group.id}`}
                   aria-expanded={!collapsed}
                   aria-controls={`nav-group-items-${group.id}`}
+                  title={compact ? `${group.label} · ${total}` : undefined}
                   onClick={() => toggleGroup(group.id)}
-                  className="flex w-full items-center justify-between px-3 pb-0.5 pt-1 text-left type-caption-upper leading-[1.2] text-muted-soft transition-colors hover:text-ink"
+                  className={cn(
+                    'flex w-full items-center text-left type-caption-upper leading-[1.2] text-muted-soft transition-colors hover:text-ink',
+                    compact ? 'justify-center px-0 py-1.5' : 'justify-between px-3 pb-0.5 pt-1',
+                  )}
                 >
-                  <span>
-                    {group.label} <span className="ut-tnum normal-case tracking-normal">· {total}</span>
-                  </span>
-                  <ChevronDown className={cn('h-3 w-3 shrink-0 transition-transform', collapsed && '-rotate-90')} strokeWidth={1.8} />
+                  {compact ? (
+                    <>
+                      <span className="sr-only">
+                        {group.label} · {total}
+                      </span>
+                      <ChevronDown className={cn('h-3 w-3 shrink-0 transition-transform', collapsed && '-rotate-90')} strokeWidth={1.8} />
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        {group.label} <span className="ut-tnum normal-case tracking-normal">· {total}</span>
+                      </span>
+                      <ChevronDown className={cn('h-3 w-3 shrink-0 transition-transform', collapsed && '-rotate-90')} strokeWidth={1.8} />
+                    </>
+                  )}
                 </button>
               ) : (
-                <div className="px-3 pb-0.5 pt-1 type-caption-upper leading-[1.2] text-muted-soft">{group.label}</div>
+                compact ? (
+                  <div className="mx-2 my-1 h-px bg-hairline-soft" aria-hidden />
+                ) : (
+                  <div className="px-3 pb-0.5 pt-1 type-caption-upper leading-[1.2] text-muted-soft">{group.label}</div>
+                )
               )}
               {(!collapsible || !collapsed) && (
                 <div id={`nav-group-items-${group.id}`} className="flex flex-col">
@@ -150,15 +187,18 @@ function Sidebar() {
                         data-nav={item.id}
                         data-core-nav="true"
                         aria-current={active ? 'page' : undefined}
+                        aria-label={compact ? item.label : undefined}
+                        title={compact ? item.label : undefined}
                         onClick={() => navigate(item.id)}
                         className={cn(
-                          'relative flex h-8 w-full items-center gap-2.5 rounded-md px-3 text-left type-nav transition-colors',
+                          'relative flex w-full items-center rounded-md text-left type-nav transition-colors',
+                          compact ? 'h-9 justify-center px-0' : 'h-8 gap-2.5 px-3',
                           active ? 'bg-surface-card text-ink' : 'text-muted hover:bg-surface-soft hover:text-ink',
                         )}
                       >
                         {active && <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full bg-primary" aria-hidden />}
                         <Icon className={cn('h-[17px] w-[17px] shrink-0', active ? 'text-ink' : 'text-muted')} strokeWidth={1.8} />
-                        <span className="truncate">{item.label}</span>
+                        <span className={cn('truncate', compact && 'sr-only')}>{item.label}</span>
                       </button>
                     )
                   })}
@@ -173,15 +213,18 @@ function Sidebar() {
                         data-plugin-nav={key}
                         data-plugin-group={group.id}
                         aria-current={active ? 'page' : undefined}
+                        aria-label={compact ? meta.sidebarLabel : undefined}
+                        title={compact ? meta.sidebarLabel : undefined}
                         onClick={() => navigate(key)}
                         className={cn(
-                          'relative flex h-8 w-full items-center gap-2.5 rounded-md px-3 text-left type-nav transition-colors',
+                          'relative flex w-full items-center rounded-md text-left type-nav transition-colors',
+                          compact ? 'h-9 justify-center px-0' : 'h-8 gap-2.5 px-3',
                           active ? 'bg-surface-card text-ink' : 'text-muted hover:bg-surface-soft hover:text-ink',
                         )}
                       >
                         {active && <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full bg-primary" aria-hidden />}
                         <Icon className={cn('h-[17px] w-[17px] shrink-0', active ? 'text-ink' : 'text-muted')} strokeWidth={1.8} />
-                        <span className="truncate">{meta.sidebarLabel}</span>
+                        <span className={cn('truncate', compact && 'sr-only')}>{meta.sidebarLabel}</span>
                       </button>
                     )
                   })}
@@ -192,21 +235,36 @@ function Sidebar() {
         })}
       </nav>
 
-      <div className="ut-sidebar-footer relative z-10 shrink-0 border-t border-hairline bg-canvas p-4">
-        <div className="rounded-lg bg-surface-dark p-4 text-on-dark" data-surface="dark" data-testid="core-engine-card">
-          <div className="flex items-center justify-between">
-            <span className="type-caption-upper text-on-dark-soft">核心引擎</span>
-            <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" />
-              2 / 2 运行中
-            </span>
+      {compact ? (
+        <div className="ut-sidebar-footer flex shrink-0 flex-col items-center gap-2 border-t border-hairline bg-canvas px-2 py-3">
+          <div
+            className="flex h-10 w-10 flex-col items-center justify-center rounded-lg bg-surface-dark text-on-dark"
+            data-surface="dark"
+            data-testid="core-engine-card"
+            title="核心引擎 mihomo · aria2：2 / 2 运行中"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" />
+            <span className="mt-0.5 font-mono text-[11px] leading-none text-on-dark-soft">2/2</span>
           </div>
-          <p className="mt-2 font-mono text-[12px] leading-[1.5] text-on-dark-soft">mihomo · aria2</p>
+          <span className="text-[11px] leading-none text-muted-soft" title="v0.1.0 · Phase 2C-Hotfix2">v0.1</span>
         </div>
-        <div className="mt-3 flex items-center justify-between px-1">
-          <span className="text-[11px] text-muted-soft">v0.1.0 · Phase 2C-Hotfix2</span>
+      ) : (
+        <div className="ut-sidebar-footer shrink-0 border-t border-hairline bg-canvas p-4">
+          <div className="rounded-lg bg-surface-dark p-4 text-on-dark" data-surface="dark" data-testid="core-engine-card">
+            <div className="flex items-center justify-between">
+              <span className="type-caption-upper text-on-dark-soft">核心引擎</span>
+              <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
+                <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" />
+                2 / 2 运行中
+              </span>
+            </div>
+            <p className="mt-2 font-mono text-[12px] leading-[1.5] text-on-dark-soft">mihomo · aria2</p>
+          </div>
+          <div className="mt-3 flex items-center justify-between px-1">
+            <span className="text-[11px] text-muted-soft">v0.1.0 · Phase 2C-Hotfix2</span>
+          </div>
         </div>
-      </div>
+      )}
     </aside>
   )
 }
@@ -214,7 +272,7 @@ function Sidebar() {
 /* --------------------------------------------------------------------------
    Top bar
    -------------------------------------------------------------------------- */
-function TopBar() {
+function TopBar({ compact, onToggleSidebar }: { compact: boolean; onToggleSidebar: () => void }) {
   const { route, resolvedTheme, setTheme, setCommandOpen, toast } = useApp()
   const meta = ROUTE_META[route]
   const crumbs = meta.breadcrumb ?? (meta.group === meta.label ? [meta.label] : [meta.group, meta.label])
@@ -226,27 +284,47 @@ function TopBar() {
       data-tauri-drag-region
       onMouseDown={handleChromeMouseDown}
       onDoubleClick={handleChromeDoubleClick}
-      className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-canvas px-6"
+      className="flex h-14 shrink-0 items-center gap-3 border-b border-hairline bg-canvas px-4 sm:px-6"
     >
-      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-[13px]">
-        {crumbs.map((c, i) => (
-          <span key={c} className="flex items-center gap-1.5">
-            {i > 0 && <ChevronRight className="h-3.5 w-3.5 text-muted-soft" />}
-            <span className={i === crumbs.length - 1 ? 'text-ink' : 'text-muted'}>{c}</span>
-          </span>
-        ))}
+      <button
+        type="button"
+        data-testid="sidebar-toggle"
+        aria-label={compact ? '展开侧栏' : '收起侧栏'}
+        aria-controls="ut-sidebar"
+        aria-expanded={!compact}
+        title={compact ? '展开侧栏' : '收起侧栏'}
+        onClick={onToggleSidebar}
+        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-hairline text-ink transition-colors hover:bg-surface-soft"
+      >
+        {compact ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+      </button>
+
+      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden self-stretch text-[13px]">
+        {crumbs.map((c, i) => {
+          const current = i === crumbs.length - 1
+          return (
+            <div key={`${i}-${c}`} className={cn('flex min-w-0 items-center gap-1.5', current ? 'shrink-0' : 'shrink')}>
+              {i > 0 && <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-soft" />}
+              <span className={cn('whitespace-nowrap truncate', current ? 'text-ink' : 'text-muted')} title={c}>
+                {c}
+              </span>
+            </div>
+          )
+        })}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         <button
           type="button"
           data-testid="open-command"
           onClick={() => setCommandOpen(true)}
-          className="flex h-9 w-[260px] items-center gap-2 rounded-md border border-hairline bg-canvas px-3 text-left text-[13px] text-muted transition-colors hover:bg-surface-soft"
+          className="flex h-9 w-44 min-w-[130px] shrink items-center gap-2 rounded-md border border-hairline bg-canvas px-3 text-left text-[13px] text-muted transition-colors hover:bg-surface-soft sm:w-56 md:w-64"
         >
           <Search className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-          <span className="flex-1">搜索工具与设置…</span>
-          <Kbd>Ctrl K</Kbd>
+          <span className="min-w-0 flex-1 truncate whitespace-nowrap">搜索工具与设置…</span>
+          <span className="hidden shrink-0 md:inline-flex">
+            <Kbd>Ctrl K</Kbd>
+          </span>
         </button>
 
         <button
@@ -255,14 +333,14 @@ function TopBar() {
           aria-label={resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
           title={resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
           onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-hairline text-ink transition-colors hover:bg-surface-soft"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-hairline text-ink transition-colors hover:bg-surface-soft"
         >
           {resolvedTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </button>
 
         <div className="mx-1 h-5 w-px bg-hairline" aria-hidden />
 
-        <div className="flex items-center" aria-label="窗口控制">
+        <div className="flex shrink-0 items-center" aria-label="窗口控制">
           <button type="button" aria-label="最小化" onClick={() => (isTauri() ? void bridge.window.minimize() : fail('最小化'))} className="flex h-8 w-8 items-center justify-center text-muted hover:text-ink">
             <Minus className="h-4 w-4" />
           </button>
@@ -468,8 +546,44 @@ function ToastHost() {
   )
 }
 
+/* --------------------------------------------------------------------------
+   响应式侧栏：< 1080px 自动折叠为 64px 图标栏；手动按钮可覆盖当前状态，
+   跨过断点时清除手动覆盖，恢复自动行为。
+   -------------------------------------------------------------------------- */
+const SIDEBAR_AUTO_COLLAPSE_WIDTH = 1080
+
+function useSidebarCompact() {
+  const [narrow, setNarrow] = useState(() =>
+    typeof window === 'undefined' ? false : window.innerWidth < SIDEBAR_AUTO_COLLAPSE_WIDTH,
+  )
+  const [manualCompact, setManualCompact] = useState<boolean | null>(null)
+  const narrowRef = useRef(narrow)
+
+  useEffect(() => {
+    const measure = () => {
+      const next = window.innerWidth < SIDEBAR_AUTO_COLLAPSE_WIDTH
+      if (next === narrowRef.current) return
+      narrowRef.current = next
+      setNarrow(next)
+      setManualCompact(null)
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    observer?.observe(document.documentElement)
+    return () => {
+      window.removeEventListener('resize', measure)
+      observer?.disconnect()
+    }
+  }, [])
+
+  const compact = manualCompact ?? narrow
+  return { compact, toggle: () => setManualCompact(!compact) }
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const { route, toast, navigate } = useApp()
+  const { compact: sidebarCompact, toggle: toggleSidebar } = useSidebarCompact()
   useEffect(() => {
     document.getElementById('ut-main')?.scrollTo({ top: 0 })
   }, [route])
@@ -505,11 +619,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-canvas font-sans text-ink antialiased">
-      <Sidebar />
+      <Sidebar compact={sidebarCompact} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar />
-        <main id="ut-main" className="min-h-0 flex-1 overflow-y-auto">
-          <div key={route} className="ut-fade-up mx-auto w-full max-w-[1280px] px-8 pb-16 pt-7">
+        <TopBar compact={sidebarCompact} onToggleSidebar={toggleSidebar} />
+        <main id="ut-main" className="ut-main-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
+          <div key={route} className="ut-fade-up mx-auto w-full min-w-0 max-w-[1280px] px-8 pb-16 pt-7">
             {children}
           </div>
         </main>

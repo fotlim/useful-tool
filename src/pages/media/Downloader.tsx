@@ -459,10 +459,10 @@ function IconButton({
 
 function StatCell({ label, value, sub }: { label: string; value: ReactNode; sub?: string }) {
   return (
-    <div>
-      <div className="type-caption-upper text-muted">{label}</div>
-      <div className="ut-tnum mt-1 type-title-md text-ink">{value}</div>
-      {sub && <div className="mt-0.5 text-[12px] text-muted-soft">{sub}</div>}
+    <div className="min-w-0">
+      <div className="type-caption-upper whitespace-nowrap text-muted">{label}</div>
+      <div className="ut-tnum mt-1 type-title-md whitespace-nowrap text-ink">{value}</div>
+      {sub && <div className="mt-0.5 whitespace-nowrap text-[12px] text-muted-soft">{sub}</div>}
     </div>
   )
 }
@@ -1159,7 +1159,7 @@ export function Downloader() {
           <span
             data-testid="downloader-engine-state"
             data-engine-source={isTauri() ? 'tauri' : 'demo'}
-            className="inline-flex items-center gap-2 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+            className="inline-flex items-center gap-2 whitespace-nowrap rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
           >
             <StatusDot color={engineDotColor} pulse={engineReady} /> {engineStatusText}
           </span>
@@ -1240,30 +1240,30 @@ export function Downloader() {
       )}
 
       {/* Top speed statistics */}
-      <section className="mt-4 grid grid-cols-4 gap-4" aria-label="下载概览">
-        <div className="rounded-lg bg-surface-dark p-5 text-on-dark">
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 type-caption-upper text-on-dark-soft">
+      <section className="mt-4 grid grid-cols-2 gap-4 [@container_main_(min-width:760px)]:grid-cols-4" aria-label="下载概览">
+        <div className="min-w-0 overflow-hidden rounded-lg bg-surface-dark p-5 text-on-dark">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 whitespace-nowrap type-caption-upper text-on-dark-soft">
               <ArrowDownToLine className="h-3.5 w-3.5" /> 下载速度
             </span>
             {showLiveDownloadStats ? (
-              <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
+              <span className="flex items-center gap-1.5 whitespace-nowrap text-[12px] text-accent-teal">
                 <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" /> 实时
               </span>
             ) : (
-              <span className="text-[12px] text-on-dark-soft">已停止</span>
+              <span className="whitespace-nowrap text-[12px] text-on-dark-soft">已停止</span>
             )}
           </div>
           <div className="mt-1 flex items-end justify-between gap-2">
-            <span className="ut-tnum type-display-sm text-on-dark">
+            <span className="ut-tnum whitespace-nowrap type-display-sm text-on-dark">
               {displayedDownloadSpeed.toFixed(1)}{' '}
               <span className="text-[13px] text-on-dark-soft">MB/s</span>
             </span>
             {showSparkline && (
-              <Sparkline data={speedSeries} width={126} height={40} color="var(--c-accent-teal)" className="shrink-0" />
+              <Sparkline data={speedSeries} width={126} height={40} color="var(--c-accent-teal)" className="shrink-0 [@container_main_(max-width:1100px)]:hidden" />
             )}
           </div>
-          <div className="mt-1 text-[12px] text-on-dark-soft">
+          <div className="mt-1 truncate text-[12px] text-on-dark-soft">
             {!isTauri()
               ? '峰值 14.8 MB/s · 最近 30 秒'
               : hasRealTaskData && peakSpeed !== null
@@ -1272,50 +1272,50 @@ export function Downloader() {
           </div>
         </div>
 
-        <Card className="p-5">
-          <div className="flex items-center justify-between">
-            <span className="type-caption-upper text-muted">上传速度</span>
+        <Card className="min-w-0 overflow-hidden p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="type-caption-upper whitespace-nowrap text-muted">上传速度</span>
             <ArrowUpFromLine className="h-4 w-4 text-muted" strokeWidth={1.7} />
           </div>
-          <div className="ut-tnum mt-2 type-display-sm text-ink">
+          <div className="ut-tnum mt-2 whitespace-nowrap type-display-sm text-ink">
             {displayedUploadKbps}{' '}
             <span className="text-[13px] text-muted">KB/s</span>
           </div>
-          <div className="mt-1 text-[12px] text-muted">
+          <div className="mt-1 truncate text-[12px] text-muted">
             {!isTauri() ? '做种 2 个任务 · 已上传 4.2 GB' : '做种 — · 已上传 —'}
           </div>
         </Card>
 
-        <Card className="p-5">
-          <div className="flex items-center justify-between">
-            <span className="type-caption-upper text-muted">活跃任务</span>
+        <Card className="min-w-0 overflow-hidden p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="type-caption-upper whitespace-nowrap text-muted">活跃任务</span>
             <Zap className="h-4 w-4 text-muted" strokeWidth={1.7} />
           </div>
-          <div className="ut-tnum mt-2 type-display-sm text-ink">
+          <div className="ut-tnum mt-2 whitespace-nowrap type-display-sm text-ink">
             {counts.downloading}{' '}
             <span className="text-[13px] text-muted">/ {counts.all} 个</span>
           </div>
-          <div className="mt-1 text-[12px] text-muted">
+          <div className="mt-1 truncate text-[12px] text-muted">
             下载中 {counts.downloading} · 已暂停 {counts.paused} · 已完成 {counts.completed}
           </div>
         </Card>
 
-        <Card className="p-5">
-          <div className="flex items-center justify-between">
-            <span className="type-caption-upper text-muted">全局限速</span>
+        <Card className="min-w-0 overflow-hidden p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="type-caption-upper whitespace-nowrap text-muted">全局限速</span>
             <Gauge className="h-4 w-4 text-muted" strokeWidth={1.7} />
           </div>
-          <div className="ut-tnum mt-2 type-display-sm text-ink">
+          <div className="ut-tnum mt-2 whitespace-nowrap type-display-sm text-ink">
             {limit.toFixed(1)}{' '}
             <span className="text-[13px] text-muted">MB/s</span>
           </div>
-          <div className="mt-1 text-[12px] text-muted">未触发限速 · 在下方调整</div>
+          <div className="mt-1 truncate text-[12px] text-muted">未触发限速 · 在下方调整</div>
         </Card>
       </section>
 
       {/* Quick paste link */}
-      <div className="mt-4 flex items-center gap-2">
-        <div className="relative flex-1">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[200px] flex-1">
           <Link2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
           <Input
             value={quick}
@@ -1328,11 +1328,11 @@ export function Downloader() {
             aria-label="粘贴下载链接"
           />
         </div>
-        <Button variant="secondary" onClick={pasteFromClipboard}>
+        <Button className="shrink-0" variant="secondary" onClick={pasteFromClipboard}>
           <Copy className="h-4 w-4" />
           从剪贴板粘贴
         </Button>
-        <Button variant="primary" onClick={() => openCreate(quick)}>
+        <Button className="shrink-0" variant="primary" onClick={() => openCreate(quick)}>
           <Plus className="h-4 w-4" />
           新建任务
         </Button>
@@ -1388,11 +1388,12 @@ export function Downloader() {
       )}
 
       {/* Task table */}
-      <Card className="mt-3 overflow-hidden" data-testid="downloader-task-list">
-        <table className="w-full table-fixed border-collapse text-left">
+      <Card className="mt-3 min-w-0 overflow-hidden" data-testid="downloader-task-list">
+        <div className="w-full overflow-x-auto">
+        <table className="w-full min-w-[860px] table-fixed border-collapse text-left">
           <thead>
             <tr className="border-b border-hairline-soft">
-              <th className="w-10 py-2.5 pl-4 pr-1">
+              <th className="w-10 whitespace-nowrap py-2.5 pl-4 pr-1">
                 <Checkbox
                   checked={allVisibleSelected}
                   indeterminate={!allVisibleSelected && someVisibleSelected}
@@ -1400,13 +1401,13 @@ export function Downloader() {
                   label="全选当前列表"
                 />
               </th>
-              <th className="py-2.5 pr-3 type-caption-upper text-muted">名称</th>
-              <th className="w-[88px] py-2.5 pr-3 type-caption-upper text-muted">大小</th>
-              <th className="w-[182px] py-2.5 pr-4 type-caption-upper text-muted">进度</th>
-              <th className="w-[92px] py-2.5 pr-3 type-caption-upper text-muted">速度</th>
-              <th className="w-[70px] py-2.5 pr-3 type-caption-upper text-muted">ETA</th>
-              <th className="w-[90px] py-2.5 pr-3 type-caption-upper text-muted">状态</th>
-              <th className="w-[80px] py-2.5 pr-3 text-right type-caption-upper text-muted">操作</th>
+              <th className="whitespace-nowrap py-2.5 pr-3 type-caption-upper text-muted">名称</th>
+              <th className="w-[88px] whitespace-nowrap py-2.5 pr-3 type-caption-upper text-muted">大小</th>
+              <th className="w-[182px] whitespace-nowrap py-2.5 pr-4 type-caption-upper text-muted">进度</th>
+              <th className="w-[92px] whitespace-nowrap py-2.5 pr-3 type-caption-upper text-muted">速度</th>
+              <th className="w-[70px] whitespace-nowrap py-2.5 pr-3 type-caption-upper text-muted">ETA</th>
+              <th className="w-[90px] whitespace-nowrap py-2.5 pr-3 type-caption-upper text-muted">状态</th>
+              <th className="w-[80px] whitespace-nowrap py-2.5 pr-3 text-right type-caption-upper text-muted">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -1517,7 +1518,8 @@ export function Downloader() {
             )}
           </tbody>
         </table>
-        <div className="flex items-center justify-between border-t border-hairline-soft bg-surface-soft/50 px-4 py-2.5 text-[12px] text-muted">
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-1 border-t border-hairline-soft bg-surface-soft/50 px-4 py-2.5 text-[12px] text-muted">
           <span>
             共 {filtered.length} 条 · 已选 {selected.length} 条 · 每行点击查看详情
           </span>
@@ -1528,11 +1530,11 @@ export function Downloader() {
       </Card>
 
       {/* Bottom: global speed limit + engine */}
-      <section className="mt-4 grid grid-cols-12 gap-4">
-        <Card className="col-span-5 p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="type-title-md text-ink">全局限速</h2>
+      <section className="mt-4 grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-12">
+        <Card className="col-span-1 min-w-0 overflow-hidden p-5 [@container_main_(min-width:760px)]:col-span-5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="type-title-md whitespace-nowrap text-ink">全局限速</h2>
               <p className="mt-0.5 text-[12.5px] text-muted">实时下发 aria2.changeGlobalOption，不影响已有连接。</p>
             </div>
             <span className="ut-tnum rounded-md bg-surface-card px-2.5 py-1 text-[13px] font-medium text-ink">{limit.toFixed(1)} MB/s</span>
@@ -1540,7 +1542,7 @@ export function Downloader() {
           <Slider value={limit} onChange={applyLimit} min={0} max={30} step={0.5} label="全局限速" className="mt-4" />
           <div className="mt-2 flex items-center justify-between">
             <span className="text-[11px] text-muted-soft">0 = 不限速</span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
               {[4, 8, 16, 30].map((v) => (
                 <button
                   key={v}
@@ -1561,10 +1563,10 @@ export function Downloader() {
           </div>
         </Card>
 
-        <Card className="col-span-7 p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="type-title-md text-ink">aria2 引擎</h2>
+        <Card className="col-span-1 min-w-0 overflow-hidden p-5 [@container_main_(min-width:760px)]:col-span-7">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="type-title-md whitespace-nowrap text-ink">aria2 引擎</h2>
               <p className="mt-0.5 text-[12.5px] text-muted">
                 {isTauri()
                   ? `aria2c ${downloadEngineState?.version ?? '—'} · RPC ${(downloadEngineState?.rpcUrl || aria2Config.rpcUrl).replace(/^https?:\/\//, '')} · ${downloadEngineState?.mode === 'external' ? '外部 RPC' : '本地回环'}`
@@ -1575,7 +1577,7 @@ export function Downloader() {
               <StatusDot color={engineDotColor} pulse={engineReady} /> {isTauri() ? (engineReady ? '运行中' : '未运行') : '运行中'}
             </span>
           </div>
-          <div className="mt-4 grid grid-cols-4 gap-4">
+          <div className="mt-4 grid grid-cols-2 gap-3 [@container_main_(min-width:1050px)]:grid-cols-4">
             <StatCell label="最大并发" value={aria2Config.maxConcurrentDownloads} sub="个任务" />
             <StatCell label="单任务连接" value={aria2Config.maxConnections} sub="最大连接数" />
             <StatCell label="分片数" value={aria2Config.split} sub="单任务分片" />
@@ -1596,7 +1598,7 @@ export function Downloader() {
             >
               <Play className="h-3.5 w-3.5" /> 全部继续
             </Button>
-            <span className="ml-auto max-w-[380px] truncate font-mono text-[11px] text-muted-soft">
+            <span className="ml-auto min-w-0 max-w-[380px] truncate font-mono text-[11px] text-muted-soft">
               aria2c --enable-rpc --rpc-port=6800 --max-concurrent-downloads=16
             </span>
           </div>

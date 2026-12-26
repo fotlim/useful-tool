@@ -894,7 +894,7 @@ export function VideoDownload() {
           <span
             data-testid="video-engine-state"
             data-state={tauri ? (engine?.available ? 'ready' : engine ? 'unavailable' : 'loading') : 'demo'}
-            className="inline-flex items-center gap-1.5 rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-pill border border-hairline px-3 py-1.5 text-[12px] text-muted"
           >
             <StatusDot color={engineDot} pulse={engineDot === 'teal'} /> {engineLabel}
           </span>
@@ -921,15 +921,15 @@ export function VideoDownload() {
       />
 
       {/* URL input */}
-      <Card className="p-5">
-        <div className="flex items-center justify-between gap-3">
+      <Card className="min-w-0 overflow-hidden p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <label htmlFor="video-url" className="type-caption-upper text-muted">
             视频链接
           </label>
           <span className="text-[12px] text-muted-soft">支持 bilibili · YouTube · 抖音 · 微博 · Vimeo · 小红书</span>
         </div>
-        <div className="mt-2 flex gap-2">
-          <div className="relative flex-1">
+        <div className="mt-2 flex flex-wrap gap-2">
+          <div className="relative min-w-[220px] flex-1">
             <Link2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
             <Input
               id="video-url"
@@ -944,7 +944,7 @@ export function VideoDownload() {
               aria-label="视频链接"
             />
           </div>
-          <Button variant="primary" size="lg" onClick={handleParse} disabled={parsing} data-testid="video-parse-button">
+          <Button className="shrink-0" variant="primary" size="lg" onClick={handleParse} disabled={parsing} data-testid="video-parse-button">
             {parsing ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <ScanSearch className="h-4 w-4" />}
             {parsing ? '解析中…' : '解析链接'}
           </Button>
@@ -981,8 +981,8 @@ export function VideoDownload() {
 
       {/* Phase 2B — 真实引擎缺失 / 插件禁用时的提示（浏览器演示态不渲染） */}
       {tauri && engine && !engine.available && (
-        <Card className="mt-4 border-warning/40 bg-warning/10 p-4" data-testid="video-engine-missing">
-          <div className="flex items-start gap-3">
+        <Card className="mt-4 min-w-0 overflow-hidden border-warning/40 bg-warning/10 p-4" data-testid="video-engine-missing">
+          <div className="flex flex-wrap items-start gap-3">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-medium text-ink">yt-dlp 引擎不可用</div>
@@ -991,7 +991,7 @@ export function VideoDownload() {
                 插件状态：{engine.pluginEnabled ? '已启用' : '已禁用'} · FFmpeg：{engine.ffmpegAvailable ? '已安装' : '未安装'}
               </div>
             </div>
-            <Button variant="secondary" size="sm" onClick={() => navigate('components')}>
+            <Button className="shrink-0" variant="secondary" size="sm" onClick={() => navigate('components')}>
               前往组件管理
             </Button>
           </div>
@@ -999,8 +999,8 @@ export function VideoDownload() {
       )}
 
       {tauri && !parsing && (parseCookieError || cookieFailedTask) && (
-        <Card className="mt-4 border-error/40 bg-error/10 p-4" data-testid="video-cookie-error">
-          <div className="flex items-start gap-3">
+        <Card className="mt-4 min-w-0 overflow-hidden border-error/40 bg-error/10 p-4" data-testid="video-cookie-error">
+          <div className="flex flex-wrap items-start gap-3">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-error" />
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-medium text-error">Cookie 数据库被占用</div>
@@ -1010,6 +1010,7 @@ export function VideoDownload() {
               )}
             </div>
             <Button
+              className="shrink-0"
               variant="primary"
               size="sm"
               onClick={retryWithoutCookies}
@@ -1024,7 +1025,7 @@ export function VideoDownload() {
       )}
 
       {tauri && parseError && !parsing && !parseCookieError && (
-        <Card className="mt-4 border-error/40 p-4" data-testid="video-parse-error">
+        <Card className="mt-4 min-w-0 overflow-hidden border-error/40 p-4" data-testid="video-parse-error">
           <div className="text-[13px] font-medium text-error">解析失败</div>
           <div className="mt-1 whitespace-pre-wrap break-all text-[12.5px] text-muted">{parseError}</div>
         </Card>
@@ -1032,7 +1033,7 @@ export function VideoDownload() {
 
       {/* Loading state */}
       {parsing && (
-        <Card className="mt-4 flex items-center gap-4 border-dashed px-5 py-5">
+        <Card className="mt-4 flex min-w-0 items-center gap-4 overflow-hidden border-dashed px-5 py-5">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-surface-card">
             <LoaderCircle className="h-5 w-5 animate-spin text-primary" />
           </span>
@@ -1049,7 +1050,7 @@ export function VideoDownload() {
 
       {/* Empty guide before the first parse */}
       {!parsing && !result && (
-        <Card className="mt-4 border-dashed p-6">
+        <Card className="mt-4 min-w-0 overflow-hidden border-dashed p-6">
           <div className="flex items-start gap-4">
             <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-surface-card text-ink">
               <Clapperboard className="h-5 w-5" strokeWidth={1.7} />
@@ -1059,13 +1060,13 @@ export function VideoDownload() {
               <p className="mt-1 text-[13px] text-muted">
                 把视频链接粘到上面，点「解析链接」；yt-dlp 会列出清晰度、字幕与体积，选好再放进下载队列。
               </p>
-              <div className="mt-4 grid grid-cols-3 gap-4">
+              <div className="mt-4 grid grid-cols-1 gap-3 [@container_main_(min-width:680px)]:grid-cols-3">
                 <Step n={1} title="粘贴链接" desc="bilibili / YouTube…" />
                 <Step n={2} title="解析 0.8 秒" desc="列出清晰度与字幕轨道" />
                 <Step n={3} title="加入下载队列" desc="yt-dlp 在后台逐段下载" />
               </div>
             </div>
-            <span className="hidden shrink-0 items-center gap-1 text-[12px] text-muted-soft xl:flex">
+            <span className="hidden shrink-0 items-center gap-1 text-[12px] text-muted-soft [@container_main_(min-width:1100px)]:flex">
               <Sparkles className="h-3.5 w-3.5" /> 纯本地解析
             </span>
           </div>
@@ -1075,10 +1076,10 @@ export function VideoDownload() {
       {/* Parsed video result */}
       {result && (
         <>
-          <Card className="mt-4 p-5">
-            <div className="flex gap-5">
+          <Card className="mt-4 min-w-0 overflow-hidden p-5">
+            <div className="flex flex-col gap-4 [@container_main_(min-width:900px)]:flex-row [@container_main_(min-width:900px)]:gap-5">
               <div
-                className="relative h-[176px] w-[312px] shrink-0 overflow-hidden rounded-md bg-surface-dark text-on-dark"
+                className="relative h-[176px] w-full max-w-[312px] shrink-0 overflow-hidden rounded-md bg-surface-dark text-on-dark"
                 style={{ backgroundImage: 'linear-gradient(135deg, var(--ut-surface-dark) 0%, var(--ut-surface-dark-elevated) 55%, var(--ut-primary) 150%)' }}
                 aria-label="视频缩略图占位"
               >
@@ -1098,7 +1099,7 @@ export function VideoDownload() {
               </div>
 
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Badge tone="teal" dot>
                     解析成功
                   </Badge>
@@ -1159,9 +1160,9 @@ export function VideoDownload() {
           </Card>
 
           {/* Format & subtitle pickers */}
-          <Card className="mt-4 overflow-hidden">
-            <div className="grid grid-cols-12">
-              <div className="col-span-7 border-r border-hairline-soft p-5">
+          <Card className="mt-4 min-w-0 overflow-hidden">
+            <div className="grid grid-cols-1 [@container_main_(min-width:900px)]:grid-cols-12">
+              <div className="col-span-1 min-w-0 border-b border-hairline-soft p-5 [@container_main_(min-width:900px)]:col-span-7 [@container_main_(min-width:900px)]:border-b-0 [@container_main_(min-width:900px)]:border-r">
                 <SectionHeading title="选择清晰度" description="单选 · 体积为 yt-dlp 预估大小" className="mb-3" />
                 <div className="space-y-2">
                   {qualities.map((q) => {
@@ -1197,7 +1198,7 @@ export function VideoDownload() {
                 </div>
               </div>
 
-              <div className="col-span-5 p-5">
+              <div className="col-span-1 min-w-0 p-5 [@container_main_(min-width:900px)]:col-span-5">
                 <SectionHeading title="字幕与附加" description="可多选 · 可选字幕会一并下载" className="mb-3" />
                 <div className="space-y-1.5">
                   {subtitleOptions.map((s) => (
@@ -1245,15 +1246,15 @@ export function VideoDownload() {
                 </div>
               </div>
             </div>
-            <div className="flex items-center justify-between gap-3 border-t border-hairline-soft bg-surface-soft px-5 py-3.5">
-              <div className="text-[13px] text-body">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft bg-surface-soft px-5 py-3.5">
+              <div className="min-w-0 text-[13px] text-body">
                 已选 <span className="font-medium text-ink">{chosen.label}</span> · {chosen.size} · 字幕{' '}
                 {subs.length > 0 ? `${subs.length} 条` : '不下载'}
                 <span className="ml-3 text-[12px] text-muted-soft">
                   保存到 {tauri ? config.moduleDirs.ytdlpDownload || '默认目录' : 'D:\\Videos\\bilibili\\'}
                 </span>
               </div>
-              <Button variant="primary" onClick={addToQueue} disabled={tauri && adding} data-testid="video-add-queue">
+              <Button className="shrink-0" variant="primary" onClick={addToQueue} disabled={tauri && adding} data-testid="video-add-queue">
                 <Download className="h-4 w-4" />
                 加入下载队列
               </Button>
@@ -1263,16 +1264,17 @@ export function VideoDownload() {
       )}
 
       {/* Download queue */}
-      <Card className="mt-4 overflow-hidden">
-        <div className="flex items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <h2 className="type-title-md text-ink">下载队列</h2>
+      <Card className="mt-4 min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-5 py-3.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="type-title-md whitespace-nowrap text-ink">下载队列</h2>
             <Badge tone="neutral">{queue.length} 个任务</Badge>
             <span className="text-[12px] text-muted">
               {activeQueue} 个进行中 · {doneQueue} 个已完成
             </span>
           </div>
           <Button
+            className="shrink-0"
             variant="ghost"
             size="sm"
             onClick={clearFinished}
@@ -1281,16 +1283,17 @@ export function VideoDownload() {
             清除已完成
           </Button>
         </div>
-        <table className="w-full table-fixed border-collapse text-left">
+        <div className="w-full overflow-x-auto">
+        <table className="w-full min-w-[760px] table-fixed border-collapse text-left">
           <thead>
             <tr className="border-b border-hairline-soft">
-              <th className="py-2 pl-5 pr-3 type-caption-upper text-muted">视频</th>
-              <th className="w-[74px] py-2 pr-3 type-caption-upper text-muted">清晰度</th>
-              <th className="w-[78px] py-2 pr-3 type-caption-upper text-muted">大小</th>
-              <th className="w-[170px] py-2 pr-4 type-caption-upper text-muted">进度</th>
-              <th className="w-[86px] py-2 pr-3 type-caption-upper text-muted">速度</th>
-              <th className="w-[86px] py-2 pr-3 type-caption-upper text-muted">状态</th>
-              <th className="w-[62px] py-2 pr-3 text-right type-caption-upper text-muted">操作</th>
+              <th className="whitespace-nowrap py-2 pl-5 pr-3 type-caption-upper text-muted">视频</th>
+              <th className="w-[74px] whitespace-nowrap py-2 pr-3 type-caption-upper text-muted">清晰度</th>
+              <th className="w-[78px] whitespace-nowrap py-2 pr-3 type-caption-upper text-muted">大小</th>
+              <th className="w-[170px] whitespace-nowrap py-2 pr-4 type-caption-upper text-muted">进度</th>
+              <th className="w-[86px] whitespace-nowrap py-2 pr-3 type-caption-upper text-muted">速度</th>
+              <th className="w-[86px] whitespace-nowrap py-2 pr-3 type-caption-upper text-muted">状态</th>
+              <th className="w-[62px] whitespace-nowrap py-2 pr-3 text-right type-caption-upper text-muted">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -1394,6 +1397,7 @@ export function VideoDownload() {
             )}
           </tbody>
         </table>
+        </div>
       </Card>
 
       {/* yt-dlp terminal log */}

@@ -511,7 +511,7 @@ export function NcmUnlock() {
       )}
 
       {/* Drop zone + completion stats */}
-      <section className="grid grid-cols-12 gap-4">
+      <section className="grid grid-cols-12 gap-4 @max-[760px]/main:grid-cols-1">
         <div
           role="button"
           tabIndex={0}
@@ -535,7 +535,7 @@ export function NcmUnlock() {
             addSamples()
           }}
           className={cn(
-            'ut-dash col-span-8 flex min-h-[248px] cursor-pointer flex-col items-center justify-center rounded-lg border-[1.5px] px-6 py-8 text-center transition-colors',
+            'ut-dash col-span-8 flex min-h-[248px] min-w-0 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-lg border-[1.5px] px-6 py-8 text-center transition-colors @max-[760px]/main:col-span-1',
             dragging || tauriDrop.active ? 'border-primary' : 'border-hairline bg-canvas hover:bg-surface-soft',
           )}
           style={dragging || tauriDrop.active ? { backgroundColor: 'var(--c-glow)' } : undefined}
@@ -543,25 +543,25 @@ export function NcmUnlock() {
           <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-card text-ink">
             <UploadCloud className="h-6 w-6" strokeWidth={1.6} />
           </span>
-          <h2 className="mt-3 type-title-md text-ink">
+          <h2 className="mt-3 break-words type-title-md text-ink">
             {dragging || tauriDrop.active ? '松开鼠标，添加这些 .ncm 文件' : '把 .ncm 文件拖到这里'}
           </h2>
-          <p className="mt-1 text-[13px] text-muted">或点击此区域选择文件 · 支持批量添加 · 单文件最大 500 MB</p>
-          <div className="mt-3 flex items-center gap-2 text-[12px] text-muted-soft">
+          <p className="mt-1 break-words text-[13px] text-muted">或点击此区域选择文件 · 支持批量添加 · 单文件最大 500 MB</p>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[12px] text-muted-soft">
             <FileMusic className="h-3.5 w-3.5" /> 仅支持 .ncm 格式 · 输出 .flac / .mp3
             <span>·</span>
             <span>{realMode ? 'Tauri 桌面端：点击选择或直接拖入文件/文件夹' : '点击载入 3 个示例文件（98.4 MB）'}</span>
           </div>
         </div>
 
-        <div className="col-span-4 flex flex-col rounded-lg bg-surface-dark p-5 text-on-dark">
-          <div className="flex items-center justify-between">
+        <div className="col-span-4 flex min-w-0 flex-col overflow-hidden rounded-lg bg-surface-dark p-5 text-on-dark @max-[760px]/main:col-span-1">
+          <div className="flex items-center justify-between gap-2">
             <span className="type-caption-upper text-on-dark-soft">完成统计</span>
-            <span className="text-[12px] text-on-dark-soft">
+            <span className="shrink-0 text-[12px] text-on-dark-soft">
               {allDone ? '本次完成' : activeRunning ? '解锁中…' : '等待开始'}
             </span>
           </div>
-          <div className="mt-3 flex items-center gap-5">
+          <div className="mt-3 flex flex-wrap items-center gap-5 @max-[760px]/main:flex-col @max-[760px]/main:items-start @max-[760px]/main:gap-3">
             <RingGauge
               value={overallPct}
               size={96}
@@ -572,30 +572,30 @@ export function NcmUnlock() {
             >
               <span className="ut-tnum type-title-md text-on-dark">{overallPct}%</span>
             </RingGauge>
-            <div>
-              <div className="ut-tnum type-display-sm text-on-dark">
+            <div className="min-w-0 flex-1 @max-[760px]/main:w-full">
+              <div className="ut-tnum type-display-sm break-words text-on-dark">
                 {doneCount}
                 <span className="ml-1 text-[13px] text-on-dark-soft">/ {realMode ? files.length : 3} 个文件</span>
               </div>
-              <div className="mt-1 text-[12px] text-on-dark-soft">
+              <div className="mt-1 break-words text-[12px] text-on-dark-soft">
                 等待 → 解密中 → 已完成{realMode && failedCount > 0 ? ` · 失败 ${failedCount}` : ''}
               </div>
             </div>
           </div>
           <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/10 pt-3">
-            <div>
+            <div className="min-w-0">
               <div className="type-caption-upper text-on-dark-soft">文件</div>
-              <div className="ut-tnum type-title-sm text-on-dark">{realMode ? files.length : 3} 个</div>
+              <div className="ut-tnum type-title-sm break-words text-on-dark">{realMode ? files.length : 3} 个</div>
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="type-caption-upper text-on-dark-soft">总大小</div>
-              <div className="ut-tnum type-title-sm text-on-dark">
+              <div className="ut-tnum type-title-sm break-words text-on-dark">
                 {realMode ? `${totalSize.toFixed(1)} MB` : '98.4 MB'}
               </div>
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="type-caption-upper text-on-dark-soft">用时</div>
-              <div className="ut-tnum type-title-sm text-on-dark">
+              <div className="ut-tnum type-title-sm break-words text-on-dark">
                 {realMode ? `${elapsedSeconds.toFixed(1)} 秒` : '4.2 秒'}
               </div>
             </div>
@@ -604,9 +604,9 @@ export function NcmUnlock() {
       </section>
 
       {/* File table */}
-      <Card className="mt-4 overflow-hidden">
-        <div className="flex items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
+      <Card className="mt-4 min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <h2 className="type-title-md text-ink">文件队列</h2>
             <Badge tone="neutral">{files.length} 个文件</Badge>
             {files.length > 0 && (
@@ -639,7 +639,7 @@ export function NcmUnlock() {
                 <th className="py-2.5 pl-5 pr-3 type-caption-upper text-muted">文件名称</th>
                 <th className="w-[88px] py-2.5 pr-3 type-caption-upper text-muted">大小</th>
                 <th className="w-[110px] py-2.5 pr-3 type-caption-upper text-muted">状态</th>
-                <th className="w-[230px] py-2.5 pr-3 type-caption-upper text-muted">输出</th>
+                <th className="w-[230px] py-2.5 pr-3 type-caption-upper text-muted @max-[760px]/main:hidden">输出</th>
                 <th className="w-[56px] py-2.5 pr-3 text-right type-caption-upper text-muted">操作</th>
               </tr>
             </thead>
@@ -655,7 +655,7 @@ export function NcmUnlock() {
                         </span>
                         <span className="min-w-0">
                           <span className="block truncate text-[13px] font-medium text-ink">{f.name}</span>
-                          <span className="block text-[11.5px] text-muted-soft">网易云音乐加密音频 · ncm</span>
+                          <span className="block truncate text-[11.5px] text-muted-soft">网易云音乐加密音频 · ncm</span>
                         </span>
                       </div>
                     </td>
@@ -677,7 +677,7 @@ export function NcmUnlock() {
                         </span>
                       )}
                     </td>
-                    <td className="py-3 pr-3">
+                    <td className="py-3 pr-3 @max-[760px]/main:hidden">
                       {f.status === 'done' ? (
                         <span className="flex min-w-0 items-center gap-1.5">
                           <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
@@ -715,7 +715,7 @@ export function NcmUnlock() {
             </tbody>
           </table>
         )}
-        <div className="flex items-center justify-between border-t border-hairline-soft bg-surface-soft px-5 py-2.5 text-[12px] text-muted">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft bg-surface-soft px-5 py-2.5 text-[12px] text-muted">
           <span>
             {files.length === 0
               ? realMode
@@ -730,10 +730,10 @@ export function NcmUnlock() {
       </Card>
 
       {/* Options + legal notice */}
-      <section className="mt-4 grid grid-cols-12 gap-4">
-        <Card className="col-span-7 p-5">
+      <section className="mt-4 grid grid-cols-12 gap-4 @max-[760px]/main:grid-cols-1">
+        <Card className="col-span-7 min-w-0 overflow-hidden p-5 @max-[760px]/main:col-span-1">
           <SectionHeading title="解锁选项" description="修改后对下一次解锁生效" />
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-2 gap-4 @max-[760px]/main:grid-cols-1">
             <Field label="输出目录" htmlFor="ncm-out-dir" hint="解锁后的 FLAC / MP3 统一保存在这里">
               <div className="flex gap-2">
                 <Input
@@ -815,7 +815,7 @@ export function NcmUnlock() {
               onChange={setRecursive}
             />
           </div>
-          <div className="mt-4 flex items-center gap-2 rounded-md bg-surface-soft px-3 py-2 font-mono text-[11.5px] text-muted">
+          <div className="mt-4 flex flex-wrap items-center gap-2 rounded-md bg-surface-soft px-3 py-2 font-mono text-[11.5px] text-muted">
             <FolderOutput className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">
               {realMode
@@ -834,7 +834,7 @@ export function NcmUnlock() {
           </div>
         </Card>
 
-        <Card className="col-span-5 flex flex-col justify-between bg-surface-cream-strong p-5">
+        <Card className="col-span-5 flex min-w-0 flex-col justify-between overflow-hidden bg-surface-cream-strong p-5 @max-[760px]/main:col-span-1">
           <div>
             <div className="flex items-center gap-2">
               <ShieldAlert className="h-[18px] w-[18px] text-warning" strokeWidth={1.8} />
