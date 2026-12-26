@@ -440,6 +440,8 @@ impl Default for TrayMenuConfig {
 #[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
     pub theme: String,
+    /// M3：启动时是否显示开屏入场动效（默认开启）。
+    pub show_splash: bool,
     pub greeting: String,
     pub close_to_tray: bool,
     pub launch_at_login: bool,
@@ -545,6 +547,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: "light".into(),
+            show_splash: true,
             greeting: DEFAULT_GREETING.into(),
             close_to_tray: true,
             launch_at_login: false,
@@ -809,6 +812,12 @@ pub fn app_get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
     state.snapshot()
 }
 
+/// M3：前端显窗前的静默自启判定，避免 `--silent` 启动时被开屏逻辑弹出窗口。
+#[tauri::command]
+pub fn app_launched_silent() -> bool {
+    crate::startup::launched_with_silent()
+}
+
 #[tauri::command]
 pub fn app_set_config(
     app: tauri::AppHandle,
@@ -869,6 +878,7 @@ mod tests {
     #[test]
     fn phase15_defaults_are_complete() {
         let c = AppConfig::default();
+        assert!(c.show_splash);
         assert_eq!(c.zoom_percent, 100);
         assert_eq!(c.component_root, "bin");
         assert_eq!(c.plugin_states.len(), 11);
@@ -897,6 +907,7 @@ mod tests {
         assert_eq!(state.snapshot().config.theme, "light");
         let mut config = AppConfig::default();
         config.theme = "dark".into();
+        config.show_splash = false;
         config.greeting = "早上好".into();
         config.zoom_percent = 125;
         config.component_root = "D:\\UsefulTool\\bin".into();
@@ -915,10 +926,15 @@ mod tests {
         config.engine_settings.mihomo.mixed_port = 7899;
         config.engine_settings.aria2c.tracker_subscriptions = vec!["https://t.example/list".into()];
         config.memory_clean.areas = vec!["working_set".into(), "standby_list".into()];
+        assert_eq!(
+            serde_json::to_value(&config).unwrap()["showSplash"],
+            serde_json::json!(false)
+        );
         state.save(&config).unwrap();
         let state2 = AppState::from_data_dir(dir.clone(), true);
         let loaded = state2.snapshot().config;
         assert_eq!(loaded.theme, "dark");
+        assert!(!loaded.show_splash);
         assert_eq!(loaded.greeting, "早上好");
         assert_eq!(loaded.zoom_percent, 125);
         assert_eq!(loaded.component_root, "D:\\UsefulTool\\bin");
@@ -951,6 +967,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.zoom_percent, 100);
+        assert!(cfg.show_splash);
         assert_eq!(cfg.component_root, "bin");
         assert_eq!(cfg.plugin_states.len(), 11);
         assert_eq!(cfg.plugin_trust_mode, "permissive");

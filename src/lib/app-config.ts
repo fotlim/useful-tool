@@ -310,6 +310,8 @@ export interface MemoryCleanConfig {
 
 export interface AppConfig {
   theme: 'light' | 'dark' | 'system'
+  /** 启动时显示开屏入场动效；默认开启。 */
+  showSplash: boolean
   greeting: string
   closeToTray: boolean
   launchAtLogin: boolean
@@ -362,6 +364,7 @@ export const DEFAULT_MEMORY_AREAS: MemoryAreaId[] = [...MEMORY_AREA_IDS]
 
 export const DEFAULT_APP_CONFIG: AppConfig = {
   theme: 'light',
+  showSplash: true,
   greeting: DEFAULT_GREETING,
   closeToTray: true,
   launchAtLogin: false,
@@ -552,6 +555,7 @@ function mergeKnown(base: unknown, incoming: unknown): unknown {
 /** 兼容旧 config.json：只接受已知字段，并自动补全 Phase 1.5 新增默认值。 */
 export function normalizeAppConfig(raw: unknown): AppConfig {
   const merged = mergeKnown(structuredClone(DEFAULT_APP_CONFIG), raw) as AppConfig
+  if (typeof merged.showSplash !== 'boolean') merged.showSplash = true
   if (!(ZOOM_LEVELS as readonly number[]).includes(merged.zoomPercent)) merged.zoomPercent = 100
   if (!merged.componentRoot.trim()) merged.componentRoot = 'bin'
   merged.pluginStates = { ...DEFAULT_PLUGIN_STATES, ...merged.pluginStates }

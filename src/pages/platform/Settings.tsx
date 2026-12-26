@@ -11,6 +11,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Sun,
   Upload,
 } from 'lucide-react'
@@ -185,6 +186,7 @@ export function Settings() {
       componentRoot: 'bin',
       componentPaths: {},
       silentAutostart: true,
+      showSplash: true,
       closeToTray: true,
       trayIcon: true,
       portableMode: false,
@@ -318,6 +320,23 @@ export function Settings() {
                 恢复默认
               </Button>
             </div>
+          </div>
+        </Panel>
+
+        {/* ---- splash / launch experience ---- */}
+        <Panel
+          className="col-span-12 min-w-0"
+          title="外观与启动"
+          description="控制启动瞬间的品牌开屏动效。"
+          action={<Sparkles className="h-4 w-4 text-muted" strokeWidth={1.7} />}
+        >
+          <div data-testid="settings-show-splash">
+            <ToggleRow
+              title="启动时显示开屏入场动效"
+              description="启动时播放约 0.5 秒的品牌入场与进度描边；点击任意处或按 Esc 可立即跳过。"
+              checked={config.showSplash}
+              onChange={(value) => updateConfig((prev) => ({ ...prev, showSplash: value }))}
+            />
           </div>
         </Panel>
 

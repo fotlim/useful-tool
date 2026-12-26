@@ -1,6 +1,8 @@
-import type { ComponentType } from 'react'
+import { useCallback, useEffect, useState, type ComponentType } from 'react'
 import { AppProvider, useApp } from './lib/app-context'
 import { AppShell } from './components/AppShell'
+import { SplashOverlay, shouldSkipSplash } from './components/SplashOverlay'
+import { bridge, invoke, isTauri } from './lib/bridge'
 import type { RouteId } from './lib/routes'
 import { Dashboard } from './pages/workspace/Dashboard'
 import { CampusAuth } from './pages/network/CampusAuth'
@@ -52,12 +54,48 @@ function PageRoute() {
   return <Page />
 }
 
-export default function App() {
+function AppFrame() {
+  const { config } = useApp()
+  const [splashDone, setSplashDone] = useState(false)
+  const [skipSplash] = useState(shouldSkipSplash)
+  const finishSplash = useCallback(() => setSplashDone(true), [])
+
+  /* M3：主窗口以 visible=false 创建；首帧绘制完成后显窗，避免白闪。
+   * 静默自启（--silent）保持隐藏，由托盘唤出。 */
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    let raf = 0
+    raf = window.requestAnimationFrame(() => {
+      raf = window.requestAnimationFrame(() => {
+        if (cancelled) return
+        void invoke<boolean>('app_launched_silent')
+          .catch(() => false)
+          .then((silent) => {
+            if (!cancelled && !silent) void bridge.window.show().catch(() => undefined)
+          })
+      })
+    })
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(raf)
+    }
+  }, [])
+
   return (
-    <AppProvider>
+    <>
+      {config.showSplash && !skipSplash && !splashDone ? <SplashOverlay onDone={finishSplash} /> : null}
       <AppShell>
         <PageRoute />
       </AppShell>
+    </>
+  )
+}
+
+export default function App() {
+  return (
+    <AppProvider>
+      <AppFrame />
     </AppProvider>
   )
 }

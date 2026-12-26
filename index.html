@@ -6,6 +6,40 @@
     <title>Useful Tool — Phase 0 交互原型</title>
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23181715'/%3E%3Cpath d='M12 4v16M4 12h16M6.3 6.3l11.4 11.4M17.7 6.3L6.3 17.7' stroke='%23faf9f5' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <script>
+      /* M3：React 挂载前先落主题底色，消除 WebView2 首帧白闪。 */
+      ;(function () {
+        try {
+          var theme = localStorage.getItem('ut-theme')
+          if (theme !== 'light' && theme !== 'dark' && theme !== 'system') {
+            var raw = localStorage.getItem('ut-config-v1')
+            var config = raw ? JSON.parse(raw) : null
+            if (config && (config.theme === 'light' || config.theme === 'dark' || config.theme === 'system')) {
+              theme = config.theme
+            }
+          }
+          var resolved = theme === 'light' || theme === 'dark' ? theme : null
+          if (!resolved) {
+            resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+          }
+          var background = resolved === 'dark' ? '#181715' : '#faf9f5'
+          document.documentElement.dataset.theme = resolved
+          document.documentElement.style.backgroundColor = background
+          document.documentElement.style.setProperty('--ut-boot-bg', background)
+          document.documentElement.style.colorScheme = resolved
+        } catch (error) {
+          /* localStorage 不可用时保持 data-theme=light 与 CSS 兜底底色 */
+        }
+      })()
+    </script>
+    <style>
+      html,
+      body,
+      #root {
+        min-height: 100%;
+        background: var(--ut-boot-bg, #181715);
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

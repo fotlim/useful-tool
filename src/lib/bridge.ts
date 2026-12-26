@@ -3821,6 +3821,12 @@ export const bridge = {
       listen<PinnedBookmark[]>('useful-tool://bookmarks-pinned-updated', handler),
   },
   window: {
+    /** M3：冷启动主窗口以 visible=false 创建，前端首帧渲染完成后显窗，消除白闪。 */
+    show: async () => {
+      if (!isTauri()) return
+      const { getCurrentWindow } = await import('@tauri-apps/api/window')
+      await getCurrentWindow().show()
+    },
     setZoom: async (zoomPercent: number) => {
       if (isTauri()) {
         await invoke<void>('window_set_zoom', { zoomPercent })

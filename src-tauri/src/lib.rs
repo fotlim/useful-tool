@@ -58,6 +58,7 @@ pub fn run() {
         .manage(sidecar::SidecarManager::new())
         .invoke_handler(tauri::generate_handler![
             app_state::app_get_snapshot,
+            app_state::app_launched_silent,
             app_state::app_set_config,
             app_state::app_reset_config,
             memory::memory_get_telemetry,
@@ -263,6 +264,37 @@ pub fn run() {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
+            }
+            // M3：冷启动防隐身兜底。主窗口以 visible=false 启动，由前端在首帧后调用
+            // bridge.window.show() 显窗；若前端异常未调用，1500ms 后强制显示。
+            // 静默自启（--silent）刻意保持隐藏，交给托盘唤出，不参与该兜底。
+            if !startup::launched_with_silent() {
+                let app_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    // 轮询期间一旦观察到窗口已显示就立即退出，避免用户在前 1.5s 内
+                    // 关闭到托盘后又被兜底逻辑重新唤起。
+                    for _ in 0..15 {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        if let Some(window) = app_handle.get_webview_window("main") {
+                            if window.is_visible().unwrap_or(false) {
+                                return;
+                            }
+                        }
+                    }
+                    if let Some(window) = app_handle.get_webview_window("main") {
+                        let visible = window.is_visible().unwrap_or(false);
+                        if !visible {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                            logger::log_with_app(
+                                &app_handle,
+                                "WARN",
+                                "app",
+                                "冷启动兜底：前端 1.5s 未显窗，已强制显示主窗口",
+                            );
+                        }
+                    }
+                });
             }
             Ok(())
         })
