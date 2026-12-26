@@ -1743,19 +1743,25 @@ export function CloudDrive() {
       />
 
       {realMode && (
-        <Card className="mb-4 flex flex-wrap items-center gap-4 px-5 py-3.5" data-testid="cloud-server-status">
+        <Card className="mb-4 flex flex-wrap items-center justify-between gap-3 px-5 py-3.5" data-testid="cloud-server-status">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary">
             <Server className="h-5 w-5" />
           </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <h2 className="type-title-sm text-ink">OpenList 服务</h2>
-              <Badge tone={cloudState?.running ? 'success' : cloudState?.installed === false ? 'outline' : 'outline'} dot={Boolean(cloudState?.running)}>
-                {cloudState?.running ? '运行中' : cloudState?.installed === false ? '未安装' : '未运行'}
-              </Badge>
-              {openlistVersion && <span className="text-[11.5px] text-muted-soft">{openlistVersion}</span>}
+          <div data-testid="cloud-openlist-info" className="min-w-[240px] flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="whitespace-nowrap type-title-sm text-ink">OpenList 服务</h2>
+              <span data-testid="cloud-openlist-state">
+                <Badge tone={cloudState?.running ? 'success' : cloudState?.installed === false ? 'outline' : 'outline'} dot={Boolean(cloudState?.running)}>
+                  {cloudState?.running ? '运行中' : cloudState?.installed === false ? '未安装' : '未运行'}
+                </Badge>
+              </span>
+              {openlistVersion && (
+                <span data-testid="cloud-openlist-version" className="whitespace-nowrap text-[11.5px] text-muted-soft">
+                  {openlistVersion}
+                </span>
+              )}
             </div>
-            <p className="mt-0.5 truncate text-[12px] text-muted">
+            <p className="mt-0.5 break-words text-[12px] leading-[1.55] text-muted">
               端口 <span className="ut-tnum text-ink">{cloudState?.port ?? '—'}</span>
               {' · '}
               {cloudState?.listenUrl || '—'}
@@ -1771,16 +1777,17 @@ export function CloudDrive() {
             </p>
             {cloudState?.lastError && <p className="mt-0.5 truncate text-[11.5px] text-error">{cloudState.lastError}</p>}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div data-testid="cloud-openlist-actions" className="flex flex-wrap items-center gap-2 shrink-0">
             <Button
               variant="ghost"
               size="sm"
               disabled={!cloudState?.running}
               onClick={openConsole}
               title="在系统默认浏览器中打开 OpenList 管理界面"
+              data-testid="cloud-openlist-console"
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              在浏览器打开 OpenList 本地控制台
+              打开本地控制台
             </Button>
             {!cloudState?.running ? (
               <Button variant="primary" size="sm" disabled={serverBusy} onClick={() => void runServerAction('start')}>

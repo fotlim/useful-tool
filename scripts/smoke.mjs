@@ -1709,27 +1709,37 @@ for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
           const components = await page.evaluate(() => {
             const path = document.querySelector('[data-testid="component-managed-path-mihomo"]')
             const header = document.querySelector('[data-testid="component-table-header"]')
-            const owner = document.querySelector('[data-testid="component-owner-id-openlist"]')
-            if (!path || !header) return { found: false }
+            const owner = document.querySelector('[data-testid="component-owner-id-compact-openlist"]')
+            const name = document.querySelector('[data-testid="component-name-compact-mihomo"]')
+            const version = document.querySelector('[data-testid="component-version-compact-mihomo"]')
+            if (!path || !header || !name || !version) return { found: false }
             const p = path.getBoundingClientRect()
             const h = header.getBoundingClientRect()
             const ownerStyle = owner ? getComputedStyle(owner) : null
             const o = owner?.getBoundingClientRect()
+            const n = name.getBoundingClientRect()
+            const v = version.getBoundingClientRect()
+            const overlaps = (a, b) =>
+              !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)
             return {
               found: true,
               pathHeight: p.height,
               pathWhiteSpace: getComputedStyle(path).whiteSpace,
               headerHeight: h.height,
+              headerDisplay: getComputedStyle(header).display,
               ownerHeight: o?.height ?? 0,
               ownerWhiteSpace: ownerStyle?.whiteSpace ?? '',
+              nameVersionOverlap: overlaps(n, v),
             }
           })
           assert.equal(components.found, true, 'components 托管路径或表头缺失 @760')
           assert.ok(components.pathHeight <= 28, `components 托管路径未保持单行 @760: ${components.pathHeight}px`)
           assert.equal(components.pathWhiteSpace, 'nowrap', 'components 托管路径应强制单行截断 @760')
-          assert.ok(components.headerHeight <= 28, `components 表头被折行 @760: ${components.headerHeight}px`)
+          assert.equal(components.headerDisplay, 'none', 'components 窄容器应隐藏五列表头 @760')
+          assert.equal(components.headerHeight, 0, `components 窄容器表头仍占位 @760: ${components.headerHeight}px`)
           assert.ok(components.ownerHeight > 0 && components.ownerHeight <= 24, `components 所属插件 ID 折行 @760: ${components.ownerHeight}px`)
           assert.equal(components.ownerWhiteSpace, 'nowrap', 'components 所属插件 ID 应禁止折字 @760')
+          assert.equal(components.nameVersionOverlap, false, 'components 组件名与版本号包围盒相交 @760')
         }
 
         if (route === 'logs') {
@@ -1782,6 +1792,87 @@ for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
 }
 await page.setViewportSize({ width: 1440, height: 900 })
 await page.waitForTimeout(200)
+
+console.log('\n[13.5] 多网盘 OpenList 服务卡窄窗防撞')
+await test('760×720 OpenList 服务卡状态/版本与右侧操作按钮零相交', async () => {
+  const cloudPage = await context.newPage()
+  await cloudPage.setViewportSize({ width: 760, height: 720 })
+  await cloudPage.goto(`${BASE}/#/dashboard`, { waitUntil: 'networkidle' })
+  await cloudPage.evaluate(() => {
+    const callbacks = new Map()
+    let nextId = 1
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} }
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: (callback, once = false) => {
+        const id = nextId++
+        callbacks.set(id, { callback, once })
+        return id
+      },
+      unregisterCallback: (id) => callbacks.delete(id),
+      convertFileSrc: (value) => value,
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
+      invoke: async (cmd) => {
+        if (cmd === 'cloud_drive_get_state') {
+          return {
+            pluginEnabled: true,
+            installed: true,
+            running: true,
+            pid: 5244,
+            port: 5244,
+            listenUrl: 'http://127.0.0.1:5244',
+            allowLan: false,
+            webdavEnabled: true,
+            webdavUrl: 'http://127.0.0.1:5244/dav',
+            webdavPath: '/dav',
+            adminInitialized: true,
+            version: 'v4.2.10',
+            dataDir: 'D:\\UsefulTool\\openlist',
+            lastError: null,
+          }
+        }
+        if (cmd === 'cloud_drive_list_mounts' || cmd === 'cloud_drive_driver_list') return []
+        if (cmd === 'plugin:event|listen') return 1
+        if (cmd === 'plugin:event|unlisten') return null
+        return null
+      },
+    }
+  })
+  await cloudPage.evaluate(() => {
+    window.location.hash = '#/cloud'
+  })
+  await cloudPage.waitForTimeout(800)
+  const cloud = await cloudPage.evaluate(() => {
+    const card = document.querySelector('[data-testid="cloud-server-status"]')
+    const state = document.querySelector('[data-testid="cloud-openlist-state"]')
+    const version = document.querySelector('[data-testid="cloud-openlist-version"]')
+    const actions = document.querySelector('[data-testid="cloud-openlist-actions"]')
+    const buttons = actions ? [...actions.querySelectorAll('button')] : []
+    if (!card || !state || !version || !actions || buttons.length === 0) {
+      return { found: false, buttons: buttons.length }
+    }
+    const overlaps = (a, b) =>
+      !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)
+    const stateRect = state.getBoundingClientRect()
+    const versionRect = version.getBoundingClientRect()
+    const buttonRects = buttons.map((button) => button.getBoundingClientRect())
+    return {
+      found: true,
+      buttons: buttons.length,
+      stateOverlap: buttonRects.some((rect) => overlaps(stateRect, rect)),
+      versionOverlap: buttonRects.some((rect) => overlaps(versionRect, rect)),
+      stateVisible: stateRect.width > 0 && stateRect.height > 0,
+      versionVisible: versionRect.width > 0 && versionRect.height > 0,
+      cardWidth: card.getBoundingClientRect().width,
+    }
+  })
+  assert.equal(cloud.found, true, `cloud OpenList 服务卡/状态/版本/操作按钮缺失 @760（buttons=${cloud.buttons}）`)
+  assert.equal(cloud.stateVisible, true, 'cloud OpenList 状态胶囊不可见 @760')
+  assert.equal(cloud.versionVisible, true, 'cloud OpenList 版本号不可见 @760')
+  assert.equal(cloud.stateOverlap, false, 'cloud OpenList 状态胶囊与右侧操作按钮包围盒相交 @760')
+  assert.equal(cloud.versionOverlap, false, 'cloud OpenList 版本号与右侧操作按钮包围盒相交 @760')
+  assert.ok(cloud.cardWidth > 300, `cloud OpenList 服务卡宽度异常 @760: ${cloud.cardWidth}px`)
+  await cloudPage.close()
+})
 
 console.log('\n[14] 控制台错误汇总')
 await test('无 pageerror / console.error（全程）', async () => {

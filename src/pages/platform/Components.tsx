@@ -311,9 +311,9 @@ function requestComponentsSnapshot(key: string): Promise<ComponentsSnapshot> {
   return promise
 }
 
-/* Phase 2D-0.1：托管路径移出表格列后，表格只保留组件 / 版本 / 状态 / 大小 / 操作五列。 */
+/* Phase 2D-0.2：宽容器五列表格；首列给足最小宽度，窄容器改用流式卡片。 */
 const ROW_GRID =
-  'grid grid-cols-[minmax(0,1.5fr)_84px_92px_60px_188px] items-start gap-x-2'
+  'grid-cols-[minmax(180px,1.8fr)_84px_92px_60px_188px] items-start gap-x-2'
 
 /** 把 componentRoot 显示为路径前缀：默认值 bin → ./bin，其余原样显示。 */
 function formatComponentRoot(root: string): string {
@@ -375,6 +375,136 @@ const ComponentRow = memo(function ComponentRow({
   const Icon = c.icon
   const hasOverride = pathValue.trim().length > 0
 
+  const renderOwner = (compact: boolean) => (
+    <div
+      data-testid={`component-owner${compact ? '-compact' : ''}-${c.id}`}
+      className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] leading-[1.5]"
+    >
+      {owner.kind === 'core' ? (
+        <Badge tone="outline">核心自带</Badge>
+      ) : (
+        <>
+          <span className="shrink-0 text-muted-soft">所属插件</span>
+          <span
+            data-testid={`component-owner-id${compact ? '-compact' : ''}-${c.id}`}
+            className="ut-codepath whitespace-nowrap text-muted"
+          >
+            {owner.pluginId}
+          </span>
+          <Badge tone={ownerEnabled ? 'success' : 'warning'}>{ownerEnabled ? '已启用' : '未启用'}</Badge>
+          {!ownerEnabled && (
+            <span data-testid={`component-disabled-note${compact ? '-compact' : ''}-${c.id}`}>
+              <Badge tone="error">对应插件未启用</Badge>
+            </span>
+          )}
+        </>
+      )}
+    </div>
+  )
+
+  const renderStatus = (compact: boolean) => (
+    <div data-testid={`component-state${compact ? '-compact' : ''}-${c.id}`}>
+      {taskFailed ? (
+        <Badge tone="error">下载失败</Badge>
+      ) : isDownloading ? (
+        <Badge tone="warning">下载中</Badge>
+      ) : c.running ? (
+        <Badge tone="success" dot>
+          运行中
+        </Badge>
+      ) : !c.installed ? (
+        <Badge tone="outline">未安装</Badge>
+      ) : c.source === 'custom' ? (
+        <span className="flex flex-wrap items-center gap-1">
+          <Badge tone="teal">已安装（本机路径）</Badge>
+          {c.updatable && <Badge tone="warning">可更新</Badge>}
+        </span>
+      ) : c.updatable ? (
+        <span className="flex flex-wrap items-center gap-1">
+          <Badge>已安装</Badge>
+          <Badge tone="warning">可更新</Badge>
+        </span>
+      ) : c.port !== undefined ? (
+        <Badge>已停止</Badge>
+      ) : (
+        <Badge>已安装</Badge>
+      )}
+    </div>
+  )
+
+  const renderProgress = (compact: boolean) =>
+    isDownloading && task ? (
+      <div
+        data-testid={`component-progress${compact ? '-compact' : ''}-${c.id}`}
+        className="mt-1.5 flex max-w-[230px] items-center gap-2"
+      >
+        <Progress value={displayPct} className="flex-1" height={4} />
+        <span className="ut-tnum w-9 shrink-0 text-right font-mono text-[11px] text-muted">
+          {Math.round(displayPct)}%
+        </span>
+        {displayPhase && displayPhase !== 'downloading' && (
+          <span className="shrink-0 text-[10.5px] text-muted">
+            {displayPhase === 'verifying' ? '校验中' : displayPhase === 'extracting' ? '解包中' : displayPhase === 'done' ? '完成' : ''}
+          </span>
+        )}
+      </div>
+    ) : null
+
+  const renderActions = (compact: boolean) => {
+    const suffix = compact ? '-compact' : ''
+    return (
+      <>
+        <EngineSettingsButton
+          engine={c.id as EngineId}
+          label="配置"
+          testId={`component-config${suffix}-${c.id}`}
+          className="h-8! px-3! text-[13px]!"
+        />
+        {c.installed && c.port !== undefined && (
+          <span className="flex items-center gap-2" data-testid={`component-toggle${suffix}-${c.id}`}>
+            <span className="text-[11px] text-muted">{pending ? '处理中…' : c.running ? '运行中' : '已停止'}</span>
+            <Switch
+              checked={c.running}
+              onChange={() => onToggle(c)}
+              disabled={pending}
+              label={`启动或停止 ${c.name}`}
+            />
+          </span>
+        )}
+        {c.installed && c.updatable && (
+          <Button size="sm" variant="secondary" onClick={() => onUpdate(c)} disabled={pending}>
+            <RefreshCw className={cn('h-3.5 w-3.5', pending && 'animate-spin')} />
+            {pending ? '更新中…' : '更新'}
+          </Button>
+        )}
+        {!c.installed && !isDownloading && (
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => onDownload(c)}
+            disabled={pending}
+            data-testid={`component-download${suffix}-${c.id}`}
+          >
+            <Download className="h-3.5 w-3.5" />
+            {pending ? '准备中…' : '下载'}
+          </Button>
+        )}
+        {isDownloading && (
+          <Button size="sm" variant="ghost" onClick={() => onCancel(c.id)} disabled={cancelling}>
+            <X className="h-3.5 w-3.5" />
+            {cancelling ? '取消中…' : '取消'}
+          </Button>
+        )}
+        {c.installed && !c.updatable && c.port === undefined && !isDownloading && (
+          <span className="inline-flex items-center gap-1 text-[12px] text-muted">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            已就绪
+          </span>
+        )}
+      </>
+    )
+  }
+
   return (
     <div
       data-testid={`component-row-${c.id}`}
@@ -384,140 +514,68 @@ const ComponentRow = memo(function ComponentRow({
         !ownerEnabled && 'opacity-65',
       )}
     >
-      <div className={ROW_GRID}>
+      {/* 宽容器：五列表格行 */}
+      <div className={cn('hidden [@container_main_(min-width:760px)]:grid', ROW_GRID)}>
         <div className="flex min-w-0 items-center gap-3">
           <IconTile tone={c.running ? 'strong' : 'card'}>
             <Icon className="h-[18px] w-[18px]" strokeWidth={1.7} />
           </IconTile>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="text-[14px] font-medium text-ink">{c.name}</span>
+              <span className="whitespace-nowrap text-[14px] font-medium text-ink">{c.name}</span>
               {c.heavy && <Badge tone="amber">重型</Badge>}
             </div>
             <div className="mt-0.5 truncate text-[12px] text-muted">
               {c.description}
               {typeof c.port === 'number' && !c.description.includes(`端口 ${c.port}`) && ` · 端口 ${c.port}`}
             </div>
-            <div
-              data-testid={`component-owner-${c.id}`}
-              className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] leading-[1.5]"
-            >
-              {owner.kind === 'core' ? (
-                <Badge tone="outline">核心自带</Badge>
-              ) : (
-                <>
-                  <span className="shrink-0 text-muted-soft">所属插件</span>
-                  <span data-testid={`component-owner-id-${c.id}`} className="ut-codepath whitespace-nowrap text-muted">
-                    {owner.pluginId}
-                  </span>
-                  <Badge tone={ownerEnabled ? 'success' : 'warning'}>{ownerEnabled ? '已启用' : '未启用'}</Badge>
-                  {!ownerEnabled && (
-                    <span data-testid={`component-disabled-note-${c.id}`}>
-                      <Badge tone="error">对应插件未启用</Badge>
-                    </span>
-                  )}
-                </>
-              )}
-            </div>
-            {isDownloading && task && (
-              <div data-testid={`component-progress-${c.id}`} className="mt-1.5 flex max-w-[230px] items-center gap-2">
-                <Progress value={displayPct} className="flex-1" height={4} />
-                <span className="ut-tnum w-9 shrink-0 text-right font-mono text-[11px] text-muted">
-                  {Math.round(displayPct)}%
-                </span>
-                {displayPhase && displayPhase !== 'downloading' && (
-                  <span className="shrink-0 text-[10.5px] text-muted">
-                    {displayPhase === 'verifying' ? '校验中' : displayPhase === 'extracting' ? '解包中' : displayPhase === 'done' ? '完成' : ''}
-                  </span>
-                )}
-              </div>
-            )}
+            {renderOwner(false)}
+            {renderProgress(false)}
           </div>
         </div>
 
-        <div>
-          <span className="ut-tnum font-mono text-[12px] text-ink">{c.version}</span>
-          {c.updatable && c.latest && <div className="mt-0.5 text-[11px] text-muted">最新 {c.latest}</div>}
+        <div className="min-w-0">
+          <span className="ut-tnum whitespace-nowrap font-mono text-[12px] text-ink">{c.version}</span>
+          {c.updatable && c.latest && <div className="mt-0.5 whitespace-nowrap text-[11px] text-muted">最新 {c.latest}</div>}
         </div>
 
-        <div data-testid={`component-state-${c.id}`}>
-          {taskFailed ? (
-            <Badge tone="error">下载失败</Badge>
-          ) : isDownloading ? (
-            <Badge tone="warning">下载中</Badge>
-          ) : c.running ? (
-            <Badge tone="success" dot>
-              运行中
-            </Badge>
-          ) : !c.installed ? (
-            <Badge tone="outline">未安装</Badge>
-          ) : c.source === 'custom' ? (
-            <span className="flex flex-wrap items-center gap-1">
-              <Badge tone="teal">已安装（本机路径）</Badge>
-              {c.updatable && <Badge tone="warning">可更新</Badge>}
-            </span>
-          ) : c.updatable ? (
-            <span className="flex flex-wrap items-center gap-1">
-              <Badge>已安装</Badge>
-              <Badge tone="warning">可更新</Badge>
-            </span>
-          ) : c.port !== undefined ? (
-            <Badge>已停止</Badge>
-          ) : (
-            <Badge>已安装</Badge>
-          )}
-        </div>
+        <div className="min-w-0">{renderStatus(false)}</div>
 
-        <span className="ut-tnum whitespace-nowrap text-right font-mono text-[12px] text-body">{c.sizeMB} MB</span>
+        <span className="ut-tnum min-w-0 whitespace-nowrap text-right font-mono text-[12px] text-body">{c.sizeMB} MB</span>
 
-        <div className="flex flex-wrap items-center justify-end gap-1.5">
-          <EngineSettingsButton
-            engine={c.id as EngineId}
-            label="配置"
-            testId={`component-config-${c.id}`}
-            className="h-8! px-3! text-[13px]!"
-          />
-          {c.installed && c.port !== undefined && (
-            <span className="flex items-center gap-2" data-testid={`component-toggle-${c.id}`}>
-              <span className="text-[11px] text-muted">{pending ? '处理中…' : c.running ? '运行中' : '已停止'}</span>
-              <Switch
-                checked={c.running}
-                onChange={() => onToggle(c)}
-                disabled={pending}
-                label={`启动或停止 ${c.name}`}
-              />
-            </span>
-          )}
-          {c.installed && c.updatable && (
-            <Button size="sm" variant="secondary" onClick={() => onUpdate(c)} disabled={pending}>
-              <RefreshCw className={cn('h-3.5 w-3.5', pending && 'animate-spin')} />
-              {pending ? '更新中…' : '更新'}
-            </Button>
-          )}
-          {!c.installed && !isDownloading && (
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => onDownload(c)}
-              disabled={pending}
-              data-testid={`component-download-${c.id}`}
-            >
-              <Download className="h-3.5 w-3.5" />
-              {pending ? '准备中…' : '下载'}
-            </Button>
-          )}
-          {isDownloading && (
-            <Button size="sm" variant="ghost" onClick={() => onCancel(c.id)} disabled={cancelling}>
-              <X className="h-3.5 w-3.5" />
-              {cancelling ? '取消中…' : '取消'}
-            </Button>
-          )}
-          {c.installed && !c.updatable && c.port === undefined && !isDownloading && (
-            <span className="inline-flex items-center gap-1 text-[12px] text-muted">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              已就绪
-            </span>
-          )}
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">{renderActions(false)}</div>
+      </div>
+
+      {/* 窄容器：流式卡片行 */}
+      <div className="flex flex-col gap-3 [@container_main_(min-width:760px)]:hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <IconTile tone={c.running ? 'strong' : 'card'}>
+              <Icon className="h-[18px] w-[18px]" strokeWidth={1.7} />
+            </IconTile>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span data-testid={`component-name-compact-${c.id}`} className="whitespace-nowrap text-[14px] font-medium text-ink">
+                  {c.name}
+                </span>
+                <span data-testid={`component-version-compact-${c.id}`} className="ut-tnum whitespace-nowrap font-mono text-[12px] text-muted-soft">
+                  {c.version}
+                </span>
+                {c.heavy && <Badge tone="amber">重型</Badge>}
+              </div>
+              <div className="mt-0.5 break-words text-[12px] leading-[1.5] text-muted">
+                {c.description}
+                {typeof c.port === 'number' && !c.description.includes(`端口 ${c.port}`) && ` · 端口 ${c.port}`}
+              </div>
+              {renderOwner(true)}
+              {renderProgress(true)}
+            </div>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+            {renderStatus(true)}
+            <span className="ut-tnum whitespace-nowrap font-mono text-[12px] text-body">{c.sizeMB} MB</span>
+            <div className="flex flex-wrap items-center gap-1.5">{renderActions(true)}</div>
+          </div>
         </div>
       </div>
 
@@ -1245,7 +1303,11 @@ export function Components() {
 
         <div
           data-testid="component-table-header"
-          className={cn(ROW_GRID, 'whitespace-nowrap border-b border-hairline-soft bg-surface-soft px-5 py-1 type-caption-upper text-muted')}
+          className={cn(
+            'hidden [@container_main_(min-width:760px)]:grid',
+            ROW_GRID,
+            'whitespace-nowrap border-b border-hairline-soft bg-surface-soft px-5 py-1 type-caption-upper text-muted',
+          )}
         >
           <span>组件</span>
           <span>版本</span>
