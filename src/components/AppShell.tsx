@@ -16,21 +16,35 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  Clapperboard,
+  Download,
+  Globe2,
   Info,
+  MemoryStick,
   Minus,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
   Search,
   Square,
   Sun,
   TriangleAlert,
+  Wifi,
   X,
   type LucideIcon,
 } from 'lucide-react'
 import { useApp, useRouting } from '../lib/app-context'
 import { bridge, isTauri, listen } from '../lib/bridge'
-import { NAV_GROUPS, PLUGIN_META, PLUGIN_ROUTE_KEYS, ROUTE_META, isRouteId, type RouteId } from '../lib/routes'
+import {
+  ALL_ROUTES,
+  NAV_GROUPS,
+  PLUGIN_META,
+  PLUGIN_ROUTE_KEYS,
+  ROUTE_META,
+  isRouteId,
+  type RouteId,
+} from '../lib/routes'
 import { isPluginBlocked } from '../lib/plugin-policy'
 import { EngineSettingsDrawer } from './EngineSettingsDrawer'
 import { ErrorBoundary } from './ErrorBoundary'
@@ -408,162 +422,520 @@ const TopBar = memo(function TopBar({
 })
 
 /* --------------------------------------------------------------------------
-   Command palette — Ctrl K
+   Command palette — Ctrl K / Cmd K
+   三类统一索引：全部 20 条 RouteId 页面、可执行快捷动作、最近使用。
    -------------------------------------------------------------------------- */
+type PaletteGroupId = 'recent' | 'page' | 'action'
+
 interface PaletteItem {
   id: string
   label: string
   hint: string
   icon: LucideIcon
   keywords?: string
-  run: () => void
+  group: Exclude<PaletteGroupId, 'recent'>
+  run: () => void | Promise<void>
+}
+
+interface PaletteGroup {
+  id: PaletteGroupId
+  title: string
+  items: PaletteItem[]
+}
+
+const RECENT_COMMANDS_KEY = 'ut-command-recent-v1'
+const RECENT_COMMANDS_LIMIT = 5
+
+/**
+ * 页面搜索词：英文名 / 常用别名 / 拼音全拼 / 拼音首字母。
+ * 静态维护，不引入拼音或分词依赖；新增 RouteId 时在这里补一行即可。
+ */
+const PAGE_SEARCH_TERMS: Record<RouteId, string> = {
+  dashboard: 'dashboard home overview workspace 概览 首页 总览 工作台 gongzuotai gzt',
+  'campus-auth': 'campus campus-auth auth drcom 校园网 认证 登录 校园网认证 xiaoyuanwangrenzheng xywrz',
+  proxy: 'proxy system-proxy system proxy mihomo clash daili dl 代理 系统代理 节点 分流 tun vpn xitongdaili xtdl',
+  'network-tools': 'network network-tools ports port hosts dns 网络工具 端口 网络修复 断网 repair wangluogongju wlgj',
+  downloader: 'downloader download aria2 bt torrent magnet 下载器 下载 磁力 种子 新建下载 xiazai xiazaiqi xzq dl xz',
+  video: 'video yt-dlp youtube bilibili 网页视频 视频 解析 视频下载 网页视频解析 wangyeshipin wysp',
+  ncm: 'ncm ncmdump music 音乐解锁 音乐 网易云 解锁 yinlejiesuo yljs',
+  cloud: 'cloud cloud-drive openlist webdav netdisk 多网盘 网盘 云盘 挂载 阿里云盘 百度网盘 duowangpan dwp',
+  converter: 'converter convert ffmpeg pandoc 格式转换 转换 转码 格式 音视频 geshizhuanhuan gszh',
+  bookmarks: 'bookmarks bookmark 书签管理 书签 死链 重复 收藏 shuqian sq',
+  clipboard: 'clipboard 剪贴板 剪贴 复制 历史 片段 jiantieban jtb',
+  memory: 'memory ram 内存清理 内存 清理 释放 加速 neicunqingli ncql',
+  startup: 'startup autostart boot 开机自启 开机 自启 启动项 注册表 kaijiziqi kjzq',
+  plugins: 'plugins plugin 插件中心 插件 扩展 manifest chajianzhongxin cjzx',
+  'plugin-hash': 'hash hash-check checksum md5 sha1 sha256 文件哈希校验 哈希 校验 指纹 wenjianhaxijiaoyan wjhxjy',
+  'plugin-lan': 'lan lan-share local-network 局域网文件互传 局域网 互传 传输 快传 juyuwangwenjianhuchuan jywwjhc',
+  'plugin-qr': 'qr qrcode 二维码工具 二维码 扫码 生成 erweima ewm',
+  components: 'components component binaries 组件管理 组件 内核 更新 zujian zj',
+  logs: 'logs log logging 日志中心 日志 排错 rizhi rz',
+  settings: 'settings setting preferences config 全局设置 设置 主题 外观 快捷键 托盘 shezhi sz',
+}
+
+/** 页面图标：核心页来自 NAV_GROUPS，插件页来自 PLUGIN_META。 */
+const ROUTE_ICONS: Record<RouteId, LucideIcon> = (() => {
+  const icons = {} as Record<RouteId, LucideIcon>
+  for (const group of NAV_GROUPS) for (const item of group.items) icons[item.id] = item.icon
+  for (const key of PLUGIN_ROUTE_KEYS) icons[key] = PLUGIN_META[key].icon
+  return icons
+})()
+
+function normalizeSearchText(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, ' ').trim()
+}
+
+/** 拼音首字母模糊匹配兜底：允许 q 作为 token 的有序子序列出现。 */
+function isOrderedSubsequence(query: string, text: string): boolean {
+  if (!query) return true
+  let cursor = 0
+  for (const char of text) {
+    if (char === query[cursor]) cursor += 1
+    if (cursor >= query.length) return true
+  }
+  return false
+}
+
+function scorePaletteItem(item: PaletteItem, query: string): number {
+  const normalized = normalizeSearchText(query)
+  if (!normalized) return 1
+  const compact = normalized.replace(/\s+/g, '')
+  const label = item.label.toLowerCase()
+  const id = item.id.toLowerCase()
+  const terms = [label, id, item.hint.toLowerCase(), ...(item.keywords ? item.keywords.toLowerCase().split(/\s+/) : [])]
+    .filter(Boolean)
+  if (label === normalized) return 1200
+  if (label.startsWith(normalized)) return 1000
+  if (label.includes(normalized)) return 850
+  if (id === normalized) return 800
+  if (terms.some((term) => term === normalized)) return 760
+  if (terms.some((term) => term.startsWith(normalized))) return 680
+  if (terms.some((term) => term.includes(normalized))) return 560
+  if (compact.length >= 2 && terms.some((term) => isOrderedSubsequence(compact, term))) return 360
+  return -1
+}
+
+function readRecentCommandIds(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_COMMANDS_KEY)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((value): value is string => typeof value === 'string').slice(0, RECENT_COMMANDS_LIMIT)
+  } catch {
+    return []
+  }
+}
+
+function persistRecentCommandIds(ids: string[]) {
+  try {
+    localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(ids))
+  } catch {
+    /* localStorage unavailable */
+  }
+}
+
+function formatFreedMb(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0 MB'
+  return value >= 1024 ? `${(value / 1024).toFixed(1)} GB` : `${Math.round(value)} MB`
+}
+
+function commandErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message
+  if (typeof error === 'string' && error.trim()) return error
+  try {
+    return JSON.stringify(error)
+  } catch {
+    return String(error)
+  }
 }
 
 function CommandPalette() {
-  const { commandOpen, setCommandOpen, navigate, setTheme, resolvedTheme, config } = useApp()
+  const { commandOpen, setCommandOpen, navigate, setTheme, resolvedTheme, toast } = useApp()
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
+  const [recentIds, setRecentIds] = useState<string[]>(readRecentCommandIds)
   const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const restoreFocusRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setCommandOpen(true)
+        return
+      }
+      // 输入框聚焦时只接管 Esc；其余单键留给输入框本身，避免误触全局快捷键。
+      if (commandOpen && e.key === 'Escape') {
+        e.preventDefault()
+        setCommandOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [setCommandOpen])
+  }, [commandOpen, setCommandOpen])
 
   useEffect(() => {
     if (commandOpen) {
+      const active = document.activeElement
+      restoreFocusRef.current = active instanceof HTMLElement ? active : null
       setQuery('')
       setIndex(0)
-      window.setTimeout(() => inputRef.current?.focus(), 20)
+      const timer = window.setTimeout(() => inputRef.current?.focus(), 20)
+      return () => window.clearTimeout(timer)
     }
+    restoreFocusRef.current?.focus()
+    restoreFocusRef.current = null
+    return undefined
   }, [commandOpen])
 
   const items = useMemo<PaletteItem[]>(() => {
-    const list: PaletteItem[] = []
-    for (const g of NAV_GROUPS) {
-      for (const it of g.items) {
-        list.push({ id: it.id, label: it.label, hint: g.label, icon: it.icon, keywords: it.keywords, run: () => navigate(it.id) })
+    const pageItems: PaletteItem[] = ALL_ROUTES.map((route) => {
+      const meta = ROUTE_META[route]
+      return {
+        id: route,
+        label: meta.label,
+        hint: meta.group,
+        icon: ROUTE_ICONS[route] ?? Search,
+        keywords: `${route} ${meta.group} ${meta.keywords ?? ''} ${PAGE_SEARCH_TERMS[route] ?? ''}`,
+        group: 'page',
+        run: () => navigate(route),
       }
-    }
-    for (const key of PLUGIN_ROUTE_KEYS) {
-      const meta = PLUGIN_META[key]
-      const state = config.pluginStates[meta.id] ?? { enabled: true, pinned: true }
-      const blocked = isPluginBlocked(
-        { origin: 'builtin', capabilityScope: meta.capabilityScope, nativeBindings: meta.nativeBindings },
-        config.pluginTrustMode,
-      )
-      if (state.enabled && !blocked) {
-        const groupLabel = NAV_GROUPS.find((g) => g.id === meta.group)?.label ?? '插件'
-        list.push({
-          id: key,
-          label: meta.sidebarLabel,
-          hint: groupLabel,
-          icon: meta.icon,
-          keywords: [meta.name, meta.id, meta.sidebarLabel, ...meta.keywords].join(' '),
-          run: () => navigate(key),
-        })
-      }
-    }
-    list.push({
-      id: 'toggle-theme',
-      label: resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题',
-      hint: '快捷操作',
-      icon: resolvedTheme === 'dark' ? Sun : Moon,
-      run: () => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'),
     })
-    return list
-  }, [navigate, resolvedTheme, setTheme, config.pluginStates, config.pluginTrustMode])
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return items
-    return items.filter((it) => `${it.label} ${it.hint} ${it.id} ${it.keywords ?? ''}`.toLowerCase().includes(q))
-  }, [items, query])
+    const actionItems: PaletteItem[] = [
+      {
+        id: 'action-theme-toggle',
+        label: resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题',
+        hint: '快捷操作',
+        icon: resolvedTheme === 'dark' ? Sun : Moon,
+        keywords: 'theme dark light 主题 深色 浅色 外观 切换',
+        group: 'action',
+        run: () => {
+          const next = resolvedTheme === 'dark' ? 'light' : 'dark'
+          setTheme(next)
+          toast(`已切换为${next === 'dark' ? '深色' : '浅色'}主题`, 'info')
+        },
+      },
+      {
+        id: 'action-sidebar-toggle',
+        label: '折叠 / 展开侧边栏',
+        hint: '快捷操作',
+        icon: PanelLeftClose,
+        keywords: 'sidebar 侧栏 侧边栏 折叠 展开 收起 导航',
+        group: 'action',
+        run: () => {
+          window.dispatchEvent(new CustomEvent('ut-toggle-sidebar'))
+          toast('侧边栏已切换', 'info')
+        },
+      },
+      {
+        id: 'action-memory-clean',
+        label: '立即清理内存（用户态）',
+        hint: '快捷操作',
+        icon: MemoryStick,
+        keywords: 'memory clean 内存 清理 释放 ram 加速',
+        group: 'action',
+        run: async () => {
+          try {
+            toast('正在清理内存（用户态）…', 'info')
+            const result = await bridge.memory.cleanNow()
+            toast(`内存清理完成 · 已释放 ${formatFreedMb(result.freedMb)}`, 'success')
+          } catch (error) {
+            toast(`内存清理失败：${commandErrorMessage(error)}`, 'error')
+          }
+        },
+      },
+      {
+        id: 'action-proxy-toggle',
+        label: '切换系统代理开关',
+        hint: '快捷操作',
+        icon: Globe2,
+        keywords: 'proxy system-proxy 系统代理 代理 开关 daili 网络',
+        group: 'action',
+        run: async () => {
+          try {
+            const state = await bridge.proxy.getState()
+            const next = !state.systemProxyEnabled
+            await bridge.proxy.setSystemProxy(next)
+            toast(next ? '系统代理已开启' : '系统代理已关闭 · 已恢复直连', next ? 'success' : 'info')
+          } catch (error) {
+            toast(`系统代理切换失败：${commandErrorMessage(error)}`, 'error')
+          }
+        },
+      },
+      {
+        id: 'action-campus-login',
+        label: '校园网立即认证',
+        hint: '快捷操作',
+        icon: Wifi,
+        keywords: 'campus auth 校园网 认证 登录 drcom 网络',
+        group: 'action',
+        run: async () => {
+          try {
+            toast('正在发起校园网认证…', 'info')
+            const status = await bridge.campusAuth.login()
+            toast(
+              status.state === 'online' ? '校园网认证成功 · 已在线' : `校园网认证：${status.message || status.state}`,
+              status.state === 'online' ? 'success' : 'warning',
+            )
+          } catch (error) {
+            toast(`校园网认证失败：${commandErrorMessage(error)}`, 'error')
+          }
+        },
+      },
+      {
+        id: 'action-restart-downloader',
+        label: '重启下载引擎（Aria2）',
+        hint: '快捷操作',
+        icon: RefreshCw,
+        keywords: 'restart aria2 downloader 重启 下载 引擎 内核',
+        group: 'action',
+        run: async () => {
+          try {
+            toast('正在重启 Aria2 引擎…', 'info')
+            const state = await bridge.downloader.restart()
+            toast(`Aria2 引擎已重启 · RPC 端口 ${state.rpcPort}`, 'success')
+          } catch (error) {
+            toast(`Aria2 重启失败：${commandErrorMessage(error)}`, 'error')
+          }
+        },
+      },
+      {
+        id: 'action-restart-proxy',
+        label: '重启代理引擎（Mihomo）',
+        hint: '快捷操作',
+        icon: RefreshCw,
+        keywords: 'restart mihomo proxy 重启 代理 引擎 内核',
+        group: 'action',
+        run: async () => {
+          try {
+            toast('正在重启 Mihomo 引擎…', 'info')
+            const state = await bridge.proxy.restart()
+            toast(`Mihomo 引擎已重启 · 混合端口 ${state.mixedPort}`, 'success')
+          } catch (error) {
+            toast(`Mihomo 重启失败：${commandErrorMessage(error)}`, 'error')
+          }
+        },
+      },
+      {
+        id: 'action-restart-cloud',
+        label: '重启云盘引擎（OpenList）',
+        hint: '快捷操作',
+        icon: RefreshCw,
+        keywords: 'restart openlist cloud 重启 网盘 云盘 引擎 内核',
+        group: 'action',
+        run: async () => {
+          try {
+            toast('正在重启 OpenList 引擎…', 'info')
+            const state = await bridge.cloud.restart()
+            toast(`OpenList 引擎已重启 · ${state.listenUrl}`, 'success')
+          } catch (error) {
+            toast(`OpenList 重启失败：${commandErrorMessage(error)}`, 'error')
+          }
+        },
+      },
+      {
+        id: 'action-new-download',
+        label: '新建下载任务',
+        hint: '跳转到下载器',
+        icon: Download,
+        keywords: 'new download task 新建 下载 任务 aria2 dl',
+        group: 'action',
+        run: () => {
+          navigate('downloader')
+          toast('已打开下载器 · 点击「新建任务」添加链接', 'info')
+        },
+      },
+      {
+        id: 'action-new-video',
+        label: '新建网页视频解析',
+        hint: '跳转到网页视频',
+        icon: Clapperboard,
+        keywords: 'new video parse 网页视频 解析 新建 yt-dlp',
+        group: 'action',
+        run: () => {
+          navigate('video')
+          toast('已打开网页视频 · 粘贴链接即可解析', 'info')
+        },
+      },
+    ]
+
+    return [...pageItems, ...actionItems]
+  }, [navigate, resolvedTheme, setTheme, toast])
+
+  const groups = useMemo<PaletteGroup[]>(() => {
+    const normalized = normalizeSearchText(query)
+    if (!normalized) {
+      const result: PaletteGroup[] = []
+      const recentItems = recentIds
+        .map((id) => items.find((item) => item.id === id))
+        .filter((item): item is PaletteItem => Boolean(item))
+        .slice(0, RECENT_COMMANDS_LIMIT)
+      if (recentItems.length > 0) result.push({ id: 'recent', title: '最近使用', items: recentItems })
+      result.push({ id: 'page', title: '页面跳转', items: items.filter((item) => item.group === 'page') })
+      result.push({ id: 'action', title: '快捷操作', items: items.filter((item) => item.group === 'action') })
+      return result
+    }
+
+    const ranked = items
+      .map((item, order) => ({ item, order, score: scorePaletteItem(item, normalized) }))
+      .filter((entry) => entry.score >= 0)
+      .sort((a, b) => b.score - a.score || a.order - b.order)
+    const pages = ranked.filter((entry) => entry.item.group === 'page').map((entry) => entry.item)
+    const actions = ranked.filter((entry) => entry.item.group === 'action').map((entry) => entry.item)
+    const result: PaletteGroup[] = []
+    if (pages.length > 0) result.push({ id: 'page', title: '页面跳转', items: pages })
+    if (actions.length > 0) result.push({ id: 'action', title: '快捷操作', items: actions })
+    return result
+  }, [items, query, recentIds])
+
+  const flatItems = useMemo(() => groups.flatMap((group) => group.items), [groups])
 
   useEffect(() => {
     setIndex(0)
   }, [query])
 
+  useEffect(() => {
+    setIndex((current) => Math.min(current, Math.max(0, flatItems.length - 1)))
+  }, [flatItems.length])
+
+  useEffect(() => {
+    if (!commandOpen) return
+    const active = listRef.current?.querySelector<HTMLElement>(`[data-palette-index="${index}"]`)
+    active?.scrollIntoView({ block: 'nearest' })
+  }, [commandOpen, index])
+
   if (!commandOpen) return null
+
+  const remember = (id: string) => {
+    setRecentIds((prev) => {
+      const next = [id, ...prev.filter((value) => value !== id)].slice(0, RECENT_COMMANDS_LIMIT)
+      persistRecentCommandIds(next)
+      return next
+    })
+  }
 
   const run = (item: PaletteItem | undefined) => {
     if (!item) return
-    item.run()
+    remember(item.id)
     setCommandOpen(false)
+    void Promise.resolve(item.run()).catch((error) => {
+      toast(`命令执行失败：${commandErrorMessage(error)}`, 'error')
+    })
   }
+
+  const activeItem = flatItems[index]
+  let flatCursor = 0
 
   return createPortal(
     <div
+      data-testid="command-palette"
       className="fixed inset-0 z-50 flex justify-center p-6 pt-[12vh]"
       style={{ backgroundColor: 'var(--c-overlay)' }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setCommandOpen(false)
       }}
     >
-      <div className="ut-fade-up h-fit w-full max-w-[620px] overflow-hidden rounded-lg border border-hairline bg-canvas shadow-xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="命令面板"
+        className="ut-fade-up h-fit w-full max-w-[620px] overflow-hidden rounded-lg border border-hairline bg-canvas shadow-xl"
+      >
         <div className="flex items-center gap-3 border-b border-hairline-soft px-4 py-3">
           <Search className="h-4 w-4 text-muted" />
           <input
             ref={inputRef}
             data-testid="command-input"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="ut-command-list"
+            aria-autocomplete="list"
+            aria-label="搜索页面、操作或设置"
+            aria-activedescendant={activeItem ? `ut-command-option-${activeItem.id}` : undefined}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') {
                 e.preventDefault()
-                setIndex((i) => Math.min(i + 1, filtered.length - 1))
+                setIndex((current) => Math.min(current + 1, flatItems.length - 1))
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault()
-                setIndex((i) => Math.max(i - 1, 0))
+                setIndex((current) => Math.max(current - 1, 0))
               } else if (e.key === 'Enter') {
                 e.preventDefault()
-                run(filtered[index])
+                run(flatItems[index])
               } else if (e.key === 'Escape') {
+                e.preventDefault()
                 setCommandOpen(false)
               }
             }}
-            placeholder="搜索页面、工具或设置…"
+            placeholder="搜索页面、操作或设置…"
             className="flex-1 bg-transparent text-[15px] text-ink outline-none placeholder:text-muted-soft"
           />
           <Kbd>ESC</Kbd>
         </div>
-        <div className="max-h-[420px] overflow-y-auto p-2">
-          {filtered.length === 0 ? (
-            <div className="px-4 py-10 text-center text-[13px] text-muted">没有找到匹配内容</div>
+        <div id="ut-command-list" ref={listRef} role="listbox" aria-label="命令结果" className="max-h-[420px] overflow-y-auto p-2">
+          {flatItems.length === 0 ? (
+            <div role="status" data-testid="command-empty" className="px-4 py-10 text-center text-[13px] text-muted">
+              没有找到匹配内容
+            </div>
           ) : (
-            filtered.map((it, i) => {
-              const Icon = it.icon
+            groups.map((group) => {
+              const start = flatCursor
+              flatCursor += group.items.length
               return (
-                <button
-                  key={it.id}
-                  type="button"
-                  data-palette-item={it.id}
-                  onMouseEnter={() => setIndex(i)}
-                  onClick={() => run(it)}
-                  className={cn(
-                    'flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left',
-                    i === index ? 'bg-surface-card text-ink' : 'text-body',
-                  )}
+                <div
+                  key={group.id}
+                  role="group"
+                  aria-labelledby={`ut-command-group-${group.id}`}
+                  data-testid={`command-group-${group.id}`}
+                  data-palette-group={group.id}
                 >
-                  <Icon className="h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
-                  <span className="flex-1 text-[14px]">{it.label}</span>
-                  <span className="text-[12px] text-muted-soft">{it.hint}</span>
-                  {i === index && <ArrowUpRight className="h-3.5 w-3.5 text-muted" />}
-                </button>
+                  <div
+                    id={`ut-command-group-${group.id}`}
+                    className="px-3 pb-1 pt-2.5 type-caption-upper leading-[1.2] text-muted-soft"
+                  >
+                    {group.title} <span className="ut-tnum normal-case tracking-normal">· {group.items.length}</span>
+                  </div>
+                  {group.items.map((item, itemIndex) => {
+                    const flatIndex = start + itemIndex
+                    const Icon = item.icon
+                    return (
+                      <button
+                        key={item.id}
+                        id={`ut-command-option-${item.id}`}
+                        type="button"
+                        role="option"
+                        aria-selected={flatIndex === index}
+                        data-palette-item={item.id}
+                        data-palette-index={flatIndex}
+                        data-palette-group={group.id}
+                        onMouseEnter={() => setIndex(flatIndex)}
+                        onClick={() => run(item)}
+                        className={cn(
+                          'flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left',
+                          flatIndex === index ? 'bg-surface-card text-ink' : 'text-body',
+                        )}
+                      >
+                        <Icon className="h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
+                        <span className="min-w-0 flex-1 truncate text-[14px]">{item.label}</span>
+                        <span className="shrink-0 text-[12px] text-muted-soft">{item.hint}</span>
+                        {flatIndex === index && <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted" />}
+                      </button>
+                    )
+                  })}
+                </div>
               )
             })
           )}
         </div>
         <div className="flex items-center gap-4 border-t border-hairline-soft px-4 py-2.5 text-[11px] text-muted-soft">
           <span className="flex items-center gap-1.5"><Kbd>↑</Kbd><Kbd>↓</Kbd> 选择</span>
-          <span className="flex items-center gap-1.5"><Kbd>↵</Kbd> 打开</span>
-          <span className="ml-auto">{filtered.length} 个结果</span>
+          <span className="flex items-center gap-1.5"><Kbd>↵</Kbd> 执行</span>
+          <span className="ml-auto" data-testid="command-result-count">{flatItems.length} 个结果</span>
         </div>
       </div>
     </div>,
@@ -644,6 +1016,12 @@ function ShellBody({ children }: { children: ReactNode }) {
   // 避免主内容与侧栏/顶栏出现半渲染状态（页面渲染本身不阻塞）。
   const deferredRoute = useDeferredValue(route)
   const { compact: sidebarCompact, toggle: toggleSidebar } = useSidebarCompact()
+  // 命令面板与顶栏按钮共用同一个 toggle，保证快捷动作与手动切换行为一致。
+  useEffect(() => {
+    const onToggleSidebar = () => toggleSidebar()
+    window.addEventListener('ut-toggle-sidebar', onToggleSidebar)
+    return () => window.removeEventListener('ut-toggle-sidebar', onToggleSidebar)
+  }, [toggleSidebar])
   useEffect(() => {
     document.getElementById('ut-main')?.scrollTo({ top: 0 })
   }, [route])

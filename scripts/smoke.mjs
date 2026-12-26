@@ -95,6 +95,100 @@ await test('Ctrl+K → 输入 书签 → Enter → 书签管理', async () => {
   assert.ok(page.url().includes('#/bookmarks'))
   assert.ok((await page.locator('h1').first().innerText()).includes('书签管理'))
 })
+await test('Ctrl+K 三类索引：dl 命中下载器与系统代理、daili 命中系统代理、sq 命中书签管理', async () => {
+  await go('dashboard')
+  await page.keyboard.press('Control+K')
+  const input = page.locator('[data-testid="command-input"]')
+  await input.waitFor({ state: 'visible', timeout: 2000 })
+
+  await input.fill('dl')
+  await page.waitForTimeout(120)
+  assert.equal(await page.locator('[data-palette-item="downloader"]').count(), 1, 'dl should hit downloader')
+  assert.equal(await page.locator('[data-palette-item="proxy"]').count(), 1, 'dl should hit proxy')
+  assert.equal(await page.locator('[data-testid="command-group-page"]').count(), 1)
+
+  await input.fill('daili')
+  await page.waitForTimeout(120)
+  assert.equal(await page.locator('[data-palette-item="proxy"]').count(), 1, 'daili should hit proxy')
+
+  await input.fill('xiazai')
+  await page.waitForTimeout(120)
+  assert.equal(await page.locator('[data-palette-item="downloader"]').count(), 1, 'xiazai should hit downloader')
+
+  await input.fill('sq')
+  await page.waitForTimeout(120)
+  assert.equal(await page.locator('[data-palette-item="bookmarks"]').count(), 1, 'sq should hit bookmarks')
+
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(120)
+  assert.equal(await page.locator('[data-testid="command-palette"]').count(), 0, 'Escape should close palette')
+})
+await test('Ctrl+K ArrowDown + Enter 执行页面跳转，最近使用置顶展示', async () => {
+  await go('dashboard')
+  await page.keyboard.press('Control+K')
+  const input = page.locator('[data-testid="command-input"]')
+  await input.waitFor({ state: 'visible', timeout: 2000 })
+  await input.fill('wang')
+  await page.waitForFunction(() => document.querySelectorAll('[role="option"]').length >= 2, null, { timeout: 2000 })
+  await page.keyboard.press('ArrowDown')
+  await page.waitForFunction(
+    () => {
+      const active = document.querySelector('[role="option"][aria-selected="true"]')
+      const id = active?.getAttribute('data-palette-item') || ''
+      return Boolean(id) && !id.startsWith('action-')
+    },
+    null,
+    { timeout: 2000 },
+  )
+  const selected = page.locator('[role="option"][aria-selected="true"]')
+  const selectedId = await selected.getAttribute('data-palette-item')
+  assert.ok(selectedId && !selectedId.startsWith('action-'), 'ArrowDown should move highlight to a page item')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction((id) => window.location.hash === `#/${id}`, selectedId, { timeout: 3000 })
+  await page.locator('h1').first().waitFor({ state: 'visible', timeout: 2000 })
+  assert.ok(page.url().includes(`#/${selectedId}`), `Enter should navigate to ${selectedId}`)
+  assert.ok((await page.locator('h1').first().innerText()).length > 1)
+
+  await page.keyboard.press('Control+K')
+  await page.locator('[data-testid="command-input"]').waitFor({ state: 'visible', timeout: 2000 })
+  await page.waitForFunction(
+    () => (document.querySelector('[data-testid="command-input"]')?.value ?? null) === '',
+    null,
+    { timeout: 2000 },
+  )
+  await page.waitForTimeout(120)
+  const recent = page.locator('[data-testid="command-group-recent"]')
+  assert.equal(await recent.count(), 1, 'recent group should be visible when query is empty')
+  assert.equal(await recent.locator(`[data-palette-item="${selectedId}"]`).count(), 1, 'executed item should appear in recent')
+  await page.keyboard.press('Escape')
+})
+await test('Ctrl+K 执行主题切换动作后 html dataset 变化', async () => {
+  await page.evaluate(() => localStorage.setItem('ut-theme', 'light'))
+  await go('dashboard')
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
+  await page.keyboard.press('Control+K')
+  const input = page.locator('[data-testid="command-input"]')
+  await input.waitFor({ state: 'visible', timeout: 2000 })
+  await input.fill('深色主题')
+  await page.waitForTimeout(120)
+  const themeAction = page.locator('[data-palette-item="action-theme-toggle"]')
+  assert.equal(await themeAction.count(), 1)
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(150)
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+  assert.ok(page.url().includes('#/dashboard'), 'theme action should not switch page')
+  await page.locator('[data-testid="quick-theme-toggle"]').click()
+  await page.waitForTimeout(100)
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
+})
+await test('Ctrl+K 再次打开后 Esc 关闭', async () => {
+  await go('dashboard')
+  await page.keyboard.press('Control+K')
+  await page.locator('[data-testid="command-palette"]').waitFor({ state: 'visible', timeout: 2000 })
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(120)
+  assert.equal(await page.locator('[data-testid="command-palette"]').count(), 0)
+})
 
 console.log('\n[4] 校园网认证状态机')
 await test('立即认证 → 认证中 → 已认证 → 模拟断网 → 恢复网络', async () => {
