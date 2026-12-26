@@ -3,7 +3,7 @@ import { AppProvider, useApp } from './lib/app-context'
 import { AppShell } from './components/AppShell'
 import { SplashOverlay, shouldSkipSplash } from './components/SplashOverlay'
 import { bridge, invoke, isTauri } from './lib/bridge'
-import type { RouteId } from './lib/routes'
+import { isLocalPluginRoute, localPluginIdFromRoute, type RouteId } from './lib/routes'
 import { Dashboard } from './pages/workspace/Dashboard'
 import { CampusAuth } from './pages/network/CampusAuth'
 import { ProxyPage } from './pages/network/Proxy'
@@ -24,6 +24,7 @@ import { PluginQr } from './pages/platform/PluginQr'
 import { Components } from './pages/platform/Components'
 import { Logs } from './pages/platform/Logs'
 import { Settings } from './pages/platform/Settings'
+import { LocalPluginView } from './components/LocalPluginHost'
 
 const PAGES: Record<RouteId, ComponentType> = {
   dashboard: Dashboard,
@@ -50,7 +51,10 @@ const PAGES: Record<RouteId, ComponentType> = {
 
 function PageRoute() {
   const { route } = useApp()
-  const Page = PAGES[route] ?? Dashboard
+  if (isLocalPluginRoute(route)) {
+    return <LocalPluginView pluginId={localPluginIdFromRoute(route)} />
+  }
+  const Page = PAGES[route as RouteId] ?? Dashboard
   return <Page />
 }
 

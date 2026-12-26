@@ -10,7 +10,13 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { isPluginRoute, isRouteId, PLUGIN_META, type RouteId } from './routes'
+import {
+  isLocalPluginRoute,
+  isPluginRoute,
+  isRouteId,
+  PLUGIN_META,
+  type AppRoute,
+} from './routes'
 import {
   DEFAULT_GREETING as CONFIG_DEFAULT_GREETING,
   ZOOM_LEVELS,
@@ -20,7 +26,7 @@ import {
   type PluginState,
   type ZoomPercent,
 } from './app-config'
-import { bridge, isTauri } from './bridge'
+import { bridge, isTauri, type PluginView } from './bridge'
 import { isPluginBlocked, pluginPolicyViolation } from './plugin-policy'
 
 export type ThemeSetting = 'light' | 'dark' | 'system'
@@ -45,8 +51,12 @@ export interface EngineDrawerState {
 type ConfigUpdater = Partial<AppConfig> | ((prev: AppConfig) => AppConfig)
 
 interface AppContextValue {
-  route: RouteId
-  navigate: (route: RouteId) => void
+  route: AppRoute
+  navigate: (route: AppRoute) => void
+  /** Phase 2D-1：运行时扫描到的全部插件（含本地外部插件）。 */
+  pluginViews: PluginView[]
+  refreshPluginViews: () => Promise<PluginView[]>
+  refreshConfig: () => Promise<void>
   theme: ThemeSetting
   resolvedTheme: 'light' | 'dark'
   setTheme: (theme: ThemeSetting) => void
@@ -121,9 +131,10 @@ function readCachedConfig(): AppConfig {
   return config
 }
 
-function readRoute(): RouteId {
+function readRoute(): AppRoute {
   const raw = window.location.hash.replace(/^#\/?/, '')
   if (raw && isRouteId(raw)) return raw
+  if (raw && isLocalPluginRoute(raw)) return raw
   return 'dashboard'
 }
 
@@ -132,7 +143,8 @@ function getSystemPrefersDark(): boolean {
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [route, setRouteState] = useState<RouteId>(readRoute)
+  const [route, setRouteState] = useState<AppRoute>(readRoute)
+  const [pluginViews, setPluginViews] = useState<PluginView[]>([])
   const [config, setConfigState] = useState<AppConfig>(readCachedConfig)
   const [hydrated, setHydrated] = useState(() => !isTauri())
   const [systemDark, setSystemDark] = useState(getSystemPrefersDark)
@@ -142,7 +154,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const idRef = useRef(0)
   const timersRef = useRef<number[]>([])
   const routeRef = useRef(route)
-  const pendingRouteRef = useRef<RouteId | null>(null)
+  const pendingRouteRef = useRef<AppRoute | null>(null)
   const routingTimerRef = useRef<number | undefined>(undefined)
 
   const clearRoutingPending = useCallback(() => {
@@ -168,7 +180,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * 页面重渲染会被 React 打断/丢弃，只提交最后一次，侧栏与顶栏保持稳定。
    */
   const applyRoute = useCallback(
-    (next: RouteId) => {
+    (next: AppRoute) => {
       pendingRouteRef.current = next
       if (next === routeRef.current) clearRoutingPending()
       else markRoutingPending()
@@ -238,6 +250,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [updateConfig],
   )
+
+  const refreshPluginViews = useCallback(async () => {
+    const views = await bridge.plugins.list()
+    setPluginViews(views)
+    return views
+  }, [])
+
+  const refreshConfig = useCallback(async () => {
+    const snapshot = await bridge.app.getSnapshot()
+    setConfigState(normalizeAppConfig(snapshot.config))
+  }, [])
 
   const setZoomPercent = useCallback(
     (next: ZoomPercent) => {
@@ -379,7 +402,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const navigate = useCallback(
-    (next: RouteId) => {
+    (next: AppRoute) => {
       applyRoute(next)
       if (window.location.hash !== `#/${next}`) {
         window.location.hash = `/${next}`
@@ -387,6 +410,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [applyRoute],
   )
+
+  useEffect(() => {
+    let disposed = false
+    const refresh = () => {
+      void refreshPluginViews().catch(() => undefined)
+    }
+    refresh()
+    const onLocalChange = () => refresh()
+    window.addEventListener('ut-plugins-changed', onLocalChange)
+    let stop: (() => void) | undefined
+    if (isTauri()) {
+      void bridge.plugins
+        .onChanged(() => refresh())
+        .then((off) => {
+          if (disposed) off()
+          else stop = off
+        })
+        .catch(() => undefined)
+    }
+    return () => {
+      disposed = true
+      stop?.()
+      window.removeEventListener('ut-plugins-changed', onLocalChange)
+    }
+  }, [refreshPluginViews])
 
   /* ---- Phase 1.6：被禁用或被严格策略拦截的插件页自动安全返回插件中心 ---- */
   useEffect(() => {
@@ -414,6 +462,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => ({
       route,
       navigate,
+      pluginViews,
+      refreshPluginViews,
+      refreshConfig,
       theme,
       resolvedTheme,
       setTheme,
@@ -436,6 +487,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [
       route,
       navigate,
+      pluginViews,
+      refreshPluginViews,
+      refreshConfig,
       theme,
       resolvedTheme,
       setTheme,

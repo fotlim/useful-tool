@@ -14,12 +14,13 @@ import type {
   DashboardWidgetSize,
   DashboardWidgetSurface,
 } from '../../lib/app-config'
-import { PLUGIN_INDEX_BY_ID, PLUGIN_META, PLUGIN_ROUTE_KEYS, type RouteId } from '../../lib/routes'
+import { localPluginRoute, PLUGIN_INDEX_BY_ID, PLUGIN_META, PLUGIN_ROUTE_KEYS, type AppRoute } from '../../lib/routes'
 import { pluginPolicyViolation } from '../../lib/plugin-policy'
+import type { PluginView } from '../../lib/bridge'
 
 export interface WidgetDefinition {
   key: string
-  kind: 'core' | 'plugin'
+  kind: 'core' | 'plugin' | 'local'
   pluginId?: string
   widgetId?: string
   title: string
@@ -33,7 +34,14 @@ export interface WidgetDefinition {
   refreshMode: DashboardWidgetRefreshMode
   refreshIntervalMs?: number
   actions: string[]
-  route: RouteId
+  route: AppRoute
+  /** 来源：内置插件默认 builtin；外部本地插件为 local。 */
+  pluginOrigin?: 'builtin' | 'local'
+  pluginValid?: boolean
+  pluginPolicyBlocked?: boolean
+  pluginReauthRequired?: boolean
+  capabilityScope?: 'sandbox' | 'native'
+  nativeBindings?: string[]
 }
 
 export interface WidgetViewProps {
@@ -176,6 +184,10 @@ function buildPluginWidgetDefinitions(): WidgetDefinition[] {
         ...(widget.refreshIntervalMs !== undefined ? { refreshIntervalMs: widget.refreshIntervalMs } : {}),
         actions: [...widget.actions],
         route: routeKey,
+        pluginOrigin: 'builtin',
+        pluginValid: true,
+        pluginPolicyBlocked: false,
+        pluginReauthRequired: false,
       })
     }
   }
@@ -184,12 +196,60 @@ function buildPluginWidgetDefinitions(): WidgetDefinition[] {
 
 export const PLUGIN_WIDGET_DEFINITIONS: WidgetDefinition[] = buildPluginWidgetDefinitions()
 
+let LOCAL_WIDGET_DEFINITIONS: WidgetDefinition[] = []
+
+/** Phase 2D-1：把运行时扫描到的本地插件 dashboardWidgets 注册进卡片定义表。 */
+export function setLocalPluginWidgetDefinitions(views: PluginView[]): void {
+  LOCAL_WIDGET_DEFINITIONS = views
+    .filter((view) => view.origin === 'local')
+    .flatMap((view) =>
+      view.dashboardWidgets.map((widget) => ({
+        key: `${view.id}:${widget.id}`,
+        kind: 'local' as const,
+        pluginId: view.id,
+        widgetId: widget.id,
+        title: widget.title,
+        description: widget.description,
+        icon: Puzzle,
+        surface: widget.surface as WidgetDefinition['surface'],
+        supportedSizes: [...widget.supportedSizes] as WidgetDefinition['supportedSizes'],
+        defaultSize: widget.defaultSize as WidgetDefinition['defaultSize'],
+        defaultVisible: widget.defaultVisible,
+        order: widget.order ?? 1000,
+        refreshMode: widget.refreshMode as WidgetDefinition['refreshMode'],
+        ...(widget.refreshIntervalMs !== undefined ? { refreshIntervalMs: widget.refreshIntervalMs } : {}),
+        actions: [...widget.actions],
+        route: localPluginRoute(view.id),
+        pluginOrigin: 'local' as const,
+        pluginValid: view.valid,
+        pluginPolicyBlocked: view.policyBlocked,
+        pluginReauthRequired: view.reauthRequired,
+        capabilityScope: view.capabilityScope,
+        nativeBindings: view.nativeBindings,
+      })),
+    )
+  rebuildDefinitionMap()
+}
+
+/** 全部插件卡片（内置 + 运行时本地插件），用于工作台卡片库。 */
+export function getPluginWidgetDefinitions(): WidgetDefinition[] {
+  return [...PLUGIN_WIDGET_DEFINITIONS, ...LOCAL_WIDGET_DEFINITIONS]
+}
+
+export function getAllWidgetDefinitions(): WidgetDefinition[] {
+  return [...CORE_WIDGET_DEFINITIONS, ...getPluginWidgetDefinitions()]
+}
+
 export const ALL_WIDGET_DEFINITIONS: WidgetDefinition[] = [
   ...CORE_WIDGET_DEFINITIONS,
   ...PLUGIN_WIDGET_DEFINITIONS,
 ]
 
-const WIDGET_DEFINITION_BY_KEY = new Map(ALL_WIDGET_DEFINITIONS.map((definition) => [definition.key, definition]))
+let WIDGET_DEFINITION_BY_KEY = new Map(ALL_WIDGET_DEFINITIONS.map((definition) => [definition.key, definition]))
+
+function rebuildDefinitionMap() {
+  WIDGET_DEFINITION_BY_KEY = new Map(getAllWidgetDefinitions().map((definition) => [definition.key, definition]))
+}
 
 export function getWidgetDefinition(key: string): WidgetDefinition | undefined {
   return WIDGET_DEFINITION_BY_KEY.get(key)
@@ -205,6 +265,21 @@ export function isWidgetAvailable(key: string, config: AppConfig): boolean {
   if (definition.kind === 'core') return true
   if (!definition.pluginId) return false
   if (config.pluginStates[definition.pluginId]?.enabled === false) return false
+  if (definition.kind === 'local') {
+    if (!definition.pluginValid || definition.pluginPolicyBlocked || definition.pluginReauthRequired) {
+      return false
+    }
+    return (
+      pluginPolicyViolation(
+        {
+          origin: 'local',
+          capabilityScope: definition.capabilityScope ?? 'sandbox',
+          nativeBindings: definition.nativeBindings ?? [],
+        },
+        config.pluginTrustMode,
+      ) === null
+    )
+  }
   const meta = PLUGIN_INDEX_BY_ID[definition.pluginId]
   if (!meta) return false
   const violation = pluginPolicyViolation(

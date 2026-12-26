@@ -41,6 +41,16 @@ impl Default for PluginState {
     }
 }
 
+/// Phase 2D-1: persisted user grant for an installed local plugin. The manifest hash
+/// must match on every scan; a mismatch blocks privileged host calls until re-approved.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PluginGrant {
+    pub granted_permissions: Vec<String>,
+    pub manifest_sha256: String,
+    pub installed_at: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModuleDirs {
@@ -455,6 +465,10 @@ pub struct AppConfig {
     pub component_paths: HashMap<String, String>,
     pub module_dirs: ModuleDirs,
     pub plugin_states: HashMap<String, PluginState>,
+    /// Phase 2D-1: explicit install-time permission grants keyed by plugin id.
+    pub plugin_grants: HashMap<String, PluginGrant>,
+    /// Phase 2D-1: user-selected directories per plugin (fs.read allow-list).
+    pub plugin_authorized_dirs: HashMap<String, Vec<String>>,
     pub plugin_trust_mode: String,
     pub sidebar_collapsed: HashMap<String, bool>,
     pub dashboard_layout: DashboardLayoutConfig,
@@ -561,6 +575,8 @@ impl Default for AppConfig {
             component_paths: HashMap::new(),
             module_dirs: ModuleDirs::default(),
             plugin_states: default_plugin_states(),
+            plugin_grants: HashMap::new(),
+            plugin_authorized_dirs: HashMap::new(),
             plugin_trust_mode: "permissive".into(),
             sidebar_collapsed: default_sidebar_collapsed(),
             dashboard_layout: DashboardLayoutConfig::default(),

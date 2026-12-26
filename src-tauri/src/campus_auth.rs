@@ -3055,6 +3055,8 @@ fn synthetic_campus_plugin_view(enabled: bool) -> crate::plugins::PluginView {
         tray_items: Vec::new(),
         policy_blocked: false,
         policy_errors: Vec::new(),
+        manifest_sha256: None,
+        reauth_required: false,
     }
 }
 

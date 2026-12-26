@@ -45,6 +45,13 @@ export interface PluginState {
   pinned: boolean
 }
 
+/** Phase 2D-1：本地插件安装时持久化的授权记录。 */
+export interface PluginGrant {
+  grantedPermissions: string[]
+  manifestSha256: string
+  installedAt: number
+}
+
 /** Phase 1.6：插件信任策略（AppConfig 持久化，默认个人宽松）。 */
 export type PluginTrustMode = 'permissive' | 'strict'
 
@@ -330,6 +337,10 @@ export interface AppConfig {
   moduleDirs: ModuleDirs
   /** 插件启用 / 固定到侧栏状态，key 为插件 id。 */
   pluginStates: Record<string, PluginState>
+  /** Phase 2D-1：本地插件安装授权（permission + manifest SHA-256）。 */
+  pluginGrants: Record<string, PluginGrant>
+  /** Phase 2D-1：每个外部插件经用户授权可读取的目录白名单。 */
+  pluginAuthorizedDirs: Record<string, string[]>
   /** Phase 1.6：个人宽松 permissive / 严格隔离 strict。 */
   pluginTrustMode: PluginTrustMode
   /** 侧栏五个业务分组折叠状态（network / media / files / system / extra）。 */
@@ -385,6 +396,8 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     converterOutput: 'D:\\UsefulTool\\output',
   },
   pluginStates: DEFAULT_PLUGIN_STATES,
+  pluginGrants: {},
+  pluginAuthorizedDirs: {},
   pluginTrustMode: 'permissive',
   sidebarCollapsed: { network: false, media: false, files: false, system: false, extra: false },
   dashboardLayout: DEFAULT_DASHBOARD_LAYOUT,
@@ -580,8 +593,13 @@ export function normalizeAppConfig(raw: unknown): AppConfig {
     if (!(DASHBOARD_GAPS as readonly string[]).includes(merged.dashboardLayout.gap)) merged.dashboardLayout.gap = 'normal'
     if (!(DASHBOARD_RADII as readonly string[]).includes(merged.dashboardLayout.radius)) merged.dashboardLayout.radius = 'lg'
     if (!['classic', 'focus', 'telemetry', 'custom'].includes(merged.dashboardLayout.preset)) merged.dashboardLayout.preset = 'custom'
-    const byKey = new Map(merged.dashboardLayout.cards.filter((c) => c && typeof c.key === 'string').map((c) => [c.key, c]))
-    merged.dashboardLayout.cards = DEFAULT_DASHBOARD_LAYOUT.cards.map((fallback) => {
+    const incomingCards = merged.dashboardLayout.cards.filter(
+      (card): card is (typeof merged.dashboardLayout.cards)[number] => Boolean(card && typeof card.key === 'string'),
+    )
+    const byKey = new Map(incomingCards.map((c) => [c.key, c]))
+    const defaultKeys = new Set(DEFAULT_DASHBOARD_LAYOUT.cards.map((card) => card.key))
+    const defaultStyle = DEFAULT_DASHBOARD_LAYOUT.cards[0]?.style
+    const normalizedDefaults = DEFAULT_DASHBOARD_LAYOUT.cards.map((fallback) => {
       const incoming = byKey.get(fallback.key)
       if (!incoming) return structuredClone(fallback)
       return {
@@ -590,6 +608,16 @@ export function normalizeAppConfig(raw: unknown): AppConfig {
         style: { ...fallback.style, ...(incoming.style ?? {}) },
       }
     })
+    // Preserve runtime plugin cards (e.g. useful.wallpaper:daily-wallpaper) that are
+    // not part of the built-in default layout. Dropping them here made the card
+    // library unable to ever add a newly installed local widget.
+    const extraCards = incomingCards
+      .filter((card) => !defaultKeys.has(card.key))
+      .map((card) => ({
+        ...card,
+        style: { ...defaultStyle, ...(card.style ?? {}) },
+      }))
+    merged.dashboardLayout.cards = [...normalizedDefaults, ...extraCards]
   }
   if (!isPlainObject(merged.trayMenu)) {
     merged.trayMenu = structuredClone(DEFAULT_TRAY_MENU)

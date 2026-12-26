@@ -513,3 +513,24 @@ Phase 1.6 的导航是「**5 个业务核心 + 4 个平台底座**」常驻 + 11
    - `mail:imap-smtp`：供纯 Rust 多邮箱聚合插件声明受控 IMAP/SMTP 与本地 SQLite 同步绑定（配合已有 `vault.fs`、`tray.notify`、`clipboard.guard`）。
    - `sidecar:translucenttb`：供透明任务栏插件采用独立进程托管方案（GPL-3.0 隔离、普通权限运行、读写 `settings.json` 热更新并默认关闭其自带托盘图标由 Useful Tool 统一接管）。
 3. **组件管理器扩展位**：`src-tauri/src/components.rs` 的 `component_specs()` 在 7 个核心组件之后登记 `translucenttb` 可选扩展组件（`kind: "extension"`、`optional: true`、`license: "GPL-3.0"`、`requiresPlugin: "useful.translucenttb"`、`isolatedProcess: true`）；`#/components` 以独立「可选扩展组件」区显示。支持按需下载/本机路径指定，明确标注「仅在对应插件启用时生效」「不计入 7 个核心默认引擎健康告警」；同步见 `THIRD_PARTY_NOTICES.md`。`core_component_specs()` 仍只返回 7 个核心组件，健康告警只看这 7 个。
+
+## 11. Phase 2D-1 外部本地插件安装与 Host SDK 运行时
+
+### 11.1 本地安装闭环
+
+- `plugin_inspect_local(source_path)`：接受插件目录、`.zip` 包或其中 `manifest.json` 路径；运行 `validate_manifest` + 当前 `PluginPolicy`，硬标 `origin = local`，返回 `manifestSha256`、`valid/errors`、`policyBlocked/policyErrors` 以及完整权限 / `allowedHosts` / `dashboardWidgets` / `trayItems`。
+- `plugin_install_local(source_path, grantedPermissions)`：`grantedPermissions` 必须逐项覆盖 manifest 声明，否则 `E_PERMISSION_DENIED`；Zip-Slip / 符号链接拒绝；先复制到 `<dataDir>/plugins/.staging-<uuid>/` 再原子改名到 `<dataDir>/plugins/<id>/`。安装成功后写入 `AppConfig.pluginGrants[id] = { grantedPermissions, manifestSha256, installedAt }`，并按 `sidebar.defaultPinned` 初始化 `pluginStates[id]`。
+- `plugin_uninstall_local(id)`：仅允许 `origin == local`；拒绝 `builtin`；先派发 `useful-tool://plugin-suspend`，再删除插件目录、`plugin-storage/<id>/`（`storage.kv`）、`plugin-cache/<id>/`、`pluginGrants[id]`、`pluginAuthorizedDirs[id]`、`pluginStates[id]` 与对应工作台/托盘配置。
+- 扫描合并：`plugins_list` 同时扫描 `plugins-builtin/`（builtin）与 `<dataDir>/plugins/`（local），均执行当前策略；本地 manifest 实际 SHA-256 与 `pluginGrants[id].manifestSha256` 不匹配时置 `reauthRequired=true`，所有受控 Host 调用 fail-closed。
+
+### 11.2 `HOST_API` 白名单（与运行时一致）
+
+`theme.tokens`、`tray.notify`、`dialog.open`、`storage.kv`、`process.exec`、`http.proxy`、`system.wallpaper`、`fs.read`、`fs.write`。
+
+Host SDK 的 `window.usefulTool` 由宿主通过 sandbox iframe（`allow-scripts allow-forms`，无 same-origin）以 `postMessage` 注入，**绝不暴露原始 Tauri 全局**；主视图与 `widgets/<widgetId>.html` 均支持：
+
+- `http.request` / `http.downloadToCache`：逐跳 URL 白名单、超时 15s（最大 30s）、文本/JSON ≤4 MiB、图片 ≤25 MiB，写入 `plugin-cache/<id>/`。
+- `wallpaper.setDesktop` / `setLockscreen` / `getCurrent`：普通用户权限；桌面走 HKCU + SystemParametersInfoW，锁屏优先 WinRT，失败给出明确中文提示；WebP 自动转 PNG。
+- `storage.kv.get/set/delete/list`、`dialog.open/save`、`fs.listAuthorizedImages/readAuthorizedImage/saveImageTo`、`tray.notify`、`theme.tokens`、`widget.*`、`onVisibilityChange(active)`。
+
+所有 `http.proxy` / `system.wallpaper` 调用写 `module = "plugins"` 审计日志；目录读取仅限用户通过 `dialog.open(directory: true)` 明确选择的 `pluginAuthorizedDirs[pluginId]` 白名单内。

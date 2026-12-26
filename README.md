@@ -4,7 +4,7 @@
 > 唯一视觉依据：[docs/DESIGN.md](./docs/DESIGN.md)（`C:\Users\LinOcean\Downloads\DESIGN.md` 的逐字归档副本）。
 > GitHub：https://github.com/fotlim/useful-tool
 
-**当前阶段：Phase 2B + Phase 2A-fix 已完成。** Phase 2B 交付四项真实引擎（Mihomo 系统代理 / Aria2 强化下载器含 Motrix 能力 / yt-dlp 网页视频 / ncmdump 音乐解锁）、组件管理器三级路径解析 / 版本探测 / 官方源真实下载解压、统一引擎设置抽屉真生效、Bento 卡片与托盘联动；同期完成 Phase 2A-fix 校园网多网关升级（深信服 AC 预设 + Dr.COM + `timestamp_ms`/`rc4_hex` 等变换、`no_proxy` + 物理网卡绑定、诊断探活/试登脱敏沙箱）。OpenList / 格式转换独立页 / 书签 / 剪贴板仍留待 Phase 2C。
+**当前阶段：Phase 2D-1 外部本地插件运行时已完成。** 在 Phase 2C / 2D-0 / 2D-0.1 / 2D-0.2 的 20 页响应式底座与全量 Smoke 之上，新增本地插件安装 / 权限授权 / 卸载回收、受控 `http.proxy`、`system.wallpaper`、受控目录、`LocalPluginView` / `LocalWidgetView` 通用宿主，并交付首个真实外部插件 `useful.wallpaper`（今日壁纸，三 Provider + Bento 卡片 + 托盘项）。
 
 ![工作台 · 浅色](./screenshots/01-dashboard-light.png)
 
@@ -189,6 +189,32 @@
 | M3 冷启动与开屏 | `tauri.conf.json` · `lib.rs` · `index.html` · `SplashOverlay.tsx` · `Settings.tsx` | 主窗口 `visible:false` + 匹配底色 + 1500ms Rust 强制显窗兜底；index.html 在 React 前按主题设置底色；500ms Editorial 开屏（点击/Esc 跳过、reduced-motion/webdriver 跳过）；设置新增「启动时显示开屏入场动效」并持久化。 |
 | M4 安全备份与自检 | `src-tauri/src/config.rs` · `diagnostics.rs` · `Settings.tsx` · `Components.tsx` | 配置快照导出强制脱敏（rpcSecret/cookiesFile/adminPassword/engineAdvanced/mihomo.secret），导入严格 Schema + 自动 `.bak` + 保留本机密钥；环境自检检查 7890/6800/5244 端口、7 组件、数据目录写权限与 ut-helper，组件页 Modal 展示绿黄红建议。 |
 
+## Phase 2D-0.1 / 2D-0.2 窄窗收口
+
+- `Downloader` 页头统一为「重启引擎 + 引擎设置」两按钮，状态胶囊独立标题下方；空队列 KPI 显示「空闲」，快速输入条 `min-w-[220px] flex-wrap`。
+- `MemoryCleaner` 上半区与下半区均按 `<main> < 820px` 单列；规则卡阈值文案拆分、快捷键行防出界；释放明细容量 `shrink-0 whitespace-nowrap`，原理代码窗 `overflow-x-auto`。
+- `Components` 宽容器五列网格首列 `minmax(180px, 1.8fr)`；窄容器隐藏表头改流式卡片，路径改为全宽单行 `truncate` 路径条；扩展卡上下全宽；`translucenttb` 扩展卡与底部健康检测防撞。
+- `CloudDrive` OpenList 服务卡 `flex-wrap justify-between`，按钮组 `flex-wrap shrink-0`，控制台按钮精简为「打开本地控制台」。
+- `Logs` 终端工具栏 `whitespace-nowrap` + 按钮分组换行；窄容器双行日志正文、`overflow-wrap:anywhere`，宽容器单行分栏。
+- `scripts/smoke.mjs` 三视口覆盖 **20/20 页**，新增引擎设置对齐、内存修改按钮零裁切、路径/徽标单行、日志正文零横向截断、组件名/版本与 OpenList 状态/版本零相交断言。
+
+## Phase 2D-1 外部本地插件运行时
+
+| 能力 | 落点 | 关键结果 |
+|---|---|---|
+| 本地插件安装 / 授权 / 卸载 | `src-tauri/src/plugin_install.rs` · `app_state.rs` · `plugins.rs` · `Plugins.tsx` | 支持目录或 `.zip`；`plugin_inspect_local` 返回 manifest 摘要、权限、allowedHosts、工作台卡片、托盘项、SHA-256、valid/policyBlocked；`plugin_install_local` 强制逐项授权、防 Zip-Slip、原子安装 `<dataDir>/plugins/<id>/` 并持久化 `pluginGrants`；`plugin_uninstall_local` 仅允许外部插件并清理目录 / KV / 授权 / 侧栏 / 托盘 / 工作台卡片。外部 `origin` 由扫描目录硬标，manifest 篡改标记需重新授权。 |
+| 受限 Host SDK | `src-tauri/src/plugin_host.rs` · `wallpaper_host.rs` · `LocalPluginHost.tsx` | `http.proxy` 初始 URL + 每跳重定向白名单、15s/30s 超时、文本 4MiB / 图片 25MiB 上限与审计；`system.wallpaper` 桌面 HKCU+SystemParametersInfoW、WebP 自动转 PNG、锁屏 WinRT 优先且失败给出中文提示，全程普通用户；`storage.kv` / `dialog` / 受控图片目录 / `tray.notify` / 主题 Token / `widget.*` 全部经 sandbox iframe `postMessage` 桥，不暴露原始 Tauri 全局。 |
+| 今日壁纸 | `plugins-packages/wallpaper/` | 独立包（非 `plugins-builtin`）：Bing 每日 / Wallhaven 精选 / 本地画册三 Provider + 自定义 JSON 源预留；Editorial Minimalism 主页面与 Bento `1x1/2x1/2x2` 卡片；托盘「换一张壁纸」「每日自动换壁纸」；`PROVIDERS.md` 统一 `WallpaperProvider` / `ProviderRegistry` 接口。 |
+
+**本地插件两步安装体验**
+
+```powershell
+pnpm plugin:pack:wallpaper      # → plugins-packages/dist/useful.wallpaper-1.0.0.zip + .sha256
+```
+
+1. 打开 `#/plugins` → 右上角「安装本地插件」→ 选择目录或 `.zip`（可在输入框填入 `plugins-packages/dist/useful.wallpaper-1.0.0.zip`）。
+2. 「检查插件」→ 逐项勾选 8 项权限并确认 allowedHosts / SHA-256 / 工作台卡片与托盘项 → 「确认授权并安装」。安装后侧栏「拓展工具」出现「今日壁纸」，可进入 `#/local-plugin/useful.wallpaper`；工作台编辑 → 添加卡片可加入「今日壁纸」Bento 卡。
+
 ### 铁律（Phase 1 底座，Phase 1.5 / 1.6 / 1.7 / 1.8 延续）
 
 - **界面同源**：Phase 1 零重写平移 Phase 0 定稿（含 `.bg-surface-dark` 作用域修复）；Phase 1.5 只做本指令的体验升级，继续只用 `tokens.css`。
@@ -206,7 +232,7 @@ pnpm install
 pnpm dev          # http://127.0.0.1:4173（另开一个终端跑下面的 smoke / shots）
 pnpm build        # tsc --noEmit + vite build → dist/
 pnpm preview      # 预览构建产物（默认 4173，先停 dev）
-pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 87/87）
+pnpm smoke        # Playwright 冒烟（需要本机 Edge，dev 或 preview 均 89/89）
 pnpm shots        # 重拍 65 张最终截图（含 Phase 1.8 的 4 张新图，需要 dev 在 4173）
 pnpm tauri:dev    # Tauri v2 桌面开发（beforeDevCommand = pnpm dev, devUrl = 127.0.0.1:4173）
 pnpm tauri:build  # 打 Windows 安装包（NSIS/MSI 骨架）

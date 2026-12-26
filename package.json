@@ -10,6 +10,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "typecheck": "tsc --noEmit",
     "smoke": "node scripts/smoke.mjs",
+    "plugin:pack:wallpaper": "node scripts/plugin-pack-wallpaper.mjs",
     "shots": "node scripts/capture-finals.mjs",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

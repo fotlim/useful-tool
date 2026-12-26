@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   ArrowUpRight,
@@ -26,9 +26,9 @@ import {
   type PluginState,
   type TrayItemSpec,
 } from '../../lib/app-config'
-import { bridge } from '../../lib/bridge'
+import { bridge, type PluginView } from '../../lib/bridge'
 import { PLUGIN_TRUST_MODE_COPY, pluginPolicyViolation, type PluginCapabilityScope, type PluginOrigin } from '../../lib/plugin-policy'
-import { PLUGIN_META, PLUGIN_ROUTE_KEYS, type RouteId } from '../../lib/routes'
+import { localPluginRoute, PLUGIN_META, PLUGIN_ROUTE_KEYS, type RouteId } from '../../lib/routes'
 import {
   Badge,
   Button,
@@ -40,7 +40,6 @@ import {
   Modal,
   PageHeader,
   SectionHeading,
-  Select,
   Switch,
   Tabs,
   TerminalWindow,
@@ -89,6 +88,8 @@ interface PluginRecord {
   manifest: PluginManifest
   route?: PluginRoute
   path?: string
+  manifestSha256?: string | null
+  reauthRequired?: boolean
 }
 
 /* -------------------------------------------------------------------------- */
@@ -181,60 +182,55 @@ const BUILTIN_PLUGINS: PluginRecord[] = PLUGIN_ROUTE_KEYS.map((key) => {
   }
 })
 
-const SAMPLE_INSTALL_PATH = 'D:\\UsefulTool\\plugins\\clipboard-plus\\manifest.json'
-const LOCAL_PLUGIN_STORAGE = 'ut-local-plugins-v1'
+const SAMPLE_INSTALL_PATH = 'plugins-packages/dist/useful.wallpaper-1.0.0.zip'
 
-function buildLocalPlugin(path: string, scope: PluginCapabilityScope = 'sandbox'): PluginRecord {
-  const parts = path.split(/[\\/]+/).filter(Boolean)
-  const folder = parts.length >= 2 ? parts[parts.length - 2] : 'local-plugin'
-  const slug = folder.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'plugin'
-  const id = `local.${slug}`
-  const name = `本地插件 · ${folder}`
-  const description = '从本地 manifest.json 安装的本地插件，用于演示本地插件的启用、固定与卸载。'
-  const permissions = ['clipboard.read', 'clipboard.write']
-  const nativeBindings = scope === 'native' ? ['helper:network'] : []
-  const keywords = ['local', 'demo']
+function pluginRecordFromView(view: PluginView): PluginRecord {
+  const group = (view.sidebar?.group ?? 'extra') as PluginSidebarGroup
   const manifest: PluginManifest = {
     schemaVersion: 1,
-    id,
-    name,
-    version: '0.1.0',
-    description,
-    entry: 'ui/index.html',
-    icon: 'puzzle',
-    sidebar: { label: name, icon: 'puzzle', order: 100, defaultPinned: false, group: 'extra' },
-    capabilityScope: scope,
-    ...(scope === 'native' ? { nativeBindings } : {}),
-    permissions,
-    hostApi: ['theme.tokens'],
-    keywords,
-    dashboardWidgets: [],
-    trayItems: [],
+    id: view.id,
+    name: view.name,
+    version: view.version,
+    description: view.description,
+    entry: view.entry,
+    icon: view.sidebar?.icon ?? 'puzzle',
+    sidebar: view.sidebar
+      ? {
+          label: view.sidebar.label,
+          icon: view.sidebar.icon ?? undefined,
+          order: view.sidebar.order ?? undefined,
+          defaultPinned: view.sidebar.defaultPinned ?? undefined,
+          group: view.sidebar.group ?? undefined,
+        }
+      : undefined,
+    capabilityScope: view.capabilityScope,
+    nativeBindings: view.nativeBindings,
+    keywords: view.keywords,
+    permissions: view.permissions,
+    hostApi: view.hostApi,
+    allowedHosts: view.allowedHosts ?? [],
+    dashboardWidgets: view.dashboardWidgets,
+    trayItems: view.trayItems,
   }
   return {
-    id,
-    short: `local-${slug}`,
-    name,
-    version: '0.1.0',
-    description,
+    id: view.id,
+    short: `local-${view.id.split('.').pop() ?? 'plugin'}`,
+    name: view.name,
+    version: view.version,
+    description: view.description,
     icon: Puzzle,
     origin: 'local',
     source: 'local',
-    group: 'extra',
-    capabilityScope: scope,
-    nativeBindings,
-    keywords,
-    permissions,
+    group,
+    capabilityScope: view.capabilityScope,
+    nativeBindings: view.nativeBindings,
+    keywords: view.keywords,
+    permissions: view.permissions,
     manifest,
-    path,
+    path: view.dir,
+    manifestSha256: view.manifestSha256,
+    reauthRequired: view.reauthRequired,
   }
-}
-
-function validateInstallPath(path: string): string | null {
-  if (!path) return '请填写 manifest.json 的路径'
-  if (!/manifest\.json$/i.test(path)) return '路径需要指向 manifest.json 文件'
-  if (!/[\\/]/.test(path)) return '请填写完整的 manifest.json 路径'
-  return null
 }
 
 const FILTERS: Array<{ id: PluginFilter; label: string }> = [
@@ -626,6 +622,19 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
         >
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
           <span>{blockedReason}</span>
+        </div>
+      )}
+
+      {plugin.origin === 'local' && (
+        <div data-testid="plugin-grant-detail" className="mt-5 rounded-md border border-hairline bg-surface-soft px-3 py-2.5">
+          <div className="type-caption-upper text-muted">本地插件授权记录</div>
+          <div className="mt-1 break-all font-mono text-[11.5px] text-body">
+            SHA-256：{plugin.manifestSha256 || config.pluginGrants[plugin.id]?.manifestSha256 || '—'}
+          </div>
+          <div className="mt-1 text-[12px] leading-[1.5] text-muted">
+            已授权：{config.pluginGrants[plugin.id]?.grantedPermissions.join(' / ') || '—'} · 安装时间：
+            {config.pluginGrants[plugin.id]?.installedAt ? new Date(config.pluginGrants[plugin.id].installedAt).toLocaleString('zh-CN') : '—'}
+          </div>
         </div>
       )}
 
@@ -1222,7 +1231,7 @@ function PluginRow({
           <span className="whitespace-nowrap rounded-[4px] border border-hairline px-1.5 py-0.5 font-mono text-[11.5px] leading-none text-muted">
             v{plugin.version}
           </span>
-          {strict && (
+          {(strict || plugin.origin === 'local') && (
             <span data-testid={`plugin-origin-${plugin.short}`}>
               <Badge tone={plugin.origin === 'builtin' ? 'outline' : 'amber'} className="px-2 py-[2px] text-[12px]">
                 {plugin.origin === 'builtin' ? '预装' : '外部'}
@@ -1281,6 +1290,11 @@ function PluginRow({
             </span>
           )}
           {!enabled && <Badge tone="neutral" className="px-2 py-[2px] text-[12px]">已禁用</Badge>}
+          {plugin.reauthRequired && (
+            <span data-testid={`plugin-reauth-${plugin.short}`}>
+              <Badge tone="error" className="px-2 py-[2px] text-[12px]">需重新授权</Badge>
+            </span>
+          )}
           {blocked && (
             <span data-testid={`plugin-policy-badge-${plugin.short}`}>
               <Badge tone="error" className="px-2 py-[2px] text-[12px]">
@@ -1398,51 +1412,38 @@ function PluginRow({
 /* -------------------------------------------------------------------------- */
 
 export function Plugins() {
-  const { config, setPluginState, updateConfig, navigate, toast } = useApp()
+  const { config, setPluginState, navigate, toast, pluginViews, refreshPluginViews, refreshConfig } = useApp()
 
   const [tab, setTab] = useState<PluginTab>('installed')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<PluginFilter>('all')
   const [groupFilter, setGroupFilter] = useState<PluginGroupFilter>('all')
-  const [localPlugins, setLocalPlugins] = useState<PluginRecord[]>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem(LOCAL_PLUGIN_STORAGE) ?? '[]') as Array<{
-        path?: string
-        scope?: PluginCapabilityScope
-      }>
-      return stored
-        .filter((entry) => typeof entry.path === 'string' && entry.path.length > 0)
-        .map((entry) => buildLocalPlugin(entry.path as string, entry.scope === 'native' ? 'native' : 'sandbox'))
-    } catch {
-      return []
-    }
-  })
   const [detailId, setDetailId] = useState<string | null>(null)
 
   const [installOpen, setInstallOpen] = useState(false)
   const [installPath, setInstallPath] = useState('')
   const [installError, setInstallError] = useState('')
-  const [localScope, setLocalScope] = useState<PluginCapabilityScope>('sandbox')
+  const [inspection, setInspection] = useState<PluginView | null>(null)
+  const [grantedPermissions, setGrantedPermissions] = useState<Set<string>>(() => new Set())
+  const [installing, setInstalling] = useState(false)
+  const [uninstallTarget, setUninstallTarget] = useState<PluginRecord | null>(null)
+  const [uninstalling, setUninstalling] = useState(false)
 
   const [scanning, setScanning] = useState(false)
   const [lastScan, setLastScan] = useState('')
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(
-        LOCAL_PLUGIN_STORAGE,
-        JSON.stringify(localPlugins.map((plugin) => ({ path: plugin.path ?? '', scope: plugin.capabilityScope }))),
-      )
-    } catch {
-      /* localStorage unavailable */
-    }
-  }, [localPlugins])
+  const localPlugins = useMemo(
+    () => pluginViews.filter((view) => view.origin === 'local').map(pluginRecordFromView),
+    [pluginViews],
+  )
 
   const allPlugins: PluginRecord[] = [...BUILTIN_PLUGINS, ...localPlugins]
 
   const stateOf = (plugin: PluginRecord): PluginState =>
     config.pluginStates[plugin.id] ??
-    (plugin.origin === 'builtin' ? { enabled: true, pinned: true } : { enabled: true, pinned: false })
+    (plugin.origin === 'builtin'
+      ? { enabled: true, pinned: true }
+      : { enabled: true, pinned: plugin.manifest.sidebar?.defaultPinned ?? false })
 
   const blockedReasonOf = (plugin: PluginRecord): string | null =>
     pluginPolicyViolation(
@@ -1491,25 +1492,11 @@ export function Plugins() {
       navigate(plugin.route as RouteId)
       return
     }
-    if (plugin.path) {
-      void bridge.app
-        .openPath(plugin.path)
-        .then(() => toast(`已打开本地插件「${plugin.name}」的 manifest`, 'success'))
-        .catch(() => toast(`无法打开「${plugin.name}」`, 'error'))
-    } else {
-      toast(`已打开「${plugin.name}」`, 'success')
-    }
+    navigate(localPluginRoute(plugin.id))
   }
 
   const uninstallLocal = (plugin: PluginRecord) => {
-    setLocalPlugins((prev) => prev.filter((p) => p.id !== plugin.id))
-    updateConfig((prev) => {
-      const pluginStates = { ...prev.pluginStates }
-      delete pluginStates[plugin.id]
-      return { ...prev, pluginStates }
-    })
-    if (detailId === plugin.id) setDetailId(null)
-    toast(`已卸载「${plugin.name}」`, 'info')
+    setUninstallTarget(plugin)
   }
 
   const openPluginDirectory = () => {
@@ -1522,12 +1509,12 @@ export function Plugins() {
   const rescan = () => {
     if (scanning) return
     setScanning(true)
-    void bridge.plugins
-      .list()
+    void refreshPluginViews()
       .then((views) => {
         const stamp = new Date().toLocaleTimeString('zh-CN', { hour12: false })
         setLastScan(stamp)
-        toast(`重新扫描完成：发现 ${views.length} 个预装插件、${localPlugins.length} 个本地插件`, 'success')
+        const locals = views.filter((view) => view.origin === 'local').length
+        toast(`重新扫描完成：发现 ${views.length - locals} 个预装插件、${locals} 个本地插件`, 'success')
       })
       .catch(() => toast('重新扫描失败，请检查插件目录', 'error'))
       .finally(() => setScanning(false))
@@ -1536,39 +1523,107 @@ export function Plugins() {
   const closeInstall = () => {
     setInstallOpen(false)
     setInstallError('')
-    setLocalScope('sandbox')
+    setInspection(null)
+    setGrantedPermissions(new Set())
+    setInstalling(false)
   }
 
-  const confirmInstall = () => {
-    const path = installPath.trim()
-    const problem = validateInstallPath(path)
-    if (problem) {
-      setInstallError(problem)
-      toast(problem, 'warning')
+  const inspectSource = async (source = installPath.trim()) => {
+    if (!source) {
+      setInstallError('请填写本地插件目录或 .zip 包路径')
       return
     }
-    if (localPlugins.some((p) => p.path === path)) {
-      setInstallError('这个本地插件已经安装过了')
-      toast('这个本地插件已经安装过了', 'info')
-      return
-    }
-    const candidate = buildLocalPlugin(path, localScope)
-    if (localPlugins.some((p) => p.id === candidate.id)) {
-      setInstallError('已经存在同 ID 的本地插件')
-      toast('已经存在同 ID 的本地插件', 'info')
-      return
-    }
-    setLocalPlugins((prev) => [...prev, candidate])
-    setPluginState(candidate.id, { enabled: true, pinned: false })
-    setInstallOpen(false)
-    setInstallPath('')
     setInstallError('')
-    setTab('installed')
-    setQuery('')
-    setFilter('all')
-    setGroupFilter('all')
-    setLocalScope('sandbox')
-    toast(`已安装本地插件「${candidate.name}」`, 'success')
+    setInspection(null)
+    setGrantedPermissions(new Set())
+    try {
+      const view = await bridge.plugins.inspectLocal(source)
+      setInspection(view)
+    } catch (error) {
+      setInstallError(String(error))
+    }
+  }
+
+  const pickPluginDirectory = async () => {
+    try {
+      const paths = await bridge.app.pickFiles({
+        directory: true,
+        title: '选择本地插件目录（含 manifest.json）',
+      })
+      if (paths[0]) {
+        setInstallPath(paths[0])
+        await inspectSource(paths[0])
+      }
+    } catch (error) {
+      setInstallError(String(error))
+    }
+  }
+
+  const pickPluginZip = async () => {
+    try {
+      const paths = await bridge.app.pickFiles({
+        title: '选择本地插件 .zip 包',
+        filters: [{ name: '插件包', extensions: ['zip'] }],
+      })
+      if (paths[0]) {
+        setInstallPath(paths[0])
+        await inspectSource(paths[0])
+      }
+    } catch (error) {
+      setInstallError(String(error))
+    }
+  }
+
+  const toggleGrant = (permission: string) => {
+    setGrantedPermissions((prev) => {
+      const next = new Set(prev)
+      if (next.has(permission)) next.delete(permission)
+      else next.add(permission)
+      return next
+    })
+  }
+
+  const confirmInstall = async () => {
+    if (!inspection) return
+    if (!inspection.valid || inspection.policyBlocked) return
+    if (grantedPermissions.size < inspection.permissions.length) {
+      setInstallError('请逐项勾选并确认全部声明权限')
+      return
+    }
+    setInstalling(true)
+    setInstallError('')
+    try {
+      await bridge.plugins.installLocal(installPath.trim(), inspection.permissions)
+      await refreshPluginViews()
+      await refreshConfig()
+      toast(`已安装本地插件「${inspection.name}」`, 'success')
+      setTab('installed')
+      setQuery('')
+      setFilter('all')
+      setGroupFilter('all')
+      closeInstall()
+    } catch (error) {
+      setInstallError(String(error))
+    } finally {
+      setInstalling(false)
+    }
+  }
+
+  const confirmUninstall = async () => {
+    if (!uninstallTarget) return
+    setUninstalling(true)
+    try {
+      await bridge.plugins.uninstallLocal(uninstallTarget.id)
+      await refreshPluginViews()
+      await refreshConfig()
+      if (detailId === uninstallTarget.id) setDetailId(null)
+      toast(`已卸载「${uninstallTarget.name}」`, 'info')
+      setUninstallTarget(null)
+    } catch (error) {
+      toast(`卸载失败：${String(error)}`, 'error')
+    } finally {
+      setUninstalling(false)
+    }
   }
 
   return (
@@ -1758,104 +1813,207 @@ export function Plugins() {
         open={installOpen}
         onClose={closeInstall}
         title="安装本地插件"
-        description="从本地 manifest.json 安装本地插件；宿主校验通过后会加入已安装列表。"
-        width={600}
+        description="步骤 1 选择本地插件目录或 .zip 包；步骤 2 逐项确认权限后安装到数据目录 plugins/。"
+        width={680}
         footer={
           <>
             <Button variant="secondary" onClick={closeInstall}>
               取消
             </Button>
-            <Button variant="primary" data-testid="confirm-install-plugin" onClick={confirmInstall}>
-              <PackagePlus className="h-4 w-4" />
-              确认安装
-            </Button>
+            {inspection ? (
+              <Button
+                variant="primary"
+                data-testid="confirm-install-plugin"
+                onClick={() => void confirmInstall()}
+                disabled={
+                  installing ||
+                  !inspection.valid ||
+                  inspection.policyBlocked ||
+                  grantedPermissions.size < inspection.permissions.length
+                }
+              >
+                <PackagePlus className="h-4 w-4" />
+                {installing ? '安装中…' : '确认授权并安装'}
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                data-testid="plugin-inspect-button"
+                onClick={() => void inspectSource()}
+              >
+                <ShieldCheck className="h-4 w-4" />
+                检查插件
+              </Button>
+            )}
           </>
         }
       >
-        <Field label="manifest.json 路径" htmlFor="plugin-install-path" hint="必须指向插件目录下的 manifest.json 文件；只读取本机路径，不会上传。">
+        <div className="mb-3 flex items-center gap-2">
+          <span className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-[12px] font-semibold ${inspection ? 'bg-success/15 text-success' : 'bg-primary text-on-primary'}`}>1</span>
+          <span className="text-[13px] font-medium text-ink">选择插件目录或 .zip 包</span>
+          {inspection && <CheckCircle2 className="h-4 w-4 text-success" />}
+          <span className="ml-auto text-[12px] text-muted-soft">步骤 1 / 2</span>
+        </div>
+        <Field label="本地插件路径" htmlFor="plugin-install-path" hint="支持插件目录、单个 manifest.json 所在目录或 .zip 包；只读取本机路径，不会上传。">
           <Input
             id="plugin-install-path"
             data-testid="plugin-install-path"
             value={installPath}
             onChange={(e) => {
               setInstallPath(e.target.value)
+              setInspection(null)
+              setGrantedPermissions(new Set())
               if (installError) setInstallError('')
             }}
             placeholder={SAMPLE_INSTALL_PATH}
             aria-invalid={installError ? true : undefined}
           />
         </Field>
-        {installError && (
-          <p role="alert" data-testid="plugin-install-error" className="mt-1.5 text-[12.5px] text-error">
-            {installError}
-          </p>
-        )}
-        <div className="mt-2 flex items-center justify-between">
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" data-testid="plugin-pick-directory" onClick={() => void pickPluginDirectory()}>
+            <FolderOpen className="h-3.5 w-3.5" />
+            选择插件目录
+          </Button>
+          <Button variant="secondary" size="sm" data-testid="plugin-pick-zip" onClick={() => void pickPluginZip()}>
+            <FileCode2 className="h-3.5 w-3.5" />
+            选择 .zip 包
+          </Button>
           <Button
             variant="ghost"
             size="sm"
             data-testid="plugin-install-sample"
             onClick={() => {
               setInstallPath(SAMPLE_INSTALL_PATH)
+              setInspection(null)
+              setGrantedPermissions(new Set())
               setInstallError('')
             }}
           >
             填入示例路径
           </Button>
-          <span className="text-[12px] text-muted-soft">本地路径 · 不会上传</span>
+          <span className="text-[12px] text-muted-soft">实机体验包：plugins-packages/dist/</span>
         </div>
-
-        <Field label="本地插件能力层级（演示）" htmlFor="plugin-install-scope" className="mt-4">
-          <Select
-            id="plugin-install-scope"
-            data-testid="plugin-install-scope"
-            value={localScope}
-            onChange={(e) => setLocalScope(e.target.value as PluginCapabilityScope)}
-          >
-            <option value="sandbox">沙箱 sandbox</option>
-            <option value="native">原生绑定 native</option>
-          </Select>
-        </Field>
-        {localScope === 'native' && (
-          <p data-testid="plugin-install-scope-hint" className="mt-1.5 text-[12.5px] leading-[1.6] text-muted">
-            该本地插件的 nativeBindings 将为 {JSON.stringify(['helper:network'])}，capabilityScope 为 native。
-            {config.pluginTrustMode === 'strict' ? ' 当前为严格隔离模式：确认安装后会被严格隔离策略拦截。' : ''}
+        {installError && (
+          <p role="alert" data-testid="plugin-install-error" className="mt-1.5 text-[12.5px] text-error">
+            {installError}
           </p>
         )}
-        {localScope === 'native' && config.pluginTrustMode === 'strict' && (
-          <p data-testid="plugin-install-policy-hint" className="mt-1.5 text-[12.5px] leading-[1.6] text-error">
-            严格隔离策略拦截：外部插件申请了原生能力（native · helper:network）
-          </p>
+        {inspection && (
+          <div data-testid="plugin-inspect-result" className="mt-4 rounded-lg border border-hairline bg-surface-soft p-4">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-success/15 text-[12px] font-semibold text-success">2</span>
+              <span className="text-[13px] font-medium text-ink">权限明示与确认</span>
+              <span className="ml-auto text-[12px] text-muted-soft">步骤 2 / 2</span>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <h3 className="type-title-sm text-ink">{inspection.name}</h3>
+              <Badge tone="amber">外部本地</Badge>
+              <Badge tone="outline">{inspection.capabilityScope}</Badge>
+              <span className="font-mono text-[12px] text-muted">{inspection.id} · v{inspection.version}</span>
+              <Badge tone={inspection.valid ? 'success' : 'error'}>{inspection.valid ? '校验通过' : '校验失败'}</Badge>
+              {inspection.policyBlocked && <Badge tone="error">策略拦截</Badge>}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px]">
+              <span className="text-muted-soft">manifest.json SHA-256</span>
+              <code data-testid="plugin-inspect-sha" className="break-all rounded bg-canvas px-2 py-0.5 font-mono text-[11.5px] text-ink">
+                {inspection.manifestSha256 || '—'}
+              </code>
+            </div>
+            {(!inspection.valid || inspection.policyBlocked) && (
+              <div data-testid="plugin-inspect-policy-error" role="alert" className="mt-2 rounded-md border border-error/40 bg-error/10 px-3 py-2 text-[12.5px] text-error">
+                {[...inspection.errors, ...(inspection.policyErrors ?? [])].join('；') || '插件不满足安装条件'}
+              </div>
+            )}
+            <div className="mt-3">
+              <div className="type-caption-upper text-muted">声明权限 · 逐项确认</div>
+              <div className="mt-1.5 space-y-1.5">
+                {inspection.permissions.map((permission) => (
+                  <label
+                    key={permission}
+                    className="flex cursor-pointer items-start gap-2 rounded-md border border-hairline bg-canvas px-3 py-2"
+                  >
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-4 w-4 accent-[var(--c-primary)]"
+                      checked={grantedPermissions.has(permission)}
+                      onChange={() => toggleGrant(permission)}
+                      data-testid={`plugin-grant-${permission}`}
+                    />
+                    <span className="min-w-0">
+                      <span className="text-[13px] font-medium text-ink">{permissionLabel(permission)}</span>
+                      <span className="ml-1.5 font-mono text-[11.5px] text-muted-soft">{permission}</span>
+                      <span className="mt-0.5 block text-[12px] leading-[1.5] text-muted">{permissionDescription(permission)}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="mt-3 grid gap-2 md:grid-cols-2">
+              <div>
+                <div className="type-caption-upper text-muted">allowedHosts</div>
+                <div data-testid="plugin-inspect-hosts" className="mt-1 flex flex-wrap gap-1">
+                  {inspection.allowedHosts && inspection.allowedHosts.length > 0 ? inspection.allowedHosts.map((host) => (
+                    <span key={host} className="rounded-pill border border-hairline bg-canvas px-2 py-0.5 font-mono text-[11.5px] text-body">{host}</span>
+                  )) : <span className="text-[12px] text-muted-soft">未声明域名白名单</span>}
+                </div>
+              </div>
+              <div>
+                <div className="type-caption-upper text-muted">将注册的工作台卡片 / 托盘项</div>
+                <div className="mt-1 text-[12px] leading-[1.5] text-body">
+                  {inspection.dashboardWidgets.length > 0
+                    ? inspection.dashboardWidgets.map((widget) => `${widget.title}（${widget.supportedSizes.map(widgetSizeLabel).join(' / ')}）`).join('；')
+                    : '无工作台卡片'}
+                  <br />
+                  {inspection.trayItems.length > 0
+                    ? inspection.trayItems.map((item) => item.label).join(' / ')
+                    : '无托盘项'}
+                </div>
+              </div>
+            </div>
+            <p className="mt-3 text-[12px] text-muted-soft">
+              已确认 {grantedPermissions.size} / {inspection.permissions.length} 项权限。全部勾选后「确认授权并安装」才会启用。
+            </p>
+          </div>
         )}
-
-        <Card tone="soft" className="mt-4 min-w-0 overflow-hidden p-4">
-          <div className="type-caption-upper text-muted">安装前宿主会检查</div>
-          <ul className="mt-2 space-y-1.5 text-[13px] text-body">
-            {[
-              'manifest.json 必需字段齐全（id / name / version / entry / permissions）',
-              'permissions 与 hostApi 都在 v1.4 白名单内',
-              'dashboardWidgets 1–2 张：supportedSizes 覆盖 defaultSize，actions 仅 a-z0-9-，poll 的 refreshIntervalMs ≥ 2000',
-              'trayItems 可选，单插件最多 2 项：id 唯一 a-z0-9-，label ≤32，toggle|action 必填 actionId',
-              'system.wallpaper 属普通用户权限（无 UAC），opt-in + 审计',
-              'sidebar.group 只能是 network / media / files / system / extra，workspace / platform 拒绝',
-              'capabilityScope 默认 sandbox；native 必须声明非空 nativeBindings',
-              'http.proxy 必须同时声明非空 allowedHosts',
-              'entry 入口文件存在于同一插件目录',
-            ].map((line) => (
-              <li key={line} className="flex items-center gap-2">
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-accent-teal" />
-                {line}
-              </li>
-            ))}
-          </ul>
-        </Card>
-
         <div className="mt-4 flex items-start gap-2 rounded-md border border-hairline-soft px-3 py-2.5 text-[12.5px] leading-[1.6] text-muted">
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
           <span>
-            本地插件是外部来源的插件，不是随包预装插件，也不受预装签名保护。安装前请确认 manifest.json 来自可信来源，并逐项核对 permissions 与 allowedHosts。
+            外部本地插件不受预装签名保护；安装会写入数据目录 plugins/&lt;id&gt;/，不会上传 manifest 或插件文件。请只安装可信来源的插件。
           </span>
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(uninstallTarget)}
+        onClose={() => setUninstallTarget(null)}
+        title="卸载本地插件"
+        description="卸载会删除插件目录、私有存储、授权记录与侧栏/托盘注册状态；内置插件不可卸载。"
+        width={500}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setUninstallTarget(null)}>
+              取消
+            </Button>
+            <Button
+              variant="secondary"
+              data-testid="confirm-uninstall-plugin"
+              onClick={() => void confirmUninstall()}
+              disabled={uninstalling}
+              className="text-error"
+            >
+              <Trash2 className="h-4 w-4" />
+              {uninstalling ? '卸载中…' : '确认卸载'}
+            </Button>
+          </>
+        }
+      >
+        {uninstallTarget && (
+          <p className="text-[13px] leading-[1.6] text-body">
+            确定卸载「<span className="font-medium text-ink">{uninstallTarget.name}</span>」吗？插件 id：
+            <code className="ml-1 rounded bg-surface-soft px-1.5 py-0.5 font-mono text-[12px]">{uninstallTarget.id}</code>
+            。此操作不可恢复。
+          </p>
+        )}
       </Modal>
     </>
   )

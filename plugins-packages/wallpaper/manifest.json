@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "useful.wallpaper",
+  "name": "今日壁纸",
+  "version": "1.0.0",
+  "description": "Bing 每日一图、Wallhaven 精选与本地画册，一键设置桌面与锁屏壁纸。",
+  "entry": "ui/index.html",
+  "icon": "icon.svg",
+  "sidebar": { "label": "今日壁纸", "icon": "image", "order": 40, "defaultPinned": true, "group": "extra" },
+  "capabilityScope": "sandbox",
+  "permissions": ["system.wallpaper", "http.proxy", "storage.kv", "fs.read", "fs.write", "dialog.open", "tray.notify", "theme.tokens"],
+  "hostApi": ["theme.tokens", "tray.notify", "dialog.open", "storage.kv", "system.wallpaper", "http.proxy"],
+  "allowedHosts": ["cn.bing.com", "www.bing.com", "wallhaven.cc", "w.wallhaven.cc", "th.wallhaven.cc"],
+  "keywords": ["壁纸", "今日壁纸", "wallpaper", "bing", "wallhaven", "桌面", "锁屏", "每日"],
+  "dashboardWidgets": [
+    {
+      "id": "daily-wallpaper",
+      "title": "今日壁纸",
+      "description": "桌面与锁屏精选画框，一键换图。",
+      "entry": "widgets/daily-wallpaper.html",
+      "surface": "telemetry",
+      "supportedSizes": ["1x1", "2x1", "2x2"],
+      "defaultSize": "2x1",
+      "defaultVisible": false,
+      "order": 120,
+      "refreshMode": "manual",
+      "actions": ["next-wallpaper", "apply-desktop", "toggle-favorite"]
+    }
+  ],
+  "trayItems": [
+    { "id": "next-wallpaper", "label": "换一张壁纸", "kind": "action", "actionId": "next-wallpaper", "defaultVisible": true, "order": 60 },
+    { "id": "auto-rotate", "label": "每日自动换壁纸", "kind": "toggle", "actionId": "toggle-auto-rotate", "defaultVisible": false, "order": 70 }
+  ]
+}

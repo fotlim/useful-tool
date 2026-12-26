@@ -4,6 +4,11 @@ import { chromium } from 'playwright-core'
 
 const BASE = process.env.SMOKE_BASE || 'http://127.0.0.1:4173'
 const EDGE = process.env.EDGE_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+const WALLPAPER_UI_HTML = readFileSync(new URL('../plugins-packages/wallpaper/ui/index.html', import.meta.url), 'utf8')
+const WALLPAPER_WIDGET_HTML = readFileSync(
+  new URL('../plugins-packages/wallpaper/widgets/daily-wallpaper.html', import.meta.url),
+  'utf8',
+)
 
 const ROUTES = [
   'dashboard', 'campus-auth', 'proxy', 'network-tools', 'downloader', 'video', 'ncm',
@@ -27,6 +32,13 @@ async function test(name, fn) {
 const browser = await chromium.launch({ executablePath: EDGE, headless: true })
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
 const page = await context.newPage()
+await page.route(/https:\/\/(cn\.bing\.com|www\.bing\.com|wallhaven\.cc|w\.wallhaven\.cc|th\.wallhaven\.cc)\/.*/, (route) =>
+  route.fulfill({
+    status: 200,
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"><rect width="16" height="9" fill="#cc785c"/></svg>',
+  }),
+)
 await page.addInitScript(() => {
   window.__utWidgetActions = []
   window.addEventListener('useful-tool://widget-action', (event) => {
@@ -858,7 +870,7 @@ await test('插件信任模式：设置页开关/双模式卡可切换并持久�
   assert.equal(await page.locator('[data-testid^="plugin-origin-"]').count(), 0)
 })
 
-await test('严格隔离拦截外部 native 插件并显示原因；切回宽松后放行；本地插件跨导航持久化', async () => {
+await test('严格隔离策略：native 外部插件在预检阶段被拦截并高亮原因', async () => {
   await go('settings')
   await page.locator('[data-testid="plugin-trust-strict"]').click()
   await page.waitForTimeout(180)
@@ -866,31 +878,15 @@ await test('严格隔离拦截外部 native 插件并显示原因；切回宽松
   await page.locator('[data-testid="install-plugin-button"]').click()
   await page.waitForTimeout(150)
   await page.locator('[data-testid="plugin-install-path"]').fill('D:/UsefulTool/plugins/evil-native/manifest.json')
-  await page.selectOption('[data-testid="plugin-install-scope"]', 'native')
-  await page.locator('[data-testid="confirm-install-plugin"]').click()
-  await page.waitForTimeout(250)
-  assert.equal(await page.locator('[data-testid="plugin-row-local-evil-native"]').count(), 1)
-  assert.equal(await page.locator('[data-testid="plugin-policy-blocked-local-evil-native"]').count(), 1)
-  assert.ok((await page.locator('[data-testid="plugin-policy-blocked-local-evil-native"]').innerText()).includes('严格隔离'))
-  assert.equal((await page.locator('[data-testid="plugin-origin-local-evil-native"]').innerText()).trim(), '外部')
-  assert.ok((await bodyText()).includes('策略拦截 1'))
-  await page.reload({ waitUntil: 'networkidle' })
-  await page.waitForTimeout(350)
-  assert.equal(await page.locator('[data-testid="plugin-row-local-evil-native"]').count(), 1)
-  assert.equal(await page.locator('[data-testid="plugin-policy-blocked-local-evil-native"]').count(), 1)
+  await page.locator('[data-testid="plugin-inspect-button"]').click()
+  await page.locator('[data-testid="plugin-inspect-result"]').waitFor({ state: 'visible', timeout: 3000 })
+  assert.equal(await page.locator('[data-testid="plugin-inspect-policy-error"]').count(), 1)
+  assert.ok((await page.locator('[data-testid="plugin-inspect-policy-error"]').innerText()).includes('StrictSandboxPolicy'))
+  assert.equal(await page.locator('[data-testid="confirm-install-plugin"]').isDisabled(), true)
+  await page.keyboard.press('Escape')
   await go('settings')
   await page.locator('[data-testid="plugin-trust-permissive"]').click()
   await page.waitForTimeout(150)
-  await go('plugins')
-  assert.equal(await page.locator('[data-testid="plugin-policy-blocked-local-evil-native"]').count(), 0)
-  assert.equal(await page.locator('[data-testid^="plugin-origin-"]').count(), 0)
-  assert.ok((await page.locator('[data-testid="plugin-row-local-evil-native"]').innerText()).includes('原生绑定'))
-  await page.locator('[data-testid="plugin-uninstall-local-evil-native"]').click()
-  await page.waitForTimeout(150)
-  assert.equal(await page.locator('[data-testid="plugin-row-local-evil-native"]').count(), 0)
-  await page.reload({ waitUntil: 'networkidle' })
-  await page.waitForTimeout(250)
-  assert.equal(await page.locator('[data-testid="plugin-row-local-evil-native"]').count(), 0)
 })
 
 await test('跨页联动：禁用校园网/书签插件 → 侧栏+Bento 校园/书签卡隐藏自动紧凑、托盘预览隐藏', async () => {
@@ -1703,6 +1699,34 @@ for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
           assert.ok(memory.cardWidth >= memory.mainWidth * 0.75, `memory 清理规则卡未按容器宽度降列 @760（${memory.cardWidth}/${memory.mainWidth}）`)
           assert.ok(memory.scaleText.includes('60%') && memory.scaleText.includes('95%'), `memory 阈值刻度缺少 60%/95% @760: ${memory.scaleText}`)
           assert.equal(memory.scaleText.includes('达到'), false, `memory 阈值三段落文案仍挤在滑杆下方 @760: ${memory.scaleText}`)
+          const lower = await page.evaluate(() => {
+            const section = document.querySelector('[data-testid="memory-lower-section"]')
+            const left = document.querySelector('[data-testid="memory-release-detail-card"]')
+            const right = document.querySelector('[data-testid="memory-principle-card"]')
+            const code = document.querySelector('[data-testid="memory-principle-code"]')
+            const amounts = [...document.querySelectorAll('[data-testid^="memory-breakdown-amount-"]')]
+            if (!section || !left || !right || !code) return { found: false }
+            const l = left.getBoundingClientRect()
+            const r = right.getBoundingClientRect()
+            const c = code.getBoundingClientRect()
+            const card = right.getBoundingClientRect()
+            return {
+              found: true,
+              stacked: r.top >= l.bottom - 1,
+              amountBad: amounts.filter((el) => {
+                const rect = el.getBoundingClientRect()
+                return rect.height > 28 || getComputedStyle(el).whiteSpace !== 'nowrap'
+              }).length,
+              amountCount: amounts.length,
+              codeOverflowX: getComputedStyle(code).overflowX,
+              codeFits: c.right <= card.right + 1,
+            }
+          })
+          assert.equal(lower.found, true, 'memory 下半区元素缺失 @760')
+          assert.equal(lower.stacked, true, 'memory 下半区未按容器查询降为单列 @760')
+          assert.ok(lower.amountCount > 0 && lower.amountBad === 0, `memory 释放明细容量数字存在折行 @760（${lower.amountBad}/${lower.amountCount}）`)
+          assert.equal(lower.codeOverflowX, 'auto', 'memory 原理说明代码区缺少 overflow-x-auto @760')
+          assert.equal(lower.codeFits, true, 'memory 原理说明代码窗越出卡片右边界 @760')
         }
 
         if (route === 'components') {
@@ -1740,6 +1764,20 @@ for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
           assert.ok(components.ownerHeight > 0 && components.ownerHeight <= 24, `components 所属插件 ID 折行 @760: ${components.ownerHeight}px`)
           assert.equal(components.ownerWhiteSpace, 'nowrap', 'components 所属插件 ID 应禁止折字 @760')
           assert.equal(components.nameVersionOverlap, false, 'components 组件名与版本号包围盒相交 @760')
+          const ffmpeg = await page.evaluate(() => {
+            const row = document.querySelector('[data-testid="component-row-ffmpeg"]')
+            const info = document.querySelector('[data-testid="component-info-compact-ffmpeg"]')
+            if (!row || !info) return { found: false }
+            const style = getComputedStyle(row)
+            const contentWidth = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+            return {
+              found: true,
+              infoWidth: info.getBoundingClientRect().width,
+              contentWidth,
+            }
+          })
+          assert.equal(ffmpeg.found, true, 'components ffmpeg 行或信息区缺失 @760')
+          assert.ok(ffmpeg.infoWidth >= ffmpeg.contentWidth * 0.5, `components ffmpeg 左侧描述区被挤碎 @760（${ffmpeg.infoWidth}/${ffmpeg.contentWidth}）`)
         }
 
         if (route === 'logs') {
@@ -1872,6 +1910,122 @@ await test('760×720 OpenList 服务卡状态/版本与右侧操作按钮零相�
   assert.equal(cloud.versionOverlap, false, 'cloud OpenList 版本号与右侧操作按钮包围盒相交 @760')
   assert.ok(cloud.cardWidth > 300, `cloud OpenList 服务卡宽度异常 @760: ${cloud.cardWidth}px`)
   await cloudPage.close()
+})
+
+console.log('\n[13.6] 外部本地插件全闭环')
+await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 三视口 → Bento 三尺寸 → 卸载', async () => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await go('plugins')
+  await page.evaluate(({ uiHtml, widgetHtml }) => {
+    window.__UT_PLUGIN_HTML__ = {
+      'ui/index.html': uiHtml,
+      'widgets/daily-wallpaper.html': widgetHtml,
+    }
+  }, { uiHtml: WALLPAPER_UI_HTML, widgetHtml: WALLPAPER_WIDGET_HTML })
+
+  await page.locator('[data-testid="install-plugin-button"]').click()
+  await page.locator('[data-testid="plugin-install-path"]').fill('plugins-packages/dist/useful.wallpaper-1.0.0.zip')
+  await page.locator('[data-testid="plugin-inspect-button"]').click()
+  await page.locator('[data-testid="plugin-inspect-result"]').waitFor({ state: 'visible', timeout: 3000 })
+
+  const inspect = await page.evaluate(() => {
+    const sha = document.querySelector('[data-testid="plugin-inspect-sha"]')?.textContent?.trim() ?? ''
+    const hosts = document.querySelector('[data-testid="plugin-inspect-hosts"]')?.textContent ?? ''
+    const grants = [...document.querySelectorAll('[data-testid^="plugin-grant-"]')]
+    const button = document.querySelector('[data-testid="confirm-install-plugin"]')
+    return {
+      shaLength: sha.length,
+      hosts,
+      grantCount: grants.length,
+      disabledBeforeGrant: button instanceof HTMLButtonElement ? button.disabled : true,
+    }
+  })
+  assert.equal(inspect.shaLength, 64, '插件检查 SHA-256 摘要长度异常')
+  assert.ok(inspect.hosts.includes('cn.bing.com'), '权限确认未展示 allowedHosts')
+  assert.ok(inspect.hosts.includes('wallhaven.cc'), '权限确认未展示 wallhaven allowedHosts')
+  assert.equal(inspect.grantCount, 8, '权限确认未逐项列出 8 项声明权限')
+  assert.equal(inspect.disabledBeforeGrant, true, '未勾选权限时安装按钮应禁用')
+
+  await page.locator('[data-testid^="plugin-grant-"]').evaluateAll((els) => {
+    for (const el of els) {
+      if (el instanceof HTMLInputElement && !el.checked) el.click()
+    }
+  })
+  assert.equal(await page.locator('[data-testid="confirm-install-plugin"]').isEnabled(), true, '权限确认后安装按钮仍禁用')
+  await page.locator('[data-testid="confirm-install-plugin"]').click()
+  await page.waitForFunction(() => document.querySelectorAll('[data-plugin-local="true"]').length > 0, null, { timeout: 4000 })
+
+  const installed = await page.evaluate(() => {
+    const row = document.querySelector('[data-testid="plugin-row-local-wallpaper"]')
+    return {
+      rowText: row?.textContent ?? '',
+      localNav: document.querySelectorAll('[data-plugin-local="true"]').length,
+    }
+  })
+  assert.ok(installed.rowText.includes('外部'), '已安装外部插件未显示「外部」徽标')
+  assert.ok(installed.rowText.includes('托盘 2'), '已安装插件托盘项数量未显示为 2')
+  assert.equal(installed.localNav, 1, '侧栏未动态挂载「今日壁纸」')
+
+  await page.evaluate(() => {
+    window.location.hash = '#/local-plugin/useful.wallpaper'
+  })
+  await page.locator('[data-testid="local-plugin-view"]').waitFor({ state: 'visible', timeout: 4000 })
+  const wallpaperFrame = page.frameLocator('[data-testid="local-plugin-view"]')
+  const wallpaperPage = wallpaperFrame.locator('[data-testid="wallpaper-page"]')
+  await wallpaperPage.waitFor({ state: 'visible', timeout: 5000 })
+  for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
+    await page.setViewportSize({ width, height })
+    await page.waitForTimeout(250)
+    const layout = await wallpaperPage.evaluate(() => ({
+      docOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
+      pageVisible: Boolean(document.querySelector('[data-testid="wallpaper-page"]')),
+    }))
+    assert.equal(layout.docOverflow, true, `今日壁纸 iframe 横向溢出 @${width}`)
+    assert.equal(layout.pageVisible, true, `今日壁纸页面未渲染 @${width}`)
+  }
+  await page.setViewportSize({ width: 760, height: 720 })
+  await wallpaperFrame.locator('[data-testid="wallpaper-provider-wallhaven"]').click()
+  await page.waitForTimeout(250)
+  assert.ok((await wallpaperFrame.locator('[data-testid="wallpaper-grid"]').count()) === 1, 'Wallhaven 来源未渲染画册网格')
+  await wallpaperFrame.locator('[data-testid="wallpaper-provider-local"]').click()
+  await page.waitForTimeout(250)
+  assert.ok((await wallpaperFrame.locator('[data-testid="wallpaper-grid"]').count()) === 1, '本地画册来源未渲染画册网格')
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.evaluate(() => {
+    window.location.hash = '#/dashboard'
+  })
+  await page.waitForTimeout(500)
+  await page.locator('[data-testid="bento-edit-toggle"]').click()
+  await page.locator('[data-testid="bento-add-button"]').click()
+  await page.locator('[data-testid="widget-library-item-useful-wallpaper-daily-wallpaper"]').waitFor({ state: 'visible', timeout: 3000 })
+  await page.locator('[data-testid="widget-library-toggle-useful-wallpaper-daily-wallpaper"]').click()
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(300)
+  const bentoCard = page.locator('[data-testid="bento-card-useful-wallpaper-daily-wallpaper"]')
+  await bentoCard.waitFor({ state: 'visible', timeout: 3000 })
+  const widgetFrame = page.frameLocator('[data-testid="bento-card-useful-wallpaper-daily-wallpaper"] iframe')
+  for (const size of ['1x1', '2x1', '2x2']) {
+    await page.locator(`[data-testid="size-pill-useful-wallpaper-daily-wallpaper-${size}"]`).click()
+    await page.waitForTimeout(250)
+    const wallpaperWidget = widgetFrame.locator('[data-testid="wallpaper-widget"]')
+    await wallpaperWidget.waitFor({ state: 'visible', timeout: 3000 })
+    const widgetLayout = await wallpaperWidget.evaluate(() => ({
+      docOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
+      size: document.querySelector('[data-testid="wallpaper-widget"]')?.getAttribute('data-size') ?? '',
+    }))
+    assert.equal(widgetLayout.docOverflow, true, `Bento 壁纸卡片横向溢出 @${size}`)
+    assert.equal(widgetLayout.size, size, `Bento 壁纸卡片尺寸未切换为 ${size}`)
+  }
+
+  await page.evaluate(() => {
+    window.location.hash = '#/plugins'
+  })
+  await page.waitForTimeout(500)
+  await page.locator('[data-testid="plugin-uninstall-local-wallpaper"]').click()
+  await page.locator('[data-testid="confirm-uninstall-plugin"]').click()
+  await page.waitForFunction(() => document.querySelectorAll('[data-plugin-local="true"]').length === 0, null, { timeout: 4000 })
+  assert.equal(await page.locator('[data-testid="plugin-row-local-wallpaper"]').count(), 0, '卸载后插件列表仍残留本地插件')
 })
 
 console.log('\n[14] 控制台错误汇总')

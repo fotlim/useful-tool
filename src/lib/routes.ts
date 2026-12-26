@@ -46,6 +46,23 @@ export type RouteId =
   | 'logs'
   | 'settings'
 
+/** Phase 2D-1：外部本地插件动态路由 `#/local-plugin/<pluginId>`。 */
+export type LocalPluginRoute = `local-plugin/${string}`
+export type AppRoute = RouteId | LocalPluginRoute
+
+export function localPluginRoute(pluginId: string): LocalPluginRoute {
+  return `local-plugin/${pluginId}`
+}
+
+export function isLocalPluginRoute(value: string): value is LocalPluginRoute {
+  const rest = value.startsWith('local-plugin/') ? value.slice('local-plugin/'.length) : ''
+  return rest.length > 0 && !rest.includes('/')
+}
+
+export function localPluginIdFromRoute(route: LocalPluginRoute): string {
+  return route.slice('local-plugin/'.length)
+}
+
 export interface NavItem {
   id: RouteId
   label: string

@@ -74,7 +74,7 @@ pub fn collect_visible_plugin_tray_items(
 ) -> Vec<TrayEntry> {
     let mut candidates: Vec<(TrayEntry, usize)> = Vec::new();
     for plugin in plugins {
-        if !plugin.valid || plugin.policy_blocked {
+        if !plugin.valid || plugin.policy_blocked || plugin.reauth_required {
             continue;
         }
         if !plugin_tray_enabled(config, &plugin.id) {
@@ -157,11 +157,14 @@ pub fn tray_plugin_action_payload(entry: &TrayEntry) -> serde_json::Value {
 }
 
 fn current_tray_entries<R: Runtime>(app: &AppHandle<R>) -> Vec<TrayEntry> {
-    let cfg = app.state::<crate::app_state::AppState>().snapshot().config;
-    let plugins = crate::plugins::plugins_list_with_roots(
+    let state = app.state::<crate::app_state::AppState>();
+    let cfg = state.snapshot().config;
+    let local_root = state.data_dir.join("plugins");
+    let plugins = crate::plugins::plugins_list_with_roots_and_grants(
         &crate::plugins::default_plugins_root(),
-        &crate::plugins::local_plugins_root(),
+        &local_root,
         &cfg.plugin_trust_mode,
+        &cfg.plugin_grants,
     );
     collect_visible_plugin_tray_items(&cfg, &plugins)
 }

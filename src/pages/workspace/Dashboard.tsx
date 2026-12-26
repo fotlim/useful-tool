@@ -21,14 +21,16 @@ import { BentoCanvas, widgetSlug } from '../../components/bento/BentoCanvas'
 import { compactLayout, findFreeSpot, sizeToDims } from '../../components/bento/layout'
 import {
   CORE_WIDGET_DEFINITIONS,
-  PLUGIN_WIDGET_DEFINITIONS,
+  getPluginWidgetDefinitions,
   WIDGET_COMPONENTS,
   WIDGET_CONTRACTS,
   dispatchWidgetAction,
   getWidgetDefinition,
   isWidgetAvailable,
+  setLocalPluginWidgetDefinitions,
   type WidgetDefinition,
 } from '../../components/bento/widget-registry'
+import { LocalWidgetView } from '../../components/LocalPluginHost'
 
 const PRESET_META: Record<Exclude<DashboardPreset, 'custom'>, { label: string; description: string }> = {
   classic: { label: '经典平衡', description: '默认 · 暖米 / 暖炭 / 细描边三材质平衡' },
@@ -124,14 +126,46 @@ function useMainContainerWidth(revision?: number): number {
 
 /** Phase 1.7 — the single 4-column magnetic Bento workbench. */
 export function Dashboard() {
-  const { greeting, toast, navigate, config, updateConfig } = useApp()
+  const { greeting, toast, navigate, config, updateConfig, pluginViews } = useApp()
   const [editing, setEditing] = useState(false)
   const [beautyOpen, setBeautyOpen] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [styleKey, setStyleKey] = useState<string | null>(null)
+  const [, setDefinitionsRevision] = useState(0)
   const mainWidth = useMainContainerWidth(config.zoomPercent)
 
   useEffect(() => installUsefulToolWidgetSdk(), [])
+  useEffect(() => {
+    setLocalPluginWidgetDefinitions(pluginViews)
+    setDefinitionsRevision((value) => value + 1)
+    const localDefinitions = getPluginWidgetDefinitions().filter((definition) => definition.kind === 'local')
+    updateConfig((prev) => {
+      const known = new Set(prev.dashboardLayout.cards.map((card) => card.key))
+      const missing = localDefinitions.filter((definition) => !known.has(definition.key))
+      if (missing.length === 0) return prev
+      return {
+        ...prev,
+        dashboardLayout: {
+          ...prev.dashboardLayout,
+          cards: [
+            ...prev.dashboardLayout.cards,
+            ...missing.map((definition) => {
+              const dims = sizeToDims(definition.defaultSize)
+              return {
+                key: definition.key,
+                x: 0,
+                y: 0,
+                w: dims.w,
+                h: dims.h,
+                visible: false,
+                style: defaultStyle(),
+              }
+            }),
+          ],
+        },
+      }
+    })
+  }, [pluginViews, updateConfig])
   useEffect(() => {
     for (const card of config.dashboardLayout.cards) {
       const contract = WIDGET_CONTRACTS[card.key]
@@ -147,10 +181,10 @@ export function Dashboard() {
   const usableCards = useMemo(() => withUsableCards(layout, config), [layout, config])
   const visibleCards = useMemo(() => usableCards.filter((card) => card.visible), [usableCards])
   const enabledPluginCount = useMemo(
-    () => new Set(PLUGIN_WIDGET_DEFINITIONS.filter((def) => isWidgetAvailable(def.key, config)).map((def) => def.pluginId)).size,
-    [config],
+    () => new Set(getPluginWidgetDefinitions().filter((def) => isWidgetAvailable(def.key, config)).map((def) => def.pluginId)).size,
+    [config, pluginViews],
   )
-  const totalPluginCount = useMemo(() => new Set(PLUGIN_WIDGET_DEFINITIONS.map((def) => def.pluginId)).size, [])
+  const totalPluginCount = useMemo(() => new Set(getPluginWidgetDefinitions().map((def) => def.pluginId)).size, [pluginViews])
 
   const setCards = useCallback(
     (next: DashboardCardLayout[], preset: DashboardPreset = 'custom') => {
@@ -234,7 +268,7 @@ export function Dashboard() {
     return def ? { title: def.title, description: def.description, surface: def.surface, supportedSizes: def.supportedSizes } : undefined
   }
 
-  const libraryPluginDefs = PLUGIN_WIDGET_DEFINITIONS.filter((def) => isWidgetAvailable(def.key, config))
+  const libraryPluginDefs = getPluginWidgetDefinitions().filter((def) => isWidgetAvailable(def.key, config))
 
   return (
     <>
@@ -318,6 +352,20 @@ export function Dashboard() {
           onRemove={(key) => setWidgetVisible(key, false)}
           renderCard={(card, ctx) => {
             const def = getWidgetDefinition(card.key)
+            if (def?.kind === 'local' && def.pluginId && def.widgetId) {
+              return (
+                <LocalWidgetView
+                  pluginId={def.pluginId}
+                  widgetId={def.widgetId}
+                  size={`${card.w}x${card.h}` as DashboardWidgetSize}
+                  visible={card.visible && isWidgetAvailable(card.key, config)}
+                  onAction={(actionId) => {
+                    if (!def.actions.includes(actionId)) return
+                    toast(`壁纸卡片动作：${actionId}`, 'info')
+                  }}
+                />
+              )
+            }
             const Comp = WIDGET_COMPONENTS[card.key]
             if (!def || !Comp) {
               return (

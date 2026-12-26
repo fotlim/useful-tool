@@ -19,12 +19,14 @@ import {
   Clapperboard,
   Download,
   Globe2,
+  Image as ImageIcon,
   Info,
   MemoryStick,
   Minus,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Puzzle,
   RefreshCw,
   Search,
   Square,
@@ -38,14 +40,19 @@ import { useApp, useRouting } from '../lib/app-context'
 import { bridge, isTauri, listen } from '../lib/bridge'
 import {
   ALL_ROUTES,
+  isLocalPluginRoute,
+  localPluginIdFromRoute,
+  localPluginRoute,
   NAV_GROUPS,
   PLUGIN_META,
   PLUGIN_ROUTE_KEYS,
   ROUTE_META,
   isRouteId,
+  type AppRoute,
   type RouteId,
 } from '../lib/routes'
 import { isPluginBlocked } from '../lib/plugin-policy'
+import type { PluginView } from '../lib/bridge'
 import { EngineSettingsDrawer } from './EngineSettingsDrawer'
 import { ErrorBoundary } from './ErrorBoundary'
 import { Kbd, cn } from './ui'
@@ -107,9 +114,21 @@ function handleChromeDoubleClick(e: ReactMouseEvent<HTMLElement>) {
    -------------------------------------------------------------------------- */
 type AppApi = ReturnType<typeof useApp>
 
+function localPluginIcon(name?: string | null): LucideIcon {
+  switch ((name ?? '').toLowerCase()) {
+    case 'image':
+    case 'photo':
+    case 'wallpaper':
+      return ImageIcon
+    default:
+      return Puzzle
+  }
+}
+
 interface SidebarProps {
   compact: boolean
-  route: RouteId
+  route: AppRoute
+  pluginViews: PluginView[]
   pluginStates: AppApi['config']['pluginStates']
   pluginTrustMode: AppApi['config']['pluginTrustMode']
   sidebarCollapsed: AppApi['config']['sidebarCollapsed']
@@ -124,6 +143,7 @@ interface SidebarProps {
 const Sidebar = memo(function Sidebar({
   compact,
   route,
+  pluginViews,
   pluginStates,
   pluginTrustMode,
   sidebarCollapsed,
@@ -131,19 +151,55 @@ const Sidebar = memo(function Sidebar({
   updateConfig,
 }: SidebarProps) {
   const pluginEntries = useMemo(
-    () =>
-      PLUGIN_ROUTE_KEYS.map((key) => {
+    () => {
+      const builtin = PLUGIN_ROUTE_KEYS.map((key) => {
         const meta = PLUGIN_META[key]
         const state = pluginStates[meta.id] ?? { enabled: true, pinned: true }
         const blocked = isPluginBlocked(
           { origin: 'builtin', capabilityScope: meta.capabilityScope, nativeBindings: meta.nativeBindings },
           pluginTrustMode,
         )
-        return { key, meta, state, usable: state.enabled && !blocked }
+        return { key: key as AppRoute, meta, state, usable: state.enabled && !blocked, local: false }
       })
+      const local = pluginViews
+        .filter((view) => view.origin === 'local')
+        .map((view) => {
+          const state = pluginStates[view.id] ?? {
+            enabled: true,
+            pinned: view.sidebar?.defaultPinned ?? false,
+          }
+          const blocked = isPluginBlocked(
+            {
+              origin: 'local',
+              capabilityScope: view.capabilityScope,
+              nativeBindings: view.nativeBindings,
+            },
+            pluginTrustMode,
+          )
+          return {
+            key: localPluginRoute(view.id) as AppRoute,
+            meta: {
+              id: view.id,
+              sidebarLabel: view.sidebar?.label ?? view.name,
+              icon: localPluginIcon(view.sidebar?.icon),
+              group: (view.sidebar?.group ?? 'extra') as string,
+              order: view.sidebar?.order ?? 1000,
+            },
+            state,
+            usable:
+              view.valid &&
+              !view.policyBlocked &&
+              !view.reauthRequired &&
+              state.enabled &&
+              !blocked,
+            local: true,
+          }
+        })
+      return [...builtin, ...local]
         .filter((entry) => entry.usable && entry.state.pinned)
-        .sort((a, b) => a.meta.order - b.meta.order || (a.meta.id < b.meta.id ? -1 : a.meta.id > b.meta.id ? 1 : 0)),
-    [pluginStates, pluginTrustMode],
+        .sort((a, b) => a.meta.order - b.meta.order || (a.meta.id < b.meta.id ? -1 : a.meta.id > b.meta.id ? 1 : 0))
+    },
+    [pluginStates, pluginTrustMode, pluginViews],
   )
   const toggleGroup = (groupId: string) =>
     updateConfig((prev) => ({
@@ -250,7 +306,7 @@ const Sidebar = memo(function Sidebar({
                       </button>
                     )
                   })}
-                  {pluginItems.map(({ key, meta }) => {
+                  {pluginItems.map(({ key, meta, local }) => {
                     const active = route === key
                     const Icon = meta.icon
                     return (
@@ -260,6 +316,7 @@ const Sidebar = memo(function Sidebar({
                         data-nav={key}
                         data-plugin-nav={key}
                         data-plugin-group={group.id}
+                        data-plugin-local={local ? 'true' : 'false'}
                         aria-current={active ? 'page' : undefined}
                         aria-label={compact ? meta.sidebarLabel : undefined}
                         title={compact ? meta.sidebarLabel : undefined}
@@ -323,7 +380,8 @@ const Sidebar = memo(function Sidebar({
 interface TopBarProps {
   compact: boolean
   onToggleSidebar: () => void
-  route: RouteId
+  route: AppRoute
+  pluginViews: PluginView[]
   resolvedTheme: AppApi['resolvedTheme']
   setTheme: AppApi['setTheme']
   setCommandOpen: AppApi['setCommandOpen']
@@ -334,12 +392,18 @@ const TopBar = memo(function TopBar({
   compact,
   onToggleSidebar,
   route,
+  pluginViews,
   resolvedTheme,
   setTheme,
   setCommandOpen,
   toast,
 }: TopBarProps) {
-  const meta = ROUTE_META[route]
+  const localPlugin = isLocalPluginRoute(route)
+    ? pluginViews.find((view) => view.id === localPluginIdFromRoute(route))
+    : undefined
+  const meta = isRouteId(route)
+    ? ROUTE_META[route]
+    : { label: localPlugin?.name ?? '本地插件', group: '拓展工具' }
   const crumbs = meta.breadcrumb ?? (meta.group === meta.label ? [meta.label] : [meta.group, meta.label])
 
   const fail = (label: string) => toast(`${label}：原型演示，桌面端由 Tauri 窗口接管`, 'info')
@@ -1010,7 +1074,7 @@ function useSidebarCompact() {
  * 因此 Toast/引擎抽屉等 context 变化不会带动整个外壳树重渲染。
  */
 function ShellBody({ children }: { children: ReactNode }) {
-  const { route, config, navigate, updateConfig, toast, resolvedTheme, setTheme, setCommandOpen } = useApp()
+  const { route, config, navigate, updateConfig, toast, resolvedTheme, setTheme, setCommandOpen, pluginViews } = useApp()
   const routing = useRouting()
   // 路由内容兜底：transition 被更高优先级更新打断时，deferredRoute 保留上一帧，
   // 避免主内容与侧栏/顶栏出现半渲染状态（页面渲染本身不阻塞）。
@@ -1055,11 +1119,23 @@ function ShellBody({ children }: { children: ReactNode }) {
     return () => dispose?.()
   }, [navigate, toast])
 
+  useEffect(() => {
+    if (!isTauri()) return
+    let dispose: (() => void) | undefined
+    void listen<{ title: string; body: string }>('useful-tool://plugin-notify', (payload) => {
+      toast(`${payload.title}：${payload.body}`, 'info')
+    })
+      .then((off) => (dispose = off))
+      .catch(() => undefined)
+    return () => dispose?.()
+  }, [toast])
+
   return (
     <>
       <Sidebar
         compact={sidebarCompact}
         route={route}
+        pluginViews={pluginViews}
         pluginStates={config.pluginStates}
         pluginTrustMode={config.pluginTrustMode}
         sidebarCollapsed={config.sidebarCollapsed}
@@ -1071,6 +1147,7 @@ function ShellBody({ children }: { children: ReactNode }) {
           compact={sidebarCompact}
           onToggleSidebar={toggleSidebar}
           route={route}
+          pluginViews={pluginViews}
           resolvedTheme={resolvedTheme}
           setTheme={setTheme}
           setCommandOpen={setCommandOpen}
@@ -1103,7 +1180,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   )
 }
 
-export function routeFromHash(): RouteId {
+export function routeFromHash(): AppRoute {
   const raw = window.location.hash.replace(/^#\/?/, '')
-  return isRouteId(raw) ? raw : 'dashboard'
+  if (isRouteId(raw)) return raw
+  if (isLocalPluginRoute(raw)) return raw
+  return 'dashboard'
 }

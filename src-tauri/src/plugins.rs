@@ -11,6 +11,10 @@ pub const HOST_API: &[&str] = &[
     "dialog.open",
     "storage.kv",
     "process.exec",
+    "http.proxy",
+    "system.wallpaper",
+    "fs.read",
+    "fs.write",
 ];
 pub const PERMISSIONS: &[&str] = &[
     "fs.read",
@@ -211,6 +215,11 @@ pub struct PluginView {
     pub tray_items: Vec<TrayItemSpec>,
     pub policy_blocked: bool,
     pub policy_errors: Vec<String>,
+    /// Phase 2D-1: SHA-256 of the physical manifest.json for local plugins.
+    pub manifest_sha256: Option<String>,
+    /// Phase 2D-1: local plugin without a matching persisted grant; privileged host
+    /// calls are rejected until the user re-approves the manifest.
+    pub reauth_required: bool,
 }
 
 /// Where a plugin was discovered. `origin` is hard physical directory metadata assigned by
@@ -313,7 +322,7 @@ pub fn effective_sidebar_group(side: Option<&PluginSidebar>) -> &str {
     side.and_then(|s| s.group.as_deref()).unwrap_or("extra")
 }
 
-fn is_safe_relative(rel: &str) -> bool {
+pub fn is_safe_relative(rel: &str) -> bool {
     if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
         return false;
     }
@@ -701,6 +710,8 @@ pub fn scan_plugins_with_origin(root: &Path, origin: PluginOrigin) -> Vec<Plugin
                     tray_items: m.tray_items.clone(),
                     policy_blocked: false,
                     policy_errors: vec![],
+                    manifest_sha256: None,
+                    reauth_required: false,
                 });
             }
             Err(err) => out.push(PluginView {
@@ -729,6 +740,8 @@ pub fn scan_plugins_with_origin(root: &Path, origin: PluginOrigin) -> Vec<Plugin
                 tray_items: vec![],
                 policy_blocked: false,
                 policy_errors: vec![],
+                manifest_sha256: None,
+                reauth_required: false,
             }),
         }
     }
@@ -784,7 +797,13 @@ pub fn plugins_list(
             policy.as_ref(),
         );
     }
-    plugins_list_with_roots(&default_plugins_root(), &local_plugins_root(), &mode)
+    let snapshot = state.snapshot();
+    plugins_list_with_roots_and_grants(
+        &default_plugins_root(),
+        &state.data_dir.join("plugins"),
+        &mode,
+        &snapshot.config.plugin_grants,
+    )
 }
 
 /// Scan both physical roots, stamp their origin from the directory, then evaluate the
@@ -794,14 +813,39 @@ pub fn plugins_list_with_roots(
     local_root: &Path,
     trust_mode: &str,
 ) -> Vec<PluginView> {
+    plugins_list_with_roots_and_grants(
+        builtin_root,
+        local_root,
+        trust_mode,
+        &std::collections::HashMap::new(),
+    )
+}
+
+/// Phase 2D-1: scan both roots and bind local plugin trust to persisted manifest
+/// grants. A missing or mismatched grant marks the plugin `reauthRequired`; host
+/// capabilities fail closed until the user re-approves it.
+pub fn plugins_list_with_roots_and_grants(
+    builtin_root: &Path,
+    local_root: &Path,
+    trust_mode: &str,
+    grants: &std::collections::HashMap<String, crate::app_state::PluginGrant>,
+) -> Vec<PluginView> {
     let policy = policy_for_mode(trust_mode);
     let mut list = scan_plugins_with_policy(builtin_root, PluginOrigin::Builtin, policy.as_ref());
     if local_root.is_dir() {
-        list.extend(scan_plugins_with_policy(
-            local_root,
-            PluginOrigin::Local,
-            policy.as_ref(),
-        ));
+        let mut local = scan_plugins_with_policy(local_root, PluginOrigin::Local, policy.as_ref());
+        for plugin in &mut local {
+            let manifest_path = Path::new(&plugin.dir).join(MANIFEST_FILE);
+            let actual = std::fs::read(&manifest_path)
+                .ok()
+                .map(|bytes| crate::components::sha256_hex(&bytes));
+            plugin.manifest_sha256 = actual.clone();
+            plugin.reauth_required = match (&actual, grants.get(&plugin.id)) {
+                (Some(actual), Some(grant)) => !actual.eq_ignore_ascii_case(&grant.manifest_sha256),
+                _ => true,
+            };
+        }
+        list.extend(local);
     }
     list.sort_by(|a, b| a.id.cmp(&b.id));
     list
@@ -1215,6 +1259,8 @@ mod tests {
             tray_items: vec![],
             policy_blocked: false,
             policy_errors: vec![],
+            manifest_sha256: None,
+            reauth_required: false,
         }
     }
 
@@ -2383,5 +2429,58 @@ mod tests {
             .iter()
             .any(|e| e == "unknown nativeBinding: mail:unknown"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase2d1_wallpaper_local_sandbox_is_allowed_under_strict_policy() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins-packages");
+        let list = scan_plugins_with_policy(&root, PluginOrigin::Local, &StrictSandboxPolicy);
+        let wallpaper = list
+            .iter()
+            .find(|plugin| plugin.id == "useful.wallpaper")
+            .expect("useful.wallpaper package should be discovered under plugins-packages");
+        assert!(wallpaper.valid, "{:?}", wallpaper.errors);
+        assert_eq!(wallpaper.origin, PluginOrigin::Local);
+        assert_eq!(wallpaper.capability_scope, "sandbox");
+        assert!(!wallpaper.policy_blocked);
+        assert_eq!(wallpaper.dashboard_widgets.len(), 1);
+        assert_eq!(wallpaper.tray_items.len(), 2);
+        assert!(HOST_API.contains(&"http.proxy"));
+        assert!(HOST_API.contains(&"system.wallpaper"));
+    }
+
+    #[test]
+    fn phase2d1_tampered_local_manifest_marks_reauth_required() {
+        let root = temp_plugins_root("reauth");
+        let dir = plugin_dir_in(&root, "local-demo");
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{"id":"local.demo","name":"Demo","version":"1.0.0","description":"d","entry":"ui/index.html","permissions":[]}"#,
+        )
+        .unwrap();
+        let mut grants = std::collections::HashMap::new();
+        grants.insert(
+            "local.demo".into(),
+            crate::app_state::PluginGrant {
+                granted_permissions: vec![],
+                manifest_sha256: "deadbeef".into(),
+                installed_at: 1,
+            },
+        );
+        let views = plugins_list_with_roots_and_grants(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../plugins-builtin")
+                .as_path(),
+            &root,
+            "permissive",
+            &grants,
+        );
+        let demo = views
+            .iter()
+            .find(|plugin| plugin.id == "local.demo")
+            .expect("local plugin");
+        assert_eq!(demo.origin, PluginOrigin::Local);
+        assert!(demo.reauth_required);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

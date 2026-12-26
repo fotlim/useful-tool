@@ -18,12 +18,15 @@ pub mod logs;
 pub mod memory;
 pub mod ncm;
 pub mod network_tools;
+pub mod plugin_host;
+pub mod plugin_install;
 pub mod plugins;
 pub mod proxy;
 pub mod sidecar;
 pub mod startup;
 pub mod tray;
 pub mod video;
+pub mod wallpaper_host;
 pub mod window_commands;
 
 use tauri::Manager;
@@ -223,6 +226,25 @@ pub fn run() {
             components::components_cancel_download,
             plugins::plugins_list,
             plugins::plugin_validate_json,
+            plugin_install::plugin_inspect_local,
+            plugin_install::plugin_install_local,
+            plugin_install::plugin_uninstall_local,
+            plugin_install::plugin_read_ui,
+            plugin_host::plugin_host_http_request,
+            plugin_host::plugin_host_http_download,
+            plugin_host::plugin_storage_get,
+            plugin_host::plugin_storage_set,
+            plugin_host::plugin_storage_delete,
+            plugin_host::plugin_storage_list,
+            plugin_host::plugin_host_dialog_open,
+            plugin_host::plugin_host_dialog_save,
+            plugin_host::plugin_host_fs_list_images,
+            plugin_host::plugin_host_fs_read_image,
+            plugin_host::plugin_host_fs_save_image,
+            plugin_host::plugin_host_notify,
+            wallpaper_host::plugin_wallpaper_set_desktop,
+            wallpaper_host::plugin_wallpaper_set_lockscreen,
+            wallpaper_host::plugin_wallpaper_get_current,
             helper_client::helper_actions,
             helper_client::helper_available,
             helper_client::helper_call,

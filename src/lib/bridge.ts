@@ -91,8 +91,59 @@ export interface PluginView {
   policyBlocked: boolean
   policyErrors: string[]
   dashboardWidgets: DashboardWidgetSpec[]
-  trayItems: TrayItemSpec[]
-}
+    trayItems: TrayItemSpec[]
+    manifestSha256?: string | null
+    reauthRequired: boolean
+  }
+
+  /** Phase 2D-1：本地插件检查/安装预检结果（PluginView 附带 manifest SHA-256）。 */
+  export interface PluginInspection extends PluginView {
+    manifestSha256: string
+  }
+
+  export interface PluginHttpRequest {
+    url: string
+    method?: string
+    headers?: Record<string, string>
+    body?: string
+    timeoutMs?: number
+  }
+
+  export interface PluginHttpResponse {
+    status: number
+    headers: Record<string, string>
+    body: string
+  }
+
+  export interface PluginCacheDownload {
+    path: string
+    bytes: number
+    contentType: string
+  }
+
+  export interface PluginDialogOptions {
+    directory?: boolean
+    multiple?: boolean
+    title?: string
+    defaultName?: string
+  }
+
+  export interface PluginDialogResult {
+    paths: string[]
+  }
+
+  export interface PluginAuthorizedImage {
+    name: string
+    path: string
+    size: number
+    modified: number
+  }
+
+  export interface PluginAuthorizedImageData {
+    dataUrl: string
+    width: number
+    height: number
+  }
 
 export interface SidecarStatus {
   name: string
@@ -1091,8 +1142,77 @@ const memoryPlugins: PluginView[] = PLUGIN_ROUTE_KEYS.map((key) => {
     policyErrors: [],
     dashboardWidgets: meta.dashboardWidgets ?? [],
     trayItems: meta.trayItems ?? [],
+    manifestSha256: null,
+    reauthRequired: false,
   }
 })
+
+const MOCK_WALLPAPER_VIEW: PluginView = {
+  id: 'useful.wallpaper',
+  name: '今日壁纸',
+  version: '1.0.0',
+  description: 'Bing 每日一图、Wallhaven 精选与本地画册，一键设置桌面与锁屏壁纸。',
+  entry: 'ui/index.html',
+  permissions: ['system.wallpaper', 'http.proxy', 'storage.kv', 'fs.read', 'fs.write', 'dialog.open', 'tray.notify', 'theme.tokens'],
+  hostApi: ['theme.tokens', 'tray.notify', 'dialog.open', 'storage.kv', 'system.wallpaper', 'http.proxy'],
+  sidebar: { label: '今日壁纸', icon: 'image', order: 40, defaultPinned: true, group: 'extra' },
+  allowedHosts: ['cn.bing.com', 'www.bing.com', 'wallhaven.cc', 'w.wallhaven.cc', 'th.wallhaven.cc'],
+  enabled: true,
+  valid: true,
+  errors: [],
+  dir: 'D:\\UsefulTool\\data\\plugins\\useful.wallpaper',
+  origin: 'local',
+  capabilityScope: 'sandbox',
+  nativeBindings: [],
+  keywords: ['壁纸', '今日壁纸', 'wallpaper', 'bing', 'wallhaven', '桌面', '锁屏', '每日'],
+  policyBlocked: false,
+  policyErrors: [],
+  dashboardWidgets: [
+    {
+      id: 'daily-wallpaper',
+      title: '今日壁纸',
+      description: '桌面与锁屏精选画框，一键换图。',
+      entry: 'widgets/daily-wallpaper.html',
+      surface: 'telemetry',
+      supportedSizes: ['1x1', '2x1', '2x2'],
+      defaultSize: '2x1',
+      defaultVisible: false,
+      order: 120,
+      refreshMode: 'manual',
+      actions: ['next-wallpaper', 'apply-desktop', 'toggle-favorite'],
+    },
+  ],
+  trayItems: [
+    { id: 'next-wallpaper', label: '换一张壁纸', kind: 'action', actionId: 'next-wallpaper', defaultVisible: true, order: 60 },
+    { id: 'auto-rotate', label: '每日自动换壁纸', kind: 'toggle', actionId: 'toggle-auto-rotate', defaultVisible: false, order: 70 },
+  ],
+  manifestSha256: 'a2d208174142711263833cd256de2554d87753adee2f14406d41a6e5014a2a22',
+  reauthRequired: false,
+}
+
+let mockLocalPluginViews: PluginView[] = []
+const mockPluginKv: Record<string, Record<string, unknown>> = {}
+const MOCK_WALLPAPER_IMAGE =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl9sAAAAASUVORK5CYII='
+
+const MOCK_NATIVE_PLUGIN_VIEW: PluginView = {
+  ...MOCK_WALLPAPER_VIEW,
+  id: 'local.evil-native',
+  name: '本地原生演示插件',
+  version: '0.1.0',
+  description: '用于测试 StrictSandboxPolicy 拦截本地 native 插件的演示包。',
+  entry: 'ui/index.html',
+  permissions: [],
+  hostApi: ['theme.tokens'],
+  sidebar: { label: '本地原生演示', icon: 'puzzle', order: 900, defaultPinned: false, group: 'extra' },
+  allowedHosts: [],
+  dashboardWidgets: [],
+  trayItems: [],
+  capabilityScope: 'native',
+  nativeBindings: ['helper:network'],
+  policyBlocked: false,
+  policyErrors: [],
+}
 
 /* -------------------------------------------------------------------------- */
 /* Phase 2A browser-demo fixtures (memory / campus auth / startup / network)  */
@@ -2453,9 +2573,148 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
     case 'components_cancel_download':
       return true
     case 'plugins_list':
-      return memoryPlugins
+      return [...memoryPlugins, ...mockLocalPluginViews]
     case 'plugin_validate_json':
       return JSON.parse(String(args?.raw ?? '{}'))
+    case 'plugin_inspect_local': {
+      const source = String(args?.sourcePath ?? '')
+      if (!source.trim()) throw new Error('请填写本地插件目录或 .zip 包路径')
+      if (source.includes('evil-native')) {
+        let mode = 'permissive'
+        try {
+          mode = JSON.parse(localStorage.getItem('ut-config-v1') ?? '{}').pluginTrustMode ?? 'permissive'
+        } catch {
+          /* ignore */
+        }
+        const blocked = mode === 'strict'
+        return {
+          ...MOCK_NATIVE_PLUGIN_VIEW,
+          policyBlocked: blocked,
+          policyErrors: blocked
+            ? ['StrictSandboxPolicy: local plugin local.evil-native cannot use native capabilities (capabilityScope=native, nativeBindings=["helper:network"])']
+            : [],
+        }
+      }
+      return MOCK_WALLPAPER_VIEW
+    }
+    case 'plugin_install_local': {
+      const granted = Array.isArray(args?.grantedPermissions)
+        ? (args.grantedPermissions as string[])
+        : []
+      if (MOCK_WALLPAPER_VIEW.permissions.some((permission) => !granted.includes(permission))) {
+        throw new Error('E_PERMISSION_DENIED: 缺少显式授权的权限')
+      }
+      if (!mockLocalPluginViews.some((view) => view.id === MOCK_WALLPAPER_VIEW.id)) {
+        mockLocalPluginViews = [...mockLocalPluginViews, { ...MOCK_WALLPAPER_VIEW }]
+      }
+      return MOCK_WALLPAPER_VIEW
+    }
+    case 'plugin_uninstall_local': {
+      const id = String(args?.id ?? '')
+      mockLocalPluginViews = mockLocalPluginViews.filter((view) => view.id !== id)
+      delete mockPluginKv[id]
+      return true
+    }
+    case 'plugin_read_ui': {
+      const relativePath = String(args?.relativePath ?? '')
+      const overrides = (globalThis as unknown as { __UT_PLUGIN_HTML__?: Record<string, string> }).__UT_PLUGIN_HTML__
+      if (overrides?.[relativePath]) return overrides[relativePath]
+      return `<!doctype html><html><body data-testid="mock-local-plugin">${relativePath}</body></html>`
+    }
+    case 'plugin_host_http_request': {
+      const request = (args?.request ?? {}) as { url?: string }
+      const url = String(request.url ?? '')
+      if (url.includes('bing.com')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            images: Array.from({ length: 4 }, (_, index) => ({
+              startdate: '20261226',
+              fullstartdate: '202612260000',
+              enddate: '20261227',
+              url: `/th?id=OHR.Wallpaper${index + 1}_ZH-CN123456789_1920x1080.jpg&rf=LaDigue`,
+              urlbase: `/th?id=OHR.Wallpaper${index + 1}_ZH-CN123456789`,
+              copyright: `晨光 ${index + 1} © Mock Photographer`,
+              title: `今日精选 ${index + 1}`,
+            })),
+          }),
+        }
+      }
+      if (url.includes('wallhaven.cc')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            data: [
+              {
+                id: 'mockwh1',
+                url: 'https://wallhaven.cc/w/mockwh1',
+                path: 'https://w.wallhaven.cc/full/mockwh1.jpg',
+                resolution: '3840x2160',
+                category: 'general',
+                colors: ['#223344', '#cc785c'],
+                thumbs: { large: 'https://th.wallhaven.cc/lg/mockwh1.jpg' },
+              },
+            ],
+          }),
+        }
+      }
+      return { status: 200, headers: {}, body: '{}' }
+    }
+    case 'plugin_host_http_download':
+      return {
+        path: 'D:\\UsefulTool\\data\\plugin-cache\\useful.wallpaper\\mock-wallpaper.jpg',
+        bytes: 1024,
+        contentType: 'image/jpeg',
+      }
+    case 'plugin_wallpaper_set_desktop':
+      return { ok: true, appliedPath: String(args?.path ?? ''), converted: false, mode: String(args?.mode ?? 'fill') }
+    case 'plugin_wallpaper_set_lockscreen':
+      return { ok: true, appliedPath: String(args?.path ?? ''), converted: false, mode: 'lockscreen' }
+    case 'plugin_wallpaper_get_current':
+      return { desktopPath: 'C:\\Windows\\Web\\Wallpaper\\Windows\\img0.jpg', lockscreenPath: null }
+    case 'plugin_storage_get': {
+      const pluginId = String(args?.pluginId ?? '')
+      const key = String(args?.key ?? '')
+      return mockPluginKv[pluginId]?.[key] ?? null
+    }
+    case 'plugin_storage_set': {
+      const pluginId = String(args?.pluginId ?? '')
+      const key = String(args?.key ?? '')
+      mockPluginKv[pluginId] = { ...(mockPluginKv[pluginId] ?? {}), [key]: args?.value }
+      return true
+    }
+    case 'plugin_storage_delete': {
+      const pluginId = String(args?.pluginId ?? '')
+      const key = String(args?.key ?? '')
+      if (mockPluginKv[pluginId]) delete mockPluginKv[pluginId][key]
+      return true
+    }
+    case 'plugin_storage_list':
+      return mockPluginKv[String(args?.pluginId ?? '')] ?? {}
+    case 'plugin_host_dialog_open':
+    case 'plugin_host_dialog_save': {
+      const options = (args?.options ?? {}) as Record<string, unknown>
+      return {
+        paths: options.directory
+          ? ['D:\\Pictures\\Wallpapers']
+          : ['D:\\Pictures\\Wallpapers\\saved-wallpaper.jpg'],
+      }
+    }
+    case 'plugin_host_fs_list_images':
+      return {
+        files: [
+          { name: 'local-01.jpg', path: 'D:\\Pictures\\Wallpapers\\local-01.jpg', size: 1024, modified: 1 },
+          { name: 'local-02.png', path: 'D:\\Pictures\\Wallpapers\\local-02.png', size: 2048, modified: 2 },
+        ],
+      }
+    case 'plugin_host_fs_read_image':
+      return { dataUrl: MOCK_WALLPAPER_IMAGE, width: 1, height: 1 }
+    case 'plugin_host_fs_save_image':
+      return { paths: ['D:\\Pictures\\Wallpapers\\saved-wallpaper.jpg'] }
+    case 'plugin_host_notify':
+      return true
     case 'helper_actions':
     return ['memory.trim_working_set', 'memory.clean', 'net.flush_dns', 'net.reset_winsock', 'net.reset_tcpip', 'net.clear_arp', 'net.reset_network_adapter', 'net.reset_proxy', 'hosts.apply', 'hosts.restore', 'autostart.set_hklm', 'proxy.tun_enable', 'proxy.tun_disable']
     case 'helper_available':
@@ -3614,6 +3873,55 @@ export const bridge = {
   plugins: {
     list: (root?: string) => invoke<PluginView[]>('plugins_list', { root }),
     validate: (raw: string) => invoke<unknown>('plugin_validate_json', { raw }),
+    inspectLocal: (sourcePath: string) => invoke<PluginInspection>('plugin_inspect_local', { sourcePath }),
+    installLocal: (sourcePath: string, grantedPermissions: string[]) =>
+      invoke<PluginView>('plugin_install_local', { sourcePath, grantedPermissions }),
+    uninstallLocal: (id: string) => invoke<boolean>('plugin_uninstall_local', { id }),
+    readUi: (pluginId: string, relativePath: string) =>
+      invoke<string>('plugin_read_ui', { pluginId, relativePath }),
+    onChanged: (handler: (pluginId: string) => void) =>
+      listen<string>('useful-tool://plugins-changed', handler),
+    onSuspend: (handler: (pluginId: string) => void) =>
+      listen<string>('useful-tool://plugin-suspend', handler),
+  },
+  pluginHost: {
+    httpRequest: (pluginId: string, request: PluginHttpRequest) =>
+      invoke<PluginHttpResponse>('plugin_host_http_request', { pluginId, request }),
+    httpDownloadToCache: (pluginId: string, request: PluginHttpRequest) =>
+      invoke<PluginCacheDownload>('plugin_host_http_download', { pluginId, request }),
+    wallpaperSetDesktop: (pluginId: string, path: string, mode?: string) =>
+      invoke<{ ok: boolean; appliedPath: string; converted: boolean; mode: string }>(
+        'plugin_wallpaper_set_desktop',
+        { pluginId, path, mode },
+      ),
+    wallpaperSetLockscreen: (pluginId: string, path: string) =>
+      invoke<{ ok: boolean; appliedPath: string; converted: boolean; mode: string }>(
+        'plugin_wallpaper_set_lockscreen',
+        { pluginId, path },
+      ),
+    wallpaperGetCurrent: (pluginId: string) =>
+      invoke<{ desktopPath: string; lockscreenPath?: string | null }>('plugin_wallpaper_get_current', {
+        pluginId,
+      }),
+    storageGet: (pluginId: string, key: string) =>
+      invoke<unknown>('plugin_storage_get', { pluginId, key }),
+    storageSet: (pluginId: string, key: string, value: unknown) =>
+      invoke<boolean>('plugin_storage_set', { pluginId, key, value }),
+    storageDelete: (pluginId: string, key: string) =>
+      invoke<boolean>('plugin_storage_delete', { pluginId, key }),
+    storageList: (pluginId: string) => invoke<Record<string, unknown>>('plugin_storage_list', { pluginId }),
+    dialogOpen: (pluginId: string, options: PluginDialogOptions) =>
+      invoke<PluginDialogResult>('plugin_host_dialog_open', { pluginId, options }),
+    dialogSave: (pluginId: string, options: PluginDialogOptions) =>
+      invoke<PluginDialogResult>('plugin_host_dialog_save', { pluginId, options }),
+    fsListImages: (pluginId: string, dirPath: string) =>
+      invoke<{ files: PluginAuthorizedImage[] }>('plugin_host_fs_list_images', { pluginId, dirPath }),
+    fsReadImage: (pluginId: string, dirPath: string, fileName: string) =>
+      invoke<PluginAuthorizedImageData>('plugin_host_fs_read_image', { pluginId, dirPath, fileName }),
+    fsSaveImage: (pluginId: string, sourcePath: string, defaultName?: string) =>
+      invoke<PluginDialogResult>('plugin_host_fs_save_image', { pluginId, sourcePath, defaultName }),
+    notify: (pluginId: string, title: string, body: string) =>
+      invoke<boolean>('plugin_host_notify', { pluginId, title, body }),
   },
   helper: {
     actions: () => invoke<string[]>('helper_actions'),

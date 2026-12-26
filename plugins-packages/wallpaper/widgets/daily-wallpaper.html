@@ -1,0 +1,650 @@
+<!doctype html>
+<html lang="zh-CN" data-widget-surface="telemetry">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <title>今日壁纸 · 工作台卡片</title>
+  <style>
+    :root {
+      --ww-line: color-mix(in srgb, var(--c-on-dark, Canvas) 14%, transparent);
+      --ww-line-soft: color-mix(in srgb, var(--c-on-dark, Canvas) 8%, transparent);
+      --ww-display: var(--ut-font-display, Georgia, "Songti SC", serif);
+      --ww-sans: var(--ut-font-sans, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif);
+      --ww-mono: var(--ut-font-mono, "Cascadia Mono", Consolas, ui-monospace, monospace);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: var(--ww-sans);
+      color: var(--c-on-dark, Canvas);
+      background: transparent;
+      overflow: hidden;
+    }
+    button { font: inherit; color: inherit; cursor: pointer; }
+    img { max-width: 100%; }
+
+    [data-dashboard-widget] {
+      position: relative;
+      display: flex;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+      border: 1px solid var(--ww-line-soft);
+      border-radius: var(--ut-radius-lg, 16px);
+      background: var(--c-surface-dark, CanvasText);
+      color: var(--c-on-dark, Canvas);
+      isolation: isolate;
+    }
+
+    .ww-art {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: var(--c-surface-dark-soft, CanvasText);
+    }
+
+    .ww-art img {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .ww-art img[hidden] { display: none; }
+
+    .ww-art-fallback {
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(ellipse at 18% 14%, color-mix(in srgb, var(--c-primary, AccentColor) 54%, transparent) 0%, transparent 46%),
+        radial-gradient(ellipse at 84% 82%, color-mix(in srgb, var(--c-accent-teal, color-mix(in srgb, Canvas 28%, transparent)) 42%, transparent) 0%, transparent 54%),
+        linear-gradient(155deg,
+          color-mix(in srgb, var(--c-surface-dark, CanvasText) 58%, var(--c-primary, AccentColor) 42%),
+          color-mix(in srgb, var(--c-surface-dark, CanvasText) 90%, Canvas 10%));
+      filter: saturate(.9) hue-rotate(calc(var(--art-seed, 0) * 22deg));
+    }
+
+    .ww-art-fallback::before {
+      content: "";
+      position: absolute;
+      left: -8%;
+      right: -8%;
+      bottom: -34%;
+      height: 72%;
+      border-radius: 52% 52% 0 0;
+      background: linear-gradient(180deg,
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 20%, transparent),
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 76%, transparent));
+      transform: rotate(calc((var(--art-seed, 0) - 3) * 2deg));
+    }
+
+    .ww-art-fallback::after {
+      content: "";
+      position: absolute;
+      top: 16%;
+      right: 16%;
+      width: 16%;
+      aspect-ratio: 1;
+      border-radius: 999px;
+      background: color-mix(in srgb, Canvas 58%, transparent);
+      box-shadow: 0 0 0 10px color-mix(in srgb, Canvas 10%, transparent);
+      opacity: .7;
+    }
+
+    .ww-scrim {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      pointer-events: none;
+      background: linear-gradient(180deg,
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 2%, transparent) 0%,
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 34%, transparent) 48%,
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 88%, transparent) 100%);
+    }
+
+    .ww-body {
+      position: relative;
+      z-index: 4;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .ww-eyebrow {
+      margin: 0;
+      font-family: var(--ww-mono);
+      font-size: 8.5px;
+      line-height: 1.2;
+      letter-spacing: .16em;
+      text-transform: uppercase;
+      color: var(--c-on-dark-soft, GrayText);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ww-title {
+      margin: 0;
+      font-family: var(--ww-display);
+      font-weight: 500;
+      letter-spacing: -.01em;
+      color: var(--c-on-dark, Canvas);
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow-wrap: anywhere;
+    }
+
+    .ww-meta {
+      margin: 0;
+      color: var(--c-on-dark-soft, GrayText);
+      font-size: 10px;
+      line-height: 1.35;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ww-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+      min-width: 0;
+    }
+
+    .ww-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-width: 0;
+      padding: 6px 10px;
+      border: 1px solid var(--ww-line);
+      border-radius: var(--ut-radius-sm, 6px);
+      background: color-mix(in srgb, var(--c-surface-dark, CanvasText) 32%, transparent);
+      color: var(--c-on-dark, Canvas);
+      font-size: 10px;
+      line-height: 1.2;
+      white-space: nowrap;
+      backdrop-filter: blur(8px);
+      transition: background-color .16s ease, border-color .16s ease;
+    }
+    .ww-btn:hover { background: color-mix(in srgb, var(--c-on-dark, Canvas) 12%, transparent); border-color: color-mix(in srgb, var(--c-on-dark, Canvas) 28%, transparent); }
+    .ww-btn svg { width: 12px; height: 12px; flex: 0 0 auto; }
+    .ww-btn--primary {
+      background: var(--c-primary, AccentColor);
+      border-color: transparent;
+      color: var(--c-on-primary, Canvas);
+    }
+    .ww-btn--primary:hover { background: var(--c-primary-active, AccentColor); }
+    .ww-btn[aria-pressed="true"] { color: var(--c-primary, AccentColor); border-color: color-mix(in srgb, var(--c-primary, AccentColor) 46%, transparent); }
+    .ww-btn[aria-pressed="true"] svg { fill: currentColor; }
+
+    /* ---------- 2x1：左图右信息 ---------- */
+    [data-size="2x1"] .ww-art { width: 58%; right: auto; }
+    [data-size="2x1"] .ww-scrim {
+      background: linear-gradient(90deg,
+        transparent 0%,
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 12%, transparent) 44%,
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 96%, transparent) 62%);
+    }
+    [data-size="2x1"] .ww-body {
+      margin-left: auto;
+      width: 46%;
+      height: 100%;
+      padding: 14px 14px 12px;
+      justify-content: center;
+      gap: 4px;
+      background: linear-gradient(90deg,
+        transparent,
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 52%, transparent) 16%);
+    }
+    [data-size="2x1"] .ww-title { font-size: clamp(15px, 1.5vw, 20px); line-height: 1.22; }
+    [data-size="2x1"] .ww-meta { font-size: 9.5px; margin-top: 1px; }
+    [data-size="2x1"] .ww-actions { margin-top: 9px; }
+    [data-size="2x1"] .ww-btn .ww-label--long { display: none; }
+
+    /* ---------- 2x2：完整画框 + 摄影信息 + 三联操作 ---------- */
+    [data-size="2x2"] .ww-art { height: 64%; bottom: auto; }
+    [data-size="2x2"] .ww-scrim {
+      background: linear-gradient(180deg,
+        transparent 0%,
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 10%, transparent) 34%,
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 96%, transparent) 66%);
+    }
+    [data-size="2x2"] .ww-body {
+      margin-top: auto;
+      width: 100%;
+      height: auto;
+      max-height: 46%;
+      padding: 10px 16px 14px;
+      gap: 3px;
+      justify-content: flex-end;
+    }
+    [data-size="2x2"] .ww-title { font-size: clamp(18px, 2vw, 24px); line-height: 1.18; }
+    [data-size="2x2"] .ww-actions { margin-top: 7px; }
+    [data-size="2x2"] .ww-btn { flex: 1 1 0; font-size: 10.5px; padding: 7px 8px; }
+
+    /* ---------- 1x1：全幅画框 + 标题 + 右下换一张 ---------- */
+    [data-size="1x1"] .ww-art { inset: 0; }
+    [data-size="1x1"] .ww-scrim {
+      background: linear-gradient(180deg,
+        transparent 34%,
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 26%, transparent) 62%,
+        color-mix(in srgb, var(--c-surface-dark, CanvasText) 90%, transparent) 100%);
+    }
+    [data-size="1x1"] .ww-body {
+      margin-top: auto;
+      width: 100%;
+      padding: 10px 12px 11px;
+      gap: 2px;
+    }
+    [data-size="1x1"] .ww-eyebrow { display: none; }
+    [data-size="1x1"] .ww-title { font-size: clamp(14px, 1.35vw, 18px); line-height: 1.18; -webkit-line-clamp: 1; max-width: calc(100% - 46px); }
+    [data-size="1x1"] .ww-meta { display: none; }
+    [data-size="1x1"] .ww-actions {
+      position: absolute;
+      right: 10px;
+      bottom: 10px;
+      margin: 0;
+      z-index: 5;
+    }
+    [data-size="1x1"] .ww-actions .ww-btn { display: none; }
+    [data-size="1x1"] .ww-actions #ww-next {
+      display: inline-flex;
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--c-surface-dark, CanvasText) 58%, transparent);
+    }
+    [data-size="1x1"] .ww-actions #ww-next .ww-label { display: none; }
+
+    @media (hover: none) {
+      .ww-btn { background: color-mix(in srgb, var(--c-surface-dark, CanvasText) 46%, transparent); }
+    }
+  </style>
+</head>
+<body>
+  <main data-dashboard-widget data-testid="wallpaper-widget" data-size="2x1" data-plugin-id="useful.wallpaper" data-widget-id="daily-wallpaper">
+    <div class="ww-art" aria-hidden="true">
+      <div class="ww-art-fallback" id="ww-art"></div>
+      <img id="ww-image" data-testid="wallpaper-widget-image" alt="" referrerpolicy="no-referrer" hidden />
+    </div>
+    <div class="ww-scrim" aria-hidden="true"></div>
+    <div class="ww-body">
+      <p class="ww-eyebrow">TODAY'S WALLPAPER · 今日壁纸</p>
+      <h2 class="ww-title" id="ww-title" data-testid="wallpaper-widget-title">正在载入今日壁纸…</h2>
+      <p class="ww-meta" id="ww-meta">Bing 每日 · 3840 × 2160</p>
+      <div class="ww-actions">
+        <button class="ww-btn" id="ww-next" type="button" data-testid="wallpaper-widget-next" aria-label="换一张壁纸">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v6h6"/><path d="M20 20v-6h-6"/><path d="M5.3 15a8 8 0 0 0 13.3 3M18.7 9A8 8 0 0 0 5.4 6"/></svg>
+          <span class="ww-label">换一张</span>
+        </button>
+        <button class="ww-btn ww-btn--primary" id="ww-apply" type="button" data-testid="wallpaper-widget-apply">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4"/></svg>
+          <span class="ww-label ww-label--long">设为桌面</span>
+        </button>
+        <button class="ww-btn" id="ww-favorite" type="button" data-testid="wallpaper-widget-favorite" aria-pressed="false" aria-label="收藏当前壁纸">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21.2l7.8-7.7 1.1-1.1a5.5 5.5 0 0 0-.1-7.8z"/></svg>
+          <span class="ww-label">收藏</span>
+        </button>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      'use strict'
+
+      var root = document.querySelector('[data-dashboard-widget]')
+      var titleEl = document.getElementById('ww-title')
+      var metaEl = document.getElementById('ww-meta')
+      var imageEl = document.getElementById('ww-image')
+      var artEl = document.getElementById('ww-art')
+      var favoriteEl = document.getElementById('ww-favorite')
+
+      function host() { return window.usefulTool || {} }
+      function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms) }) }
+
+      var DEMO = [
+        { id: 'widget-demo-1', title: '晨雾中的镜湖', author: 'Michael Buillerey', resolution: '3840 × 2160', art: 0 },
+        { id: 'widget-demo-2', title: '海岸线以北', author: 'David Clapp', resolution: '3840 × 2160', art: 2 },
+        { id: 'widget-demo-3', title: '雪岭初光', author: 'Aaron Reed', resolution: '3840 × 2160', art: 4 },
+        { id: 'widget-demo-4', title: '峡谷暮色', author: 'Tom Mackie', resolution: '3840 × 2160', art: 6 },
+        { id: 'widget-demo-5', title: '森林来信', author: 'Kent Shiraishi', resolution: '3840 × 2160', art: 1 },
+        { id: 'widget-demo-6', title: '城市蓝调', author: 'Ryoichi Tanaka', resolution: '3840 × 2160', art: 5 }
+      ]
+
+      function buildArtDataUrl(seed) {
+        var styles = window.getComputedStyle(document.documentElement)
+        function read(name, fallback) {
+          var value = styles.getPropertyValue(name).trim()
+          return value || fallback
+        }
+        var primary = read('--c-primary', '#8a8a8a')
+        var teal = read('--c-accent-teal', '#9a9a9a')
+        var dark = read('--c-surface-dark', '#3a3a3a')
+        var light = read('--c-on-dark', '#e6e6e6')
+        var offset = Number(seed) || 0
+        var sunX = 460 + offset * 16
+        var sunY = 96 + (offset % 3) * 24
+        var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640">' +
+          '<defs>' +
+          '<linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">' +
+          '<stop offset="0" stop-color="' + dark + '"/>' +
+          '<stop offset="0.7" stop-color="' + primary + '"/>' +
+          '<stop offset="1" stop-color="' + teal + '"/>' +
+          '</linearGradient>' +
+          '<linearGradient id="hill" x1="0" y1="0" x2="0" y2="1">' +
+          '<stop offset="0" stop-color="' + dark + '" stop-opacity="0.12"/>' +
+          '<stop offset="1" stop-color="' + dark + '" stop-opacity="0.94"/>' +
+          '</linearGradient>' +
+          '</defs>' +
+          '<rect width="640" height="640" fill="url(#sky)"/>' +
+          '<circle cx="' + sunX + '" cy="' + sunY + '" r="40" fill="' + light + '" opacity="0.7"/>' +
+          '<path d="M0 430 Q 150 310 320 424 T 640 386 V640 H0 Z" fill="' + dark + '" opacity="0.32"/>' +
+          '<path d="M0 500 Q 180 400 360 506 T 640 472 V640 H0 Z" fill="url(#hill)"/>' +
+          '</svg>'
+        return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)
+      }
+
+      var state = {
+        size: '2x1',
+        item: null,
+        favorite: false,
+        visible: true,
+        timer: null
+      }
+
+      function querySize() {
+        try {
+          var params = new URLSearchParams(window.location.search)
+          var size = params.get('size')
+          if (['1x1', '2x1', '2x2'].indexOf(size) >= 0) return size
+        } catch (err) { /* URLSearchParams 不可用时忽略 */ }
+        return ''
+      }
+
+      function normalizeItem(raw) {
+        if (!raw) return null
+        return {
+          id: String(raw.id || ''),
+          title: String(raw.title || '今日壁纸'),
+          thumbUrl: String(raw.thumbUrl || raw.fullUrl || ''),
+          fullUrl: String(raw.fullUrl || ''),
+          localPath: String(raw.localPath || ''),
+          author: String(raw.author || ''),
+          resolution: String(raw.resolution || (raw.width && raw.height ? raw.width + 'x' + raw.height : '')),
+          providerId: String(raw.providerId || 'bing'),
+          source: String(raw.source || 'Bing 每日'),
+          art: Number(raw.art) || 0
+        }
+      }
+
+      function demoItem() {
+        var item = DEMO[Math.floor(Math.random() * DEMO.length)]
+        var normalized = normalizeItem(item)
+        normalized.thumbUrl = buildArtDataUrl(item.art)
+        return normalized
+      }
+
+      async function kvGet(key, fallback) {
+        try {
+          if (host().storage && host().storage.kv && typeof host().storage.kv.get === 'function') {
+            var raw = await host().storage.kv.get(key)
+            if (raw === undefined || raw === null || raw === '') return fallback
+            if (typeof raw === 'string') {
+              try { return JSON.parse(raw) } catch (err) { return raw }
+            }
+            return raw
+          }
+        } catch (err) { /* fallback */ }
+        try {
+          var local = window.localStorage.getItem('ut.wallpaper.' + key)
+          return local == null ? fallback : JSON.parse(local)
+        } catch (err) { return fallback }
+      }
+
+      async function kvSet(key, value) {
+        try {
+          if (host().storage && host().storage.kv && typeof host().storage.kv.set === 'function') {
+            await host().storage.kv.set(key, value)
+            return
+          }
+        } catch (err) { /* fallback */ }
+        try { window.localStorage.setItem('ut.wallpaper.' + key, JSON.stringify(value)) } catch (err) { /* ignore */ }
+      }
+
+      function applySize(size) {
+        if (['1x1', '2x1', '2x2'].indexOf(size) < 0) return
+        state.size = size
+        root.dataset.size = size
+      }
+
+      function render() {
+        var item = state.item || demoItem()
+        state.item = item
+        titleEl.textContent = item.title
+        metaEl.textContent = (item.author ? item.author + ' · ' : '') + (item.resolution ? String(item.resolution).replace(/x/i, ' × ') : '今日精选')
+        artEl.style.setProperty('--art-seed', String(item.art || 2))
+        if (item.thumbUrl) {
+          if (imageEl.dataset.src !== item.thumbUrl) {
+            imageEl.dataset.src = item.thumbUrl
+            imageEl.src = item.thumbUrl
+          }
+          imageEl.hidden = false
+        } else {
+          imageEl.hidden = true
+          imageEl.removeAttribute('src')
+          imageEl.removeAttribute('data-src')
+        }
+        imageEl.onerror = function () { imageEl.hidden = true }
+        favoriteEl.setAttribute('aria-pressed', state.favorite ? 'true' : 'false')
+        favoriteEl.setAttribute('aria-label', state.favorite ? '取消收藏当前壁纸' : '收藏当前壁纸')
+      }
+
+      async function loadCurrent() {
+        var current = normalizeItem(await kvGet('wallpaper.current', null))
+        var history = await kvGet('wallpaper.history', [])
+        if (!current && Array.isArray(history) && history.length) {
+          var entry = history[0]
+          current = normalizeItem(entry && entry.item ? entry.item : entry)
+        }
+        state.item = current || demoItem()
+        var favorites = await kvGet('wallpaper.favorites', [])
+        state.favorite = Array.isArray(favorites) && favorites.some(function (entry) {
+          var item = entry && entry.item ? entry.item : entry
+          return item && item.id === state.item.id
+        })
+        render()
+      }
+
+      function snapshot() {
+        var item = state.item || demoItem()
+        return {
+          size: state.size,
+          item: {
+            id: item.id,
+            title: item.title,
+            thumbUrl: item.thumbUrl,
+            author: item.author,
+            resolution: item.resolution,
+            providerId: item.providerId,
+            source: item.source
+          },
+          favorite: state.favorite,
+          updatedAt: Date.now()
+        }
+      }
+
+      function emit() {
+        try {
+          if (host().widget && typeof host().widget.emitState === 'function') host().widget.emitState(snapshot())
+        } catch (err) { /* ignore */ }
+        window.dispatchEvent(new CustomEvent('useful-tool://widget-state', { detail: snapshot() }))
+      }
+
+      async function obtainPath(item) {
+        if (item.localPath) return item.localPath
+        if (!(host().http && typeof host().http.downloadToCache === 'function')) throw new Error('宿主未提供 http.downloadToCache')
+        if (!item.fullUrl) throw new Error('当前壁纸没有可下载的原图')
+        var safeId = String(item.id || 'wallpaper').replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 120)
+        var filename = 'wallpaper-widget-' + safeId + '.jpg'
+        var result = await host().http.downloadToCache({
+          url: item.fullUrl,
+          method: 'GET',
+          headers: { 'x-filename': filename },
+          kind: 'wallpaper',
+          filename: filename
+        })
+        if (typeof result === 'string') return result
+        if (result && (result.path || result.filePath || result.cachePath)) return result.path || result.filePath || result.cachePath
+        throw new Error('缓存下载未返回路径')
+      }
+
+      async function handleNext() {
+        var current = state.item
+        var pool = DEMO.filter(function (item) { return !current || item.id !== current.id })
+        var next = normalizeItem(pool[Math.floor(Math.random() * pool.length)])
+        state.item = next
+        state.favorite = false
+        render()
+        await kvSet('wallpaper.current', next)
+        emit()
+      }
+
+      async function handleApply() {
+        var item = state.item
+        if (!item) return
+        try {
+          if (!(host().wallpaper && typeof host().wallpaper.setDesktop === 'function') || !host().http) {
+            await sleep(320)
+          } else {
+            var path = await obtainPath(item)
+            await host().wallpaper.setDesktop({ path: path, mode: 'fill' })
+          }
+          var history = await kvGet('wallpaper.history', [])
+          var nextHistory = [{ item: item, at: Date.now(), action: 'apply' }]
+            .concat(Array.isArray(history) ? history.filter(function (entry) { var it = entry && entry.item ? entry.item : entry; return it && it.id !== item.id }) : [])
+            .slice(0, 48)
+          await kvSet('wallpaper.history', nextHistory)
+          await kvSet('wallpaper.current', item)
+          emit()
+        } catch (err) {
+          // 卡片不弹阻塞式错误条；失败时保持当前画面并交给宿主日志
+          if (host().tray && typeof host().tray.notify === 'function') {
+            try { await host().tray.notify({ title: '今日壁纸', body: '设置桌面失败：' + (err && err.message ? err.message : String(err)) }) } catch (notifyErr) { /* ignore */ }
+          }
+        }
+      }
+
+      async function handleFavorite() {
+        var item = state.item
+        if (!item) return
+        var favorites = await kvGet('wallpaper.favorites', [])
+        if (!Array.isArray(favorites)) favorites = []
+        var exists = favorites.some(function (entry) { var it = entry && entry.item ? entry.item : entry; return it && it.id === item.id })
+        if (exists) {
+          favorites = favorites.filter(function (entry) { var it = entry && entry.item ? entry.item : entry; return !(it && it.id === item.id) })
+        } else {
+          favorites = [{ item: item, at: Date.now() }].concat(favorites)
+        }
+        await kvSet('wallpaper.favorites', favorites)
+        state.favorite = !exists
+        render()
+        emit()
+      }
+
+      var contract = {
+        getSnapshot: function () { return snapshot() },
+        onAction: async function (actionId) {
+          if (actionId === 'next-wallpaper') return handleNext()
+          if (actionId === 'apply-desktop') return handleApply()
+          if (actionId === 'toggle-favorite') return handleFavorite()
+          return null
+        },
+        onResize: function (size) { applySize(size) },
+        onVisibilityChange: function (active) {
+          state.visible = !!active
+          if (!active) {
+            if (state.timer) { clearInterval(state.timer); state.timer = null }
+            return
+          }
+          loadCurrent().then(emit)
+        }
+      }
+
+      function handleVisibilityChange(active) {
+        state.visible = !!active
+        if (!active) {
+          if (state.timer) { clearInterval(state.timer); state.timer = null }
+          return
+        }
+        loadCurrent().then(emit)
+      }
+
+      contract.onVisibilityChange = handleVisibilityChange
+
+      window.__USEFUL_TOOL_WIDGET_CONTRACT__ = contract
+      window.usefulToolWidgetContract = contract
+      try {
+        if (host().widget && typeof host().widget.registerContract === 'function') host().widget.registerContract(contract)
+      } catch (err) { /* ignore */ }
+      try {
+        if (typeof host().onVisibilityChange === 'function') host().onVisibilityChange(handleVisibilityChange)
+      } catch (err) { /* ignore */ }
+
+      window.addEventListener('message', function (event) {
+        var data = event && event.data
+        if (!data || typeof data !== 'object') return
+        if (data.type === 'useful-tool:widget:get-snapshot' || data.type === 'useful-tool://widget-get-snapshot') {
+          var response = { type: 'useful-tool:widget-snapshot', requestId: data.requestId || null, state: snapshot() }
+          try { if (event.source && event.source.postMessage) event.source.postMessage(response, '*') } catch (err) { /* ignore */ }
+        }
+        if (data.type === 'useful-tool:widget:action' || data.type === 'useful-tool://widget-action') {
+          contract.onAction(data.actionId, data.payload)
+        }
+        if (data.type === 'theme' || data.type === 'useful-tool:theme' || data.type === 'useful-tool://theme-changed') {
+          var theme = data.theme || (data.payload && data.payload.theme)
+          if (theme === 'dark' || theme === 'light') document.documentElement.setAttribute('data-theme', theme)
+        }
+      })
+
+      window.addEventListener('useful-tool://theme-changed', function (event) {
+        var theme = event.detail && event.detail.theme
+        if (theme === 'dark' || theme === 'light') document.documentElement.setAttribute('data-theme', theme)
+      })
+
+      document.getElementById('ww-next').addEventListener('click', handleNext)
+      document.getElementById('ww-apply').addEventListener('click', handleApply)
+      document.getElementById('ww-favorite').addEventListener('click', handleFavorite)
+
+      function init() {
+        var fromQuery = querySize()
+        var fromHost = ''
+        try {
+          if (host().widget && typeof host().widget.getSize === 'function') fromHost = host().widget.getSize()
+        } catch (err) { /* ignore */ }
+        applySize(fromQuery || fromHost || root.dataset.size || '2x1')
+        try {
+          if (host().widget && typeof host().widget.onSizeChange === 'function') host().widget.onSizeChange(function (size) { applySize(size) })
+        } catch (err) { /* ignore */ }
+        loadCurrent().then(function () { render(); emit() })
+      }
+
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init)
+      else init()
+    })()
+  </script>
+</body>
+</html>
