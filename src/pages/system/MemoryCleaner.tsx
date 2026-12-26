@@ -807,8 +807,8 @@ export function MemoryCleaner() {
         </p>
       </Card>
 
-      <section className="mt-4 grid grid-cols-12 gap-4" aria-label="释放明细与原理">
-        <Card className="col-span-8 flex flex-col p-6">
+      <section data-testid="memory-lower-section" className="mt-4 grid grid-cols-1 gap-4 [@container_main_(min-width:820px)]:grid-cols-12" aria-label="释放明细与原理">
+        <Card data-testid="memory-release-detail-card" className="col-span-1 flex min-w-0 flex-col p-6 [@container_main_(min-width:820px)]:col-span-8">
           <SectionHeading
             title="释放明细"
             description={
@@ -819,7 +819,7 @@ export function MemoryCleaner() {
                   : `本次预计可回收 ${reclaimLabel} · 按来源拆分为 ${selectedCount} 类`
             }
             action={
-              <span className="ut-tnum type-title-sm text-ink">
+              <span className="ut-tnum shrink-0 whitespace-nowrap type-title-sm text-ink">
                 合计 {isTauri() && !liveResult ? '—' : displayFreedLabel}
               </span>
             }
@@ -837,7 +837,7 @@ export function MemoryCleaner() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline justify-between gap-2">
                         <span className="type-title-sm text-ink">{area.label}</span>
-                        <span className="ut-tnum type-title-sm text-ink">{formatGb(b.gb)}</span>
+                        <span data-testid={`memory-breakdown-amount-${b.id}`} className="ut-tnum shrink-0 whitespace-nowrap type-title-sm text-ink">{formatGb(b.gb)}</span>
                       </div>
                       <Progress className="mt-1.5" value={b.pct} tone={b.tone} height={5} />
                     </div>
@@ -869,10 +869,10 @@ export function MemoryCleaner() {
           </div>
         </Card>
 
-        <div className="col-span-4 flex flex-col">
+        <div data-testid="memory-principle-card" className="col-span-1 flex min-w-0 flex-col [@container_main_(min-width:820px)]:col-span-4">
           <SectionHeading title="原理说明" description="Win32 API / EmptyWorkingSet" />
-          <TerminalWindow className="flex-1" title="memory-cleaner · win32">
-            <div className="space-y-2 text-[12px] leading-[1.5]">
+          <TerminalWindow className="min-w-0 flex-1" title="memory-cleaner · win32">
+            <div data-testid="memory-principle-code" className="min-w-0 space-y-2 overflow-x-auto text-[12px] leading-[1.5] [&>div]:whitespace-nowrap">
               <div className="text-on-dark-soft">// 对每个可访问进程执行</div>
               <div>
                 <span className="text-accent-teal">OpenProcess</span>

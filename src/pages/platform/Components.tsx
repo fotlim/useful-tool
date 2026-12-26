@@ -378,7 +378,7 @@ const ComponentRow = memo(function ComponentRow({
   const renderOwner = (compact: boolean) => (
     <div
       data-testid={`component-owner${compact ? '-compact' : ''}-${c.id}`}
-      className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] leading-[1.5]"
+      className="mt-1 flex flex-wrap items-center gap-2 text-[11.5px] leading-[1.5]"
     >
       {owner.kind === 'core' ? (
         <Badge tone="outline">核心自带</Badge>
@@ -549,7 +549,7 @@ const ComponentRow = memo(function ComponentRow({
       {/* 窄容器：流式卡片行 */}
       <div className="flex flex-col gap-3 [@container_main_(min-width:760px)]:hidden">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-1 items-start gap-3">
+          <div data-testid={`component-info-compact-${c.id}`} className="flex min-w-[300px] flex-1 items-start gap-3">
             <IconTile tone={c.running ? 'strong' : 'card'}>
               <Icon className="h-[18px] w-[18px]" strokeWidth={1.7} />
             </IconTile>
