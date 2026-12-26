@@ -6,6 +6,7 @@
 //! and returns a clear Chinese error when Windows policy blocks it.
 
 use crate::app_state::AppState;
+use crate::image_utils;
 use crate::plugin_host::{ensure_plugin_permission, plugin_for_host};
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
@@ -93,28 +94,42 @@ fn image_ready_for_windows(
     plugin_id: &str,
     source: &Path,
 ) -> Result<(PathBuf, bool), String> {
-    let extension = source
+    let bytes = std::fs::read(source).map_err(|error| format!("E_INVALID_IMAGE: {error}"))?;
+    let format = image_utils::detect_format(&bytes).ok_or_else(|| {
+        "E_INVALID_IMAGE: 无法识别图片格式（仅支持 PNG / JPEG / WebP / BMP）".to_string()
+    })?;
+    let actual_extension = image_utils::extension_for_format(format)
+        .ok_or_else(|| "E_INVALID_IMAGE: 不支持的图片格式".to_string())?;
+    let source_extension = source
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if extension != "webp" {
-        image::open(source).map_err(|error| format!("E_INVALID_IMAGE: {error}"))?;
-        return Ok((source.to_path_buf(), false));
-    }
-    let image = image::open(source).map_err(|error| format!("E_INVALID_IMAGE: {error}"))?;
     let cache = data_dir.join("plugin-cache").join(plugin_id);
     std::fs::create_dir_all(&cache).map_err(|error| format!("create cache: {error}"))?;
     let stem = source
         .file_stem()
         .and_then(|value| value.to_str())
         .unwrap_or("wallpaper");
-    let target = cache.join(format!("{stem}-converted.png"));
-    image
-        .save_with_format(&target, image::ImageFormat::Png)
-        .map_err(|error| format!("convert webp to png: {error}"))?;
+    if actual_extension == "webp" || source_extension != actual_extension {
+        if actual_extension == "webp" {
+            let image = image_utils::decode_image(source)?;
+            let target = cache.join(format!("{stem}-converted.png"));
+            image_utils::save_png(&image, &target)?;
+            return Ok((target, true));
+        }
+        // PNG bytes stored as .jpg (or any other mismatch): keep the original bytes,
+        // but expose them through a cache path with the real extension.
+        let target = cache.join(format!("{stem}.{actual_extension}"));
+        if target != source {
+            std::fs::copy(source, &target).map_err(|error| format!("cache image copy: {error}"))?;
+        }
+        return Ok((target, true));
+    }
+    // Verify decodability with the magic-byte reader even when extensions agree.
+    image_utils::decode_image(source)?;
     let _ = config;
-    Ok((target, true))
+    Ok((source.to_path_buf(), false))
 }
 
 #[cfg(windows)]
@@ -376,6 +391,33 @@ mod tests {
             .unwrap_err(),
             "E_PATH_NOT_AUTHORIZED: 只允许使用插件缓存或用户授权目录内的图片"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn png_bytes_named_fake_jpg_are_detected_and_rehomed_to_png() {
+        let root = temp_dir("magic");
+        let cache = root.join("plugin-cache/useful.wallpaper");
+        std::fs::create_dir_all(&cache).unwrap();
+        let fake = cache.join("fake.jpg");
+        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([204, 120, 92, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&fake, bytes.into_inner()).unwrap();
+        let config = AppConfig::default();
+        let source = safe_image_path(&config, &root, "useful.wallpaper", fake.to_str().unwrap())
+            .expect("fake jpg must pass extension/path precheck");
+        let (prepared, converted) =
+            image_ready_for_windows(&config, &root, "useful.wallpaper", &source)
+                .expect("PNG magic bytes must decode despite .jpg extension");
+        assert!(converted);
+        assert_eq!(
+            prepared.extension().and_then(|value| value.to_str()),
+            Some("png")
+        );
+        assert!(prepared.is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

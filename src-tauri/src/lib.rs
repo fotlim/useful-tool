@@ -13,6 +13,7 @@ pub mod converter;
 pub mod diagnostics;
 pub mod downloader;
 pub mod helper_client;
+pub mod image_utils;
 pub mod logger;
 pub mod logs;
 pub mod memory;

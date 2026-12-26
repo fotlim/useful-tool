@@ -260,8 +260,17 @@ pub fn install_local_plugin_files(
 
     let plugin_id = prepared.plugin.id.clone();
     let target = data_dir.join("plugins").join(&plugin_id);
-    if target.exists() {
-        return Err(format!("E_PLUGIN_ALREADY_INSTALLED: {plugin_id}"));
+    if target.exists() && !target.is_dir() {
+        return Err(format!("E_PLUGIN_TARGET_INVALID: {plugin_id}"));
+    }
+    if target.is_dir() {
+        let source_canonical = fs::canonicalize(&prepared.source_dir)
+            .map_err(|error| format!("canonical source: {error}"))?;
+        let target_canonical =
+            fs::canonicalize(&target).map_err(|error| format!("canonical target: {error}"))?;
+        if source_canonical == target_canonical {
+            return Err("E_PLUGIN_SOURCE_IS_TARGET: 不能从已安装目录覆盖自身".into());
+        }
     }
     let staging = data_dir
         .join("plugins")
@@ -269,7 +278,19 @@ pub fn install_local_plugin_files(
     fs::create_dir_all(staging.parent().unwrap_or(Path::new(".")))
         .map_err(|e| format!("create plugins root: {e}"))?;
     copy_dir_safe(&prepared.source_dir, &staging)?;
-    fs::rename(&staging, &target).map_err(|e| format!("activate plugin dir: {e}"))?;
+    if target.is_dir() {
+        let backup = data_dir
+            .join("plugins")
+            .join(format!(".backup-{}", Uuid::new_v4()));
+        fs::rename(&target, &backup).map_err(|e| format!("backup old plugin dir: {e}"))?;
+        if let Err(error) = fs::rename(&staging, &target) {
+            let _ = fs::rename(&backup, &target);
+            return Err(format!("activate updated plugin dir: {error}"));
+        }
+        let _ = fs::remove_dir_all(&backup);
+    } else {
+        fs::rename(&staging, &target).map_err(|e| format!("activate plugin dir: {e}"))?;
+    }
     let grant = PluginGrant {
         granted_permissions: prepared.manifest.permissions.clone(),
         manifest_sha256: prepared.manifest_sha256.clone(),
@@ -603,6 +624,45 @@ mod tests {
         assert!(data_dir
             .join("plugins/useful.wallpaper/ui/index.html")
             .is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_core_overwrites_same_id_and_refreshes_manifest_sha() {
+        let root = temp_root("install-update");
+        let source = write_plugin_dir(&root);
+        let data_dir = root.join("data");
+        let permissions = vec![
+            "system.wallpaper".to_string(),
+            "http.proxy".to_string(),
+            "storage.kv".to_string(),
+        ];
+        let (_, first_grant) =
+            install_local_plugin_files(&data_dir, &source, &permissions, "permissive").unwrap();
+        std::fs::write(
+            source.join("ui/index.html"),
+            "<html><body>wallpaper v2</body></html>",
+        )
+        .unwrap();
+        let manifest_path = source.join(MANIFEST_FILE);
+        let manifest = std::fs::read_to_string(&manifest_path)
+            .unwrap()
+            .replace("\"version\": \"1.0.0\"", "\"version\": \"1.0.1\"");
+        std::fs::write(&manifest_path, manifest).unwrap();
+        let (plugin, second_grant) =
+            install_local_plugin_files(&data_dir, &source, &permissions, "permissive").unwrap();
+        assert_eq!(plugin.id, "useful.wallpaper");
+        assert_ne!(first_grant.manifest_sha256, second_grant.manifest_sha256);
+        let installed =
+            std::fs::read_to_string(data_dir.join("plugins/useful.wallpaper/ui/index.html"))
+                .unwrap();
+        assert!(installed.contains("wallpaper v2"));
+        let backups = fs::read_dir(data_dir.join("plugins"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".backup-"))
+            .count();
+        assert_eq!(backups, 0);
         let _ = fs::remove_dir_all(&root);
     }
 

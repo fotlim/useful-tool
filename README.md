@@ -206,6 +206,8 @@
 | 受限 Host SDK | `src-tauri/src/plugin_host.rs` · `wallpaper_host.rs` · `LocalPluginHost.tsx` | `http.proxy` 初始 URL + 每跳重定向白名单、15s/30s 超时、文本 4MiB / 图片 25MiB 上限与审计；`system.wallpaper` 桌面 HKCU+SystemParametersInfoW、WebP 自动转 PNG、锁屏 WinRT 优先且失败给出中文提示，全程普通用户；`storage.kv` / `dialog` / 受控图片目录 / `tray.notify` / 主题 Token / `widget.*` 全部经 sandbox iframe `postMessage` 桥，不暴露原始 Tauri 全局。 |
 | 今日壁纸 | `plugins-packages/wallpaper/` | 独立包（非 `plugins-builtin`）：Bing 每日 / Wallhaven 精选 / 本地画册三 Provider + 自定义 JSON 源预留；Editorial Minimalism 主页面与 Bento `1x1/2x1/2x2` 卡片；托盘「换一张壁纸」「每日自动换壁纸」；`PROVIDERS.md` 统一 `WallpaperProvider` / `ProviderRegistry` 接口。 |
 
+**Phase 2D-1.1 壁纸终版热修**：图片统一按文件头魔数识别（PNG/JPEG/WebP/BMP），PNG 字节误存为 `.jpg` 时自动落到真实 `.png` 缓存路径；`http.downloadToCache` 按真实图片格式落盘；同 ID 本地插件支持安全覆盖更新；宿主新增 `src/styles/ut-plugin-base.css` 自动注入所有外部插件 iframe，统一 PageHeader / 按钮 / Tabs / 输入框 / Card 的 Editorial 组件语义；今日壁纸主页面已按 65%:35% 首屏双栏、380px 预览限高与暖炭信息栏重排。
+
 **本地插件两步安装体验**
 
 ```powershell

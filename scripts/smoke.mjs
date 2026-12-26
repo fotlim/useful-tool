@@ -1914,6 +1914,9 @@ await test('760×720 OpenList 服务卡状态/版本与右侧操作按钮零相�
 
 console.log('\n[13.6] 外部本地插件全闭环')
 await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 三视口 → Bento 三尺寸 → 卸载', async () => {
+  assert.ok(WALLPAPER_UI_HTML.includes('_UHD.jpg'), 'Bing Provider 应使用 _UHD.jpg 原图')
+  assert.equal(WALLPAPER_UI_HTML.includes('_3840x2160.jpg'), false, 'Bing Provider 不应拼接 3840x2160')
+  assert.ok(WALLPAPER_UI_HTML.includes('extensionFromMime'), 'Wallhaven 资源扩展名应支持 file_type/mime')
   await page.setViewportSize({ width: 1440, height: 900 })
   await go('plugins')
   await page.evaluate(({ uiHtml, widgetHtml }) => {
@@ -1982,11 +1985,51 @@ await test('插件中心安装 useful.wallpaper → 权限确认 → 侧栏 → 
     }))
     assert.equal(layout.docOverflow, true, `今日壁纸 iframe 横向溢出 @${width}`)
     assert.equal(layout.pageVisible, true, `今日壁纸页面未渲染 @${width}`)
+    if (width === 1440) {
+      const outer = await page.locator('[data-testid="local-plugin-view"]').evaluate((element) => {
+        const style = getComputedStyle(element)
+        return { borderWidth: style.borderTopWidth, borderRadius: style.borderRadius }
+      })
+      assert.equal(outer.borderWidth, '0px', '今日壁纸外层不应有套娃边框')
+      assert.equal(outer.borderRadius, '0px', '今日壁纸外层不应有大圆角卡片')
+      const visual = await wallpaperPage.evaluate(() => {
+        const preview = document.querySelector('.wp-preview-col')?.getBoundingClientRect()
+        const side = document.querySelector('.wp-side')?.getBoundingClientRect()
+        const media = document.querySelector('.wp-frame__media')?.getBoundingClientRect()
+        const activeTab = document.querySelector('.wp-tab[aria-selected="true"]')
+        const shell = document.querySelector('.wp-shell')
+        return {
+          hasPreview: Boolean(preview),
+          hasSide: Boolean(side),
+          sideToRight: preview && side ? side.left >= preview.right - 2 : false,
+          sideTopAligned: preview && side ? Math.abs(side.top - preview.top) <= 2 : false,
+          previewHeight: media?.height ?? 0,
+          activeTabBg: activeTab ? getComputedStyle(activeTab).backgroundColor : '',
+          shellPadding: shell ? getComputedStyle(shell).paddingLeft : '',
+        }
+      })
+      assert.equal(visual.hasPreview, true, '今日壁纸首屏缺少预览区')
+      assert.equal(visual.hasSide, true, '今日壁纸首屏缺少控制卡')
+      assert.equal(visual.sideToRight, true, '今日壁纸宽屏首屏预览与控制卡未同行双栏')
+      assert.equal(visual.sideTopAligned, true, '今日壁纸宽屏首屏控制卡未与预览顶对齐')
+      assert.ok(visual.previewHeight <= 380, `今日壁纸预览区高度超出舒适范围: ${visual.previewHeight}px`)
+      assert.notEqual(visual.activeTabBg, 'rgb(255, 255, 255)', '今日壁纸选中 Tab 不应为纯白实底')
+      assert.equal(visual.shellPadding, '0px', '今日壁纸应直接铺在宿主画布，不叠加外层内边距')
+      const firstCard = wallpaperFrame.locator('.wallpaper-card').first()
+      await firstCard.waitFor({ state: 'visible', timeout: 3000 })
+      const bingImage = await firstCard.locator('img').getAttribute('src')
+      assert.ok(bingImage && bingImage.includes('_1920x1080.jpg'), `Bing 缩略图应使用 1920x1080：${bingImage}`)
+      assert.equal(Boolean(bingImage && bingImage.includes('_3840x2160.jpg')), false, `Bing 不应拼接 3840x2160：${bingImage}`)
+    }
   }
   await page.setViewportSize({ width: 760, height: 720 })
   await wallpaperFrame.locator('[data-testid="wallpaper-provider-wallhaven"]').click()
   await page.waitForTimeout(250)
   assert.ok((await wallpaperFrame.locator('[data-testid="wallpaper-grid"]').count()) === 1, 'Wallhaven 来源未渲染画册网格')
+  const wallhavenCard = wallpaperFrame.locator('.wallpaper-card').first()
+  await wallhavenCard.waitFor({ state: 'visible', timeout: 3000 })
+  const wallhavenAsset = await wallhavenCard.getAttribute('data-asset-filename')
+  assert.ok(wallhavenAsset && wallhavenAsset.endsWith('.png'), `Wallhaven PNG 资源应保留 .png 扩展名：${wallhavenAsset}`)
   await wallpaperFrame.locator('[data-testid="wallpaper-provider-local"]').click()
   await page.waitForTimeout(250)
   assert.ok((await wallpaperFrame.locator('[data-testid="wallpaper-grid"]').count()) === 1, '本地画册来源未渲染画册网格')

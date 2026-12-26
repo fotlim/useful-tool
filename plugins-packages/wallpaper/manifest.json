@@ -10,7 +10,7 @@
   "capabilityScope": "sandbox",
   "permissions": ["system.wallpaper", "http.proxy", "storage.kv", "fs.read", "fs.write", "dialog.open", "tray.notify", "theme.tokens"],
   "hostApi": ["theme.tokens", "tray.notify", "dialog.open", "storage.kv", "system.wallpaper", "http.proxy"],
-  "allowedHosts": ["cn.bing.com", "www.bing.com", "wallhaven.cc", "w.wallhaven.cc", "th.wallhaven.cc"],
+  "allowedHosts": ["cn.bing.com", "www.bing.com", "th.bing.com", "*.bing.net", "wallhaven.cc", "w.wallhaven.cc", "th.wallhaven.cc"],
   "keywords": ["壁纸", "今日壁纸", "wallpaper", "bing", "wallhaven", "桌面", "锁屏", "每日"],
   "dashboardWidgets": [
     {

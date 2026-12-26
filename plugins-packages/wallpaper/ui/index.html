@@ -1062,28 +1062,168 @@
     @media (hover: none) {
       .wallpaper-card__hover { opacity: 1; transform: none; }
     }
+
+    /* ------------------------------------------------------------------
+       Phase 2D-1.1 · align legacy wp-* selectors with ut-plugin-base.css
+       (kept after the old sheet so the host Editorial visual contract wins).
+       ------------------------------------------------------------------ */
+    .wp-shell {
+      width: 100%;
+      max-width: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .wp-header {
+      align-items: flex-start;
+      gap: 16px 18px;
+      margin: 0 0 28px;
+      padding-bottom: 0;
+      border-bottom: 0;
+    }
+
+    .wp-header__left { min-width: 240px; flex: 1 1 360px; }
+    .wp-title-row { display: block; margin: 0; }
+    .wp-title {
+      margin: 8px 0 0;
+      font-family: var(--ut-font-display, Georgia, serif);
+      font-size: 36px;
+      font-weight: 400;
+      line-height: 1.05;
+      letter-spacing: -.02em;
+    }
+    .wp-status { margin-top: 10px; min-height: 28px; border-radius: 999px; }
+    .wp-sub { margin-top: 12px; max-width: 960px; font-size: 15px; line-height: 1.55; }
+    .wp-header__actions { justify-content: flex-end; gap: 8px; }
+
+    .wp-hero {
+      grid-template-columns: minmax(0, 1.85fr) minmax(280px, 1fr);
+      gap: 24px;
+      align-items: start;
+      padding: 20px 0 28px;
+    }
+
+    .wp-frame {
+      border: 1px solid var(--c-hairline, #e6dfd8);
+      border-radius: 12px;
+      background: var(--c-bg-soft, #f5f0e8);
+      box-shadow: none;
+    }
+    .wp-frame__media {
+      aspect-ratio: 16 / 9;
+      max-height: 380px;
+      background: var(--c-bg-soft, #f5f0e8);
+    }
+    .wp-frame__badge, .wp-frame__ratio { display: none; }
+    .wp-frame__info { padding: 14px 18px 16px; background: var(--c-surface-dark, #181715); }
+    .wp-frame__title { font-size: clamp(20px, 2vw, 26px); }
+
+    .wp-btn {
+      height: 40px;
+      min-height: 40px;
+      padding: 0 16px;
+      border-radius: 8px;
+      font-size: 14px;
+    }
+    .wp-btn--sm { height: 32px; min-height: 32px; padding: 0 11px; font-size: 12.5px; }
+
+    .wp-side {
+      display: flex;
+      flex-direction: column;
+      padding: 16px;
+      border-radius: 12px;
+      border-color: var(--c-hairline-soft, #ebe6df);
+      background: var(--c-bg-soft, #f5f0e8);
+      box-shadow: none;
+      gap: 14px;
+    }
+    .wp-side__head h2 { font-size: 18px; font-family: var(--ut-font-sans, Inter, sans-serif); }
+    .wp-side__head small { font-size: 10px; }
+
+    .wp-provider-pills { gap: 4px; }
+    .wp-provider-pill {
+      min-height: 36px;
+      padding: 0 12px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--c-muted, #6c6a64);
+    }
+    .wp-provider-pill[aria-pressed="true"] {
+      border-color: transparent;
+      background: var(--c-bg-card, #efe9de);
+      color: var(--c-fg, #141413);
+    }
+    .wp-provider-pill[aria-pressed="true"] small { color: var(--c-muted, #6c6a64); }
+
+    .wp-select, .wp-input, .wp-textarea, .wp-filter {
+      min-height: 40px;
+      border-radius: 8px;
+    }
+    .wp-filter { width: 220px; }
+
+    .wp-tabs { gap: 4px; }
+    .wp-tab {
+      min-height: 36px;
+      padding: 0 14px;
+      border-radius: 8px;
+      font-size: 14px;
+    }
+    .wp-tab:hover { background: var(--c-bg-soft, #f5f0e8); color: var(--c-fg, #141413); }
+    .wp-tab[aria-selected="true"] {
+      background: var(--c-bg-card, #efe9de);
+      color: var(--c-fg, #141413);
+    }
+
+    .wp-gallery__head { align-items: center; }
+    .wallpaper-card {
+      border: 1px solid var(--c-hairline, #e6dfd8);
+      border-radius: 12px;
+      box-shadow: none;
+    }
+    .wallpaper-card[data-selected="true"] {
+      border-color: var(--c-primary, #cc785c);
+      box-shadow: 0 0 0 1px var(--c-primary, #cc785c);
+    }
+    .wallpaper-card__badge {
+      background: rgba(24, 23, 21, .72);
+      color: #faf9f5;
+      border-radius: 6px;
+      font-size: 11px;
+      padding: 4px 8px;
+    }
+
+    @media (max-width: 759px) {
+      .wp-hero { grid-template-columns: minmax(0, 1fr); }
+      .wp-header { gap: 12px; }
+      .wp-header__left { flex: 0 1 auto; width: 100%; }
+      .wp-header__actions { margin-top: 4px; }
+    }
+    @container wp (max-width: 760px) {
+      .wp-hero { grid-template-columns: minmax(0, 1fr); }
+    }
   </style>
 </head>
 <body>
-  <main class="wp-shell" data-plugin-view data-testid="wallpaper-page">
-    <header class="wp-header">
-      <div class="wp-header__left">
-        <p class="wp-eyebrow">传输与媒体 · WALLPAPER</p>
+  <main class="wp-shell ut-plugin-root" data-plugin-view data-testid="wallpaper-page">
+    <header class="wp-header ut-page-header">
+      <div class="wp-header__left ut-page-header__main">
+        <p class="wp-eyebrow ut-page-eyebrow">拓展工具 · WALLPAPER</p>
         <div class="wp-title-row">
-          <h1 class="wp-title">今日壁纸</h1>
-          <span class="wp-status" data-testid="wallpaper-status" data-tone="loading" role="status" aria-live="polite">
+          <h1 class="wp-title ut-page-title">今日壁纸</h1>
+          <span class="wp-status ut-page-status" data-testid="wallpaper-status" data-tone="loading" role="status" aria-live="polite">
             <span class="wp-status__dot" aria-hidden="true"></span>
             <span id="wallpaper-status-text">正在连接壁纸来源…</span>
           </span>
         </div>
-        <p class="wp-sub">Bing 每日一图、Wallhaven 精选与本地画册。所有请求经宿主 <code>http.proxy</code> 白名单转发，收藏与历史存于插件私有 KV。</p>
+        <p class="wp-sub ut-page-description">精选 Bing 每日一图、Wallhaven 高清摄影与本地画册，一键切换桌面与锁屏，支持定时自动轮换。</p>
       </div>
-      <div class="wp-header__actions">
-        <button class="wp-btn wp-btn--ghost" type="button" data-testid="wallpaper-import-folder" id="wallpaper-import-folder">
+      <div class="wp-header__actions ut-page-actions">
+        <button class="wp-btn wp-btn--ghost ut-btn" type="button" data-testid="wallpaper-import-folder" id="wallpaper-import-folder">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2h7A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/><path d="M12 11v5m0-5-2.2 2.2M12 11l2.2 2.2"/></svg>
           导入本地文件夹
         </button>
-        <button class="wp-btn wp-btn--ghost" type="button" data-testid="wallpaper-settings" id="wallpaper-settings" aria-expanded="false" aria-controls="wallpaper-settings-drawer">
+        <button class="wp-btn wp-btn--ghost ut-btn" type="button" data-testid="wallpaper-settings" id="wallpaper-settings" aria-expanded="false" aria-controls="wallpaper-settings-drawer">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.1 1.6 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.07.38.27.73.6 1 .3.26.68.4 1.1.4H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51.6z"/></svg>
           壁纸设置
         </button>
@@ -1092,12 +1232,11 @@
 
     <section class="wp-hero" aria-label="今日壁纸预览">
       <div class="wp-preview-col">
-        <figure class="wp-frame" id="wallpaper-frame" data-loading="true">
+        <figure class="wp-frame ut-card" id="wallpaper-frame" data-loading="true">
           <div class="wp-frame__media" data-testid="wallpaper-preview" id="wallpaper-preview">
             <img id="preview-image" alt="" hidden />
             <div class="wp-art" id="preview-art" aria-hidden="true"></div>
-            <div class="wp-frame__badge"><span id="preview-badge">BING</span><span aria-hidden="true">·</span><span>UHD</span></div>
-            <span class="wp-frame__ratio">16:9</span>
+            <span id="preview-badge" hidden></span>
             <div class="wp-frame__empty" id="preview-empty" hidden>
               <strong>选择一张壁纸</strong>
               <span>从下方画册里挑一张，或直接换一张。</span>
@@ -1115,41 +1254,41 @@
         </figure>
 
         <div class="wp-actionbar" role="toolbar" aria-label="壁纸操作">
-          <button class="wp-btn wp-btn--primary" type="button" data-testid="wallpaper-set-desktop" id="wallpaper-set-desktop">
+          <button class="wp-btn wp-btn--primary ut-btn ut-btn-primary" type="button" data-testid="wallpaper-set-desktop" id="wallpaper-set-desktop">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4"/></svg>
             设为桌面
           </button>
-          <button class="wp-btn" type="button" data-testid="wallpaper-set-lockscreen" id="wallpaper-set-lockscreen">
+          <button class="wp-btn ut-btn" type="button" data-testid="wallpaper-set-lockscreen" id="wallpaper-set-lockscreen">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
             设为锁屏
           </button>
-          <button class="wp-btn" type="button" data-testid="wallpaper-next" id="wallpaper-next">
+          <button class="wp-btn ut-btn" type="button" data-testid="wallpaper-next" id="wallpaper-next">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v6h6"/><path d="M20 20v-6h-6"/><path d="M5.3 15a8 8 0 0 0 13.3 3M18.7 9A8 8 0 0 0 5.4 6"/></svg>
             换一张
           </button>
-          <button class="wp-btn" type="button" data-testid="wallpaper-favorite" id="wallpaper-favorite" aria-pressed="false">
+          <button class="wp-btn ut-btn" type="button" data-testid="wallpaper-favorite" id="wallpaper-favorite" aria-pressed="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21.2l7.8-7.7 1.1-1.1a5.5 5.5 0 0 0-.1-7.8z"/></svg>
             <span id="favorite-label">收藏</span>
           </button>
           <span class="wp-actionbar__spacer" aria-hidden="true"></span>
-          <button class="wp-btn wp-btn--ghost" type="button" data-testid="wallpaper-save" id="wallpaper-save">
+          <button class="wp-btn wp-btn--ghost ut-btn ut-btn-ghost" type="button" data-testid="wallpaper-save" id="wallpaper-save">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
             保存原图
           </button>
         </div>
       </div>
 
-      <aside class="wp-side" aria-label="来源与自动轮换">
+      <aside class="wp-side ut-card" aria-label="来源与自动轮换">
         <div class="wp-side__head">
-          <h2>来源与轮换</h2>
-          <small>PROVIDER REGISTRY</small>
+          <h2>来源与自动轮换</h2>
+          <small>图源管理</small>
         </div>
 
         <div class="wp-provider-pills" id="provider-pills" aria-label="壁纸来源"></div>
 
         <label class="wp-field" for="wallpaper-source-select">
           <span>来源筛选 <small id="source-hint">切换来源会刷新画册</small></span>
-          <select class="wp-select" data-testid="wallpaper-source-select" id="wallpaper-source-select"></select>
+          <select class="wp-select ut-select" data-testid="wallpaper-source-select" id="wallpaper-source-select"></select>
         </label>
 
         <div class="wp-auto">
@@ -1163,7 +1302,7 @@
           <div class="wp-auto__grid">
             <label class="wp-field" for="wallpaper-schedule">
               <span>轮换周期</span>
-              <select class="wp-select" data-testid="wallpaper-schedule" id="wallpaper-schedule">
+              <select class="wp-select ut-select" data-testid="wallpaper-schedule" id="wallpaper-schedule">
                 <option value="daily">每天一次</option>
                 <option value="6h">每 6 小时</option>
                 <option value="startup">每次启动</option>
@@ -1171,7 +1310,7 @@
             </label>
             <label class="wp-field" for="wallpaper-apply-target">
               <span>应用目标</span>
-              <select class="wp-select" data-testid="wallpaper-apply-target" id="wallpaper-apply-target">
+              <select class="wp-select ut-select" data-testid="wallpaper-apply-target" id="wallpaper-apply-target">
                 <option value="desktop">仅桌面</option>
                 <option value="lockscreen">仅锁屏</option>
                 <option value="both">同时应用</option>
@@ -1182,7 +1321,7 @@
         </div>
 
         <div class="wp-side__foot">
-          <span>当前 Provider</span>
+          <span>当前图源</span>
           <strong id="active-provider-name">Bing 每日</strong>
         </div>
       </aside>
@@ -1190,15 +1329,15 @@
 
     <section class="wp-gallery" aria-label="壁纸画册">
       <div class="wp-gallery__head">
-        <div class="wp-tabs" role="tablist" aria-label="画册分类">
-          <button class="wp-tab" type="button" role="tab" data-tab="featured" data-testid="wallpaper-tab-featured" aria-selected="true">今日推荐</button>
-          <button class="wp-tab" type="button" role="tab" data-tab="favorites" data-testid="wallpaper-tab-favorites" aria-selected="false">我的收藏</button>
-          <button class="wp-tab" type="button" role="tab" data-tab="history" data-testid="wallpaper-tab-history" aria-selected="false">历史记录</button>
-          <button class="wp-tab" type="button" role="tab" data-tab="local" data-testid="wallpaper-tab-local" aria-selected="false">本地画册</button>
+        <div class="wp-tabs ut-tabs" role="tablist" aria-label="画册分类">
+          <button class="wp-tab ut-tab" type="button" role="tab" data-tab="featured" data-testid="wallpaper-tab-featured" aria-selected="true">今日推荐</button>
+          <button class="wp-tab ut-tab" type="button" role="tab" data-tab="favorites" data-testid="wallpaper-tab-favorites" aria-selected="false">我的收藏</button>
+          <button class="wp-tab ut-tab" type="button" role="tab" data-tab="history" data-testid="wallpaper-tab-history" aria-selected="false">历史记录</button>
+          <button class="wp-tab ut-tab" type="button" role="tab" data-tab="local" data-testid="wallpaper-tab-local" aria-selected="false">本地画册</button>
         </div>
         <div class="wp-gallery__tools">
-          <input class="wp-filter" type="search" data-testid="wallpaper-filter" id="wallpaper-filter" placeholder="关键词筛选：标题 / 作者 / 来源" autocomplete="off" />
-          <button class="wp-btn wp-btn--sm" type="button" data-testid="wallpaper-refresh" id="wallpaper-refresh">
+          <input class="wp-filter ut-input" type="search" data-testid="wallpaper-filter" id="wallpaper-filter" placeholder="关键词筛选：标题 / 作者 / 来源" autocomplete="off" />
+          <button class="wp-btn wp-btn--sm ut-btn ut-btn-sm" type="button" data-testid="wallpaper-refresh" id="wallpaper-refresh">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.1"/><path d="M20 5v6h-6"/></svg>
             刷新
           </button>
@@ -1219,13 +1358,13 @@
 
       <div class="wp-gallery__foot">
         <span id="gallery-summary">正在请求壁纸…</span>
-        <span>收藏与历史自动保存在 <code>storage.kv</code></span>
+        <span>收藏与历史仅保存在本机</span>
       </div>
     </section>
 
     <footer class="wp-pagefoot">
-      <span>纯前端 sandbox 插件 · 所有外网请求经宿主白名单 · 无 Node / Tauri 直接调用</span>
-      <span><code>useful.wallpaper v1.0.0</code></span>
+      <span>精选 Bing 每日一图、Wallhaven 高清摄影与本地画册</span>
+      <span>今日壁纸 · 1.0.0</span>
     </footer>
   </main>
 
@@ -1247,7 +1386,7 @@
           <h3>显示与填充</h3>
           <label class="wp-field" for="wallpaper-fill-mode">
             <span>填充方式</span>
-            <select class="wp-select" id="wallpaper-fill-mode" data-testid="wallpaper-fill-mode">
+            <select class="wp-select ut-select" id="wallpaper-fill-mode" data-testid="wallpaper-fill-mode">
               <option value="fill">填充（裁剪铺满）</option>
               <option value="fit">适应（完整显示）</option>
               <option value="stretch">拉伸（铺满可能变形）</option>
@@ -1264,13 +1403,13 @@
         </section>
 
         <section class="wp-panel" data-testid="wallpaper-provider-config">
-          <h3>Provider 配置</h3>
-          <p>Bing 与 Wallhaven 的请求均经宿主 <code>http.proxy</code>；本地画册只读取你在文件选择器里授权的目录。</p>
+          <h3>图源设置</h3>
+          <p>Bing 与 Wallhaven 使用安全网络请求；本地画册只读取你在文件选择器里授权的目录。</p>
 
           <h4>Bing 每日</h4>
           <label class="wp-field" for="wallpaper-bing-market">
             <span>图片市场</span>
-            <select class="wp-select" id="wallpaper-bing-market">
+            <select class="wp-select ut-select" id="wallpaper-bing-market">
               <option value="zh-CN">中国大陆 · zh-CN</option>
               <option value="en-US">美国 · en-US</option>
               <option value="ja-JP">日本 · ja-JP</option>
@@ -1280,7 +1419,7 @@
 
           <h4>Wallhaven 精选</h4>
           <label class="wp-field" for="wallpaper-wallhaven-key">
-            <span>API Key（可选，存 storage.kv）</span>
+            <span>API Key（可选，仅保存在本机）</span>
           </label>
           <div class="wp-inline">
             <input class="wp-input" id="wallpaper-wallhaven-key" data-testid="wallpaper-wallhaven-key" type="password" placeholder="留空则使用公开精选" autocomplete="off" />
@@ -1290,7 +1429,7 @@
           <div class="wp-auto__grid" style="margin-top:12px">
             <label class="wp-field" for="wallpaper-wallhaven-category">
               <span>默认分类</span>
-              <select class="wp-select" id="wallpaper-wallhaven-category">
+              <select class="wp-select ut-select" id="wallpaper-wallhaven-category">
                 <option value="111">General + Anime + People</option>
                 <option value="100">General</option>
                 <option value="010">Anime</option>
@@ -1300,7 +1439,7 @@
             </label>
             <label class="wp-field" for="wallpaper-wallhaven-resolution">
               <span>最低分辨率</span>
-              <select class="wp-select" id="wallpaper-wallhaven-resolution">
+              <select class="wp-select ut-select" id="wallpaper-wallhaven-resolution">
                 <option value="1920x1080">1920 × 1080</option>
                 <option value="2560x1440">2560 × 1440</option>
                 <option value="3840x2160">3840 × 2160</option>
@@ -1504,6 +1643,8 @@
           title: String(fields.title || '未命名壁纸'),
           thumbUrl: String(fields.thumbUrl || ''),
           fullUrl: String(fields.fullUrl || ''),
+          fallbackUrl: String(fields.fallbackUrl || ''),
+          fileType: String(fields.fileType || ''),
           width: Number(fields.width) || 0,
           height: Number(fields.height) || 0,
           author: String(fields.author || ''),
@@ -1584,6 +1725,7 @@
       }
       BingDailyProvider.prototype = Object.create(WallpaperProvider.prototype)
       BingDailyProvider.prototype.constructor = BingDailyProvider
+      BingDailyProvider.prototype.resolveAsset = function (item) { return resolveAsset(item) }
       BingDailyProvider.prototype.fetchItems = async function () {
         var settings = this.getSettings() || {}
         var market = settings.bingMarket || 'zh-CN'
@@ -1594,13 +1736,18 @@
         if (!images.length) throw new Error('Bing 返回空列表')
         return images.map(function (image, index) {
           var base = String(image.urlbase || '')
+          var rawUrl = String(image.url || '')
+          var fullUrl = base ? ('https://cn.bing.com' + base + '_UHD.jpg') : ('https://cn.bing.com' + rawUrl)
+          var thumbUrl = base ? ('https://cn.bing.com' + base + '_1920x1080.jpg') : ('https://cn.bing.com' + rawUrl)
           var copyright = String(image.copyright || '')
           var author = copyright.replace(/^©\s*/u, '').split('/')[0].replace(/[（(].*$/u, '').trim()
           return WallpaperItem({
             id: 'bing-' + String(image.startdate || image.enddate || index) + '-' + index,
             title: cleanBingTitle(image.title),
-            thumbUrl: 'https://cn.bing.com' + base + '_480x270.jpg',
-            fullUrl: 'https://cn.bing.com' + base + '_UHD.jpg',
+            thumbUrl: thumbUrl,
+            fullUrl: fullUrl,
+            fallbackUrl: 'https://www.bing.com' + rawUrl,
+            fileType: 'image/jpeg',
             width: 3840,
             height: 2160,
             author: author || 'Bing 每日',
@@ -1624,6 +1771,7 @@
       }
       WallhavenProvider.prototype = Object.create(WallpaperProvider.prototype)
       WallhavenProvider.prototype.constructor = WallhavenProvider
+      WallhavenProvider.prototype.resolveAsset = function (item) { return resolveAsset(item) }
       WallhavenProvider.prototype.fetchItems = async function () {
         var settings = this.getSettings() || {}
         var params = [
@@ -1650,6 +1798,7 @@
             title: tags.length ? tags.slice(0, 2).join(' · ') : ('Wallhaven ' + String(row.id || index).toUpperCase()),
             thumbUrl: String((row.thumbs && (row.thumbs.large || row.thumbs.original)) || row.path || ''),
             fullUrl: String(row.path || ''),
+            fileType: String(row.file_type || ''),
             width: Number(parts[0]) || 0,
             height: Number(parts[1]) || 0,
             author: String((row.uploader && row.uploader.username) || 'Wallhaven 社区'),
@@ -1987,7 +2136,7 @@
         var current = activeProvider()
         root.innerHTML = state.registry.list().map(function (provider) {
           var count = current && provider.id === current.id && !state.loading ? state.items.length : ''
-          return '<button class="wp-provider-pill" type="button" data-provider="' + escapeHtml(provider.id) + '" data-testid="wallpaper-provider-' + escapeHtml(provider.id) + '" aria-pressed="' + (current && current.id === provider.id ? 'true' : 'false') + '">' +
+          return '<button class="wp-provider-pill ut-tab" type="button" data-provider="' + escapeHtml(provider.id) + '" data-testid="wallpaper-provider-' + escapeHtml(provider.id) + '" aria-pressed="' + (current && current.id === provider.id ? 'true' : 'false') + '">' +
             (PROVIDER_ICONS[provider.id] || PROVIDER_ICONS.bing) +
             '<span>' + escapeHtml(provider.name) + '</span>' +
             (count !== '' ? '<small>' + count + ' 张</small>' : '') +
@@ -2039,6 +2188,14 @@
             if (image.dataset.src !== url) {
               image.dataset.src = url
               image.src = url
+            }
+            image.dataset.fallbackSrc = item.fallbackUrl || item.fullUrl || ''
+            image.onerror = function () {
+              var fallback = image.dataset.fallbackSrc
+              if (fallback && image.src !== fallback) {
+                image.onerror = null
+                image.src = fallback
+              }
             }
             image.hidden = false
             art.hidden = true
@@ -2110,10 +2267,11 @@
       function cardHtml(item) {
         var selected = state.selectedId === item.id ? 'true' : 'false'
         var favorite = isFavorite(item.id)
+        var fallback = item.fallbackUrl || item.fullUrl || item.thumbUrl
         var image = item.thumbUrl || item.fullUrl
-          ? '<img src="' + escapeHtml(item.thumbUrl || item.fullUrl) + '" alt="' + escapeHtml(item.title) + '" loading="lazy" referrerpolicy="no-referrer" />'
+          ? '<img src="' + escapeHtml(item.thumbUrl || item.fullUrl) + '" data-fallback-src="' + escapeHtml(fallback) + '" onerror="this.onerror=null;if(this.dataset.fallbackSrc){this.src=this.dataset.fallbackSrc}" alt="' + escapeHtml(item.title) + '" loading="lazy" referrerpolicy="no-referrer" />'
           : '<div class="wp-art" style="--art-seed:' + String(item.art || hashString(item.id) % 8) + '"></div>'
-        return '<article class="wallpaper-card" data-wallpaper-id="' + escapeHtml(item.id) + '" data-selected="' + selected + '" tabindex="0" role="button" aria-label="' + escapeHtml(item.title) + '">' +
+        return '<article class="wallpaper-card" data-wallpaper-id="' + escapeHtml(item.id) + '" data-asset-filename="' + escapeHtml(resolveAsset(item).filename) + '" data-selected="' + selected + '" tabindex="0" role="button" aria-label="' + escapeHtml(item.title) + '">' +
           '<div class="wallpaper-card__art">' + image +
             '<span class="wallpaper-card__badge">' + escapeHtml(sourceShort(item)) + '</span>' +
             '<div class="wallpaper-card__hover">' +
@@ -2307,9 +2465,34 @@
       /* ------------------------------------------------------------------ */
       /* 10. 壁纸应用与缓存                                                  */
       /* ------------------------------------------------------------------ */
+      function extensionFromUrl(url) {
+        var path = String(url || '').split('?')[0].split('#')[0]
+        var match = path.match(/\.(png|jpe?g|webp|bmp)$/i)
+        if (!match) return ''
+        return '.' + match[1].toLowerCase().replace('jpeg', 'jpg')
+      }
+
+      function extensionFromMime(type) {
+        var value = String(type || '').toLowerCase()
+        if (value.indexOf('png') >= 0) return '.png'
+        if (value.indexOf('webp') >= 0) return '.webp'
+        if (value.indexOf('bmp') >= 0) return '.bmp'
+        if (value.indexOf('jpeg') >= 0 || value.indexOf('jpg') >= 0) return '.jpg'
+        return ''
+      }
+
+      function resolveAsset(item, suffix) {
+        var source = item || {}
+        var extension = extensionFromUrl(source.fullUrl) || extensionFromUrl(source.thumbUrl) || extensionFromMime(source.fileType) || '.jpg'
+        var safeId = String(source.id || 'wallpaper').replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 120)
+        return {
+          url: String(source.fullUrl || ''),
+          filename: 'wallpaper-' + safeId + (suffix || '') + extension
+        }
+      }
+
       function cacheFilename(item, suffix) {
-        var safeId = String(item && item.id ? item.id : 'wallpaper').replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 120)
-        return 'wallpaper-' + safeId + (suffix || '') + '.jpg'
+        return resolveAsset(item, suffix).filename
       }
 
       async function ensureLocalPath(item) {

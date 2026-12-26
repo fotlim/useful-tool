@@ -27,6 +27,7 @@ import {
 } from '../lib/bridge'
 import { localPluginRoute, type AppRoute } from '../lib/routes'
 import { Card } from './ui'
+import pluginBaseCss from '../styles/ut-plugin-base.css?raw'
 
 type WidgetSize = '1x1' | '2x1' | '1x2' | '2x2' | '4x1'
 type ToastFn = (message: string, kind?: 'success' | 'info' | 'warning' | 'error') => void
@@ -322,15 +323,20 @@ function buildPluginBootstrap(initialSize: WidgetSize | null): string {
 /** 把 bootstrap 脚本注入插件 HTML 的 head 最前面（没有 head 时补一个）。 */
 function injectPluginBootstrap(html: string, initialSize: WidgetSize | null): string {
   const script = `<script>${buildPluginBootstrap(initialSize)}</script>`
+  const baseStyle = `<style data-ut-plugin-base>${pluginBaseCss}</style>`
   const headMatch = /<head[^>]*>/i.exec(html)
   if (headMatch) {
     const index = (headMatch.index ?? 0) + headMatch[0].length
-    return `${html.slice(0, index)}\n${script}${html.slice(index)}`
+    let injected = `${html.slice(0, index)}\n${script}${html.slice(index)}`
+    // Inject after the plugin's own <style> blocks so host base rules win on
+    // shared component properties even for older plugin packages.
+    injected = injected.replace(/<\/head>/i, `${baseStyle}\n</head>`)
+    return injected
   }
   const htmlMatch = /<html[^>]*>/i.exec(html)
   if (htmlMatch) {
     const index = (htmlMatch.index ?? 0) + htmlMatch[0].length
-    return `${html.slice(0, index)}\n<head>${script}</head>${html.slice(index)}`
+    return `${html.slice(0, index)}\n<head>${script}${baseStyle}</head>${html.slice(index)}`
   }
   return `${script}\n${html}`
 }
@@ -717,7 +723,8 @@ export function LocalPluginView({ pluginId }: { pluginId: string }) {
       sandbox="allow-scripts allow-forms"
       srcDoc={srcDoc}
       onLoad={handleFrameLoad}
-      className="min-h-[calc(100vh-180px)] w-full min-w-0 overflow-hidden rounded-lg border border-hairline bg-canvas"
+      className="min-h-[calc(100vh-180px)] w-full min-w-0 overflow-hidden"
+      style={{ border: 0, background: 'transparent' }}
     />
   )
 }

@@ -5,6 +5,7 @@
 //! enforce timeout and response size limits, and write audit logs.
 
 use crate::app_state::{AppConfig, AppState};
+use crate::image_utils;
 use crate::plugins::{plugins_list_with_roots_and_grants, PluginOrigin, PluginView};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -373,6 +374,21 @@ fn filename_from_url(url: &Url) -> String {
         .unwrap_or_else(|| "image.jpg".into())
 }
 
+fn image_cache_filename(requested: &str, bytes: &[u8]) -> Result<String, String> {
+    let format = image_utils::detect_format(bytes).ok_or_else(|| {
+        "E_INVALID_IMAGE: 下载内容不是支持的图片格式（PNG / JPEG / WebP / BMP）".to_string()
+    })?;
+    let extension = image_utils::extension_for_format(format)
+        .ok_or_else(|| "E_INVALID_IMAGE: 不支持的图片格式".to_string())?;
+    let safe = safe_file_name(requested)?;
+    let stem = Path::new(&safe)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("image");
+    Ok(format!("{stem}.{extension}"))
+}
+
 #[tauri::command]
 pub async fn plugin_host_http_download(
     app: AppHandle,
@@ -422,11 +438,10 @@ pub async fn plugin_host_http_download(
         .as_ref()
         .and_then(|headers| headers.get("x-filename"))
         .cloned();
-    let filename = safe_file_name(
-        &requested_name
-            .or_else(|| request.body.clone())
-            .unwrap_or_else(|| filename_from_url(&url)),
-    )?;
+    let requested = requested_name
+        .or_else(|| request.body.clone())
+        .unwrap_or_else(|| filename_from_url(&url));
+    let filename = image_cache_filename(&requested, &bytes)?;
     let cache_dir = state.data_dir.join("plugin-cache").join(&plugin_id);
     std::fs::create_dir_all(&cache_dir).map_err(|error| format!("create plugin cache: {error}"))?;
     let target = cache_dir.join(&filename);
@@ -910,6 +925,23 @@ mod tests {
         assert_eq!(
             ensure_response_limit(Some(5), 4).unwrap_err(),
             "E_RESPONSE_TOO_LARGE"
+        );
+    }
+
+    #[test]
+    fn png_download_bytes_get_png_cache_extension_not_jpg() {
+        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([9, 9, 9, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(
+            image_cache_filename("wallpaper-demo.jpg", &bytes.into_inner()).unwrap(),
+            "wallpaper-demo.png"
+        );
+        assert_eq!(
+            image_cache_filename("not-an-image.jpg", b"plain bytes").unwrap_err(),
+            "E_INVALID_IMAGE: 下载内容不是支持的图片格式（PNG / JPEG / WebP / BMP）"
         );
     }
 
