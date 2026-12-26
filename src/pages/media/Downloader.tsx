@@ -1155,6 +1155,7 @@ export function Downloader() {
         eyebrow="传输与媒体 · DOWNLOADER"
         title="下载器"
         description="aria2 内核驱动的下载中心。16 路并发分段、断点续传、限速与 BT / 磁力任务，粘贴链接或 cURL 命令、选好目录就能开始。"
+        statusBelow
         status={
           <span
             data-testid="downloader-engine-state"
@@ -1172,10 +1173,6 @@ export function Downloader() {
                 重启引擎
               </Button>
             )}
-            <Button variant="primary" onClick={() => openCreate(quick)}>
-              <Plus className="h-4 w-4" />
-              新建任务
-            </Button>
             <EngineSettingsButton engine="aria2c" />
           </>
         }
@@ -1251,7 +1248,9 @@ export function Downloader() {
                 <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" /> 实时
               </span>
             ) : (
-              <span className="whitespace-nowrap text-[12px] text-on-dark-soft">已停止</span>
+              <span className="whitespace-nowrap text-[12px] text-on-dark-soft">
+                {showLiveDownloadStats && counts.downloading > 0 ? '实时' : engineReady ? '空闲' : '已停止'}
+              </span>
             )}
           </div>
           <div className="mt-1 flex items-end justify-between gap-2">
@@ -1315,7 +1314,7 @@ export function Downloader() {
 
       {/* Quick paste link */}
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[200px] flex-1">
+        <div className="relative min-w-[220px] flex-1">
           <Link2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
           <Input
             value={quick}

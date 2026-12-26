@@ -605,7 +605,7 @@ export function Logs() {
       <TerminalWindow
         title="useful-tool.log"
         status={
-          <span className="flex items-center gap-1.5">
+          <span data-testid="logs-live-status" className="flex items-center gap-1.5 whitespace-nowrap">
             <span
               className={cn(
                 'h-1.5 w-1.5 rounded-full',
@@ -617,11 +617,12 @@ export function Logs() {
         }
         actions={
           <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
-            <span className="flex items-center gap-1.5 text-[12px] text-on-dark-soft">
+            <span className="flex items-center gap-1.5 whitespace-nowrap text-[12px] text-on-dark-soft">
               自动滚动
               <Switch checked={autoScroll} onChange={setAutoScroll} label="自动滚动" />
             </span>
             <span className="h-3.5 w-px bg-white/10" aria-hidden />
+            <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
             <button
               type="button"
               onClick={togglePause}
@@ -654,11 +655,12 @@ export function Logs() {
               <Download className="h-3.5 w-3.5" />
               导出
             </button>
+            </div>
           </div>
         }
         bodyClassName="max-h-[600px] min-h-[420px]"
       >
-        <div ref={listRef} className="min-w-[780px] text-[12.5px] leading-[1.7]">
+        <div ref={listRef} className="min-w-0 text-[12.5px] leading-[1.7]">
           {filtered.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
               <p className="text-on-dark-soft">
@@ -694,17 +696,24 @@ export function Logs() {
               <div
                 key={entry.id}
                 data-log-line
-                className="grid grid-cols-[152px_52px_150px_1fr] gap-3 rounded px-1 hover:bg-surface-dark-elevated"
+                className="flex min-w-0 flex-col gap-1 rounded px-1 py-1.5 hover:bg-surface-dark-elevated [@container_main_(min-width:760px)]:grid [@container_main_(min-width:760px)]:grid-cols-[152px_52px_150px_1fr] [@container_main_(min-width:760px)]:gap-3 [@container_main_(min-width:760px)]:py-0"
               >
-                <span className="ut-tnum text-on-dark-soft">{entry.time}</span>
-                <span className={cn('font-semibold', LEVEL_TEXT[entry.level])}>{entry.level}</span>
-                <span className="truncate text-on-dark-soft" title={entry.module}>
-                  {moduleLabel(entry.module)}
-                  {moduleLabel(entry.module) !== entry.module && (
-                    <span className="ml-1 font-mono text-[10.5px] text-muted-soft">{entry.module}</span>
-                  )}
+                <div className="flex min-w-0 flex-wrap items-center gap-2 [@container_main_(min-width:760px)]:contents">
+                  <span className="ut-tnum whitespace-nowrap text-on-dark-soft">{entry.time}</span>
+                  <span className={cn('whitespace-nowrap font-semibold', LEVEL_TEXT[entry.level])}>{entry.level}</span>
+                  <span className="max-w-full truncate text-on-dark-soft" title={entry.module}>
+                    {moduleLabel(entry.module)}
+                    {moduleLabel(entry.module) !== entry.module && (
+                      <span className="ml-1 font-mono text-[10.5px] text-muted-soft">{entry.module}</span>
+                    )}
+                  </span>
+                </div>
+                <span
+                  data-testid="log-message"
+                  className="block w-full min-w-0 whitespace-normal break-words text-on-dark [overflow-wrap:anywhere] [@container_main_(min-width:760px)]:mt-0"
+                >
+                  {entry.message}
                 </span>
-                <span className="text-on-dark">{entry.message}</span>
               </div>
             ))
           )}

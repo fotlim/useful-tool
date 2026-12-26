@@ -1595,11 +1595,12 @@ await test('多网盘添加挂载：分驱动教程实时联动，760 窄窗切�
 
 console.log('\n[13] 多视口硬防崩（1440/1024/760）')
 const LAYOUT_ROUTES = [
-  'dashboard', 'proxy', 'campus-auth', 'downloader', 'video', 'ncm', 'clipboard', 'cloud', 'bookmarks', 'components',
+  'dashboard', 'proxy', 'campus-auth', 'downloader', 'video', 'ncm', 'clipboard', 'cloud', 'bookmarks', 'memory', 'components',
   'network-tools', 'converter', 'startup', 'plugin-hash', 'plugin-lan', 'plugin-qr', 'plugins', 'logs', 'settings',
 ]
 for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
-  await test(`多视口硬防崩 @${width}×${height}：全站 19 页无溢出 / 页头不重叠 / 侧栏不遮导航`, async () => {
+  await test(`多视口硬防崩 @${width}×${height}：全站 20 页无溢出 / 页头不重叠 / 侧栏不遮导航`, async () => {
+    assert.equal(LAYOUT_ROUTES.length, 20, 'layout route list should cover all 20 pages')
     await page.setViewportSize({ width, height })
     for (const route of LAYOUT_ROUTES) {
       await go(route)
@@ -1657,6 +1658,107 @@ for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
       assert.ok(layout.descRatio >= 0.75, `${route} PageHeader description too narrow @${width}: ${(layout.descRatio * 100).toFixed(1)}%`)
       assert.equal(layout.navOverlap, false, `${route} sidebar footer overlaps nav @${width}`)
       assert.equal(layout.lastNavVisible, true, `${route} last nav item clipped by sidebar @${width}`)
+
+      if (width === 760) {
+        if (['downloader', 'video', 'converter'].includes(route)) {
+          const engineId = route === 'downloader' ? 'aria2c' : route === 'video' ? 'ytdlp' : 'ffmpeg'
+          const alignment = await page.evaluate((testId) => {
+            const button = document.querySelector(`[data-testid="${testId}"]`)
+            const actions = document.querySelector('[data-testid="page-header-actions"]')
+            if (!button || !actions) return { found: false }
+            const b = button.getBoundingClientRect()
+            const a = actions.getBoundingClientRect()
+            return { found: true, topDelta: b.top - a.top, rightDelta: a.right - b.right, height: b.height }
+          }, `engine-settings-${engineId}`)
+          assert.equal(alignment.found, true, `${route} 缺少引擎设置按钮 @760`)
+          assert.ok(alignment.topDelta <= 8, `${route} 引擎设置不在第一操作行 @760（topDelta=${alignment.topDelta}px）`)
+          assert.ok(alignment.rightDelta <= 1, `${route} 引擎设置未紧靠右侧 @760（rightDelta=${alignment.rightDelta}px）`)
+          assert.ok(alignment.height > 0 && alignment.height <= 44, `${route} 引擎设置按钮高度异常 @760: ${alignment.height}px`)
+        }
+
+        if (route === 'memory') {
+          const memory = await page.evaluate(() => {
+            const card = document.querySelector('[data-testid="memory-rules-card"]')
+            const edit = document.querySelector('[data-testid="memory-shortcut-edit"]')
+            const scale = document.querySelector('[data-testid="memory-threshold-scale"]')
+            const main = document.querySelector('#ut-main')
+            if (!card || !edit) return { found: false }
+            const c = card.getBoundingClientRect()
+            const e = edit.getBoundingClientRect()
+            const m = main ? main.getBoundingClientRect() : c
+            return {
+              found: true,
+              inside:
+                e.left >= c.left - 1 &&
+                e.right <= c.right + 1 &&
+                e.top >= c.top - 1 &&
+                e.bottom <= c.bottom + 1,
+              cardWidth: c.width,
+              mainWidth: m.width,
+              scaleText: (scale?.textContent ?? '').replace(/\s+/g, ''),
+            }
+          })
+          assert.equal(memory.found, true, 'memory 清理规则卡片或快捷键修改按钮缺失 @760')
+          assert.equal(memory.inside, true, `memory 修改按钮超出清理规则卡片 @760`)
+          assert.ok(memory.cardWidth >= memory.mainWidth * 0.75, `memory 清理规则卡未按容器宽度降列 @760（${memory.cardWidth}/${memory.mainWidth}）`)
+          assert.ok(memory.scaleText.includes('60%') && memory.scaleText.includes('95%'), `memory 阈值刻度缺少 60%/95% @760: ${memory.scaleText}`)
+          assert.equal(memory.scaleText.includes('达到'), false, `memory 阈值三段落文案仍挤在滑杆下方 @760: ${memory.scaleText}`)
+        }
+
+        if (route === 'components') {
+          const components = await page.evaluate(() => {
+            const path = document.querySelector('[data-testid="component-managed-path-mihomo"]')
+            const header = document.querySelector('[data-testid="component-table-header"]')
+            const owner = document.querySelector('[data-testid="component-owner-id-openlist"]')
+            if (!path || !header) return { found: false }
+            const p = path.getBoundingClientRect()
+            const h = header.getBoundingClientRect()
+            const ownerStyle = owner ? getComputedStyle(owner) : null
+            const o = owner?.getBoundingClientRect()
+            return {
+              found: true,
+              pathHeight: p.height,
+              pathWhiteSpace: getComputedStyle(path).whiteSpace,
+              headerHeight: h.height,
+              ownerHeight: o?.height ?? 0,
+              ownerWhiteSpace: ownerStyle?.whiteSpace ?? '',
+            }
+          })
+          assert.equal(components.found, true, 'components 托管路径或表头缺失 @760')
+          assert.ok(components.pathHeight <= 28, `components 托管路径未保持单行 @760: ${components.pathHeight}px`)
+          assert.equal(components.pathWhiteSpace, 'nowrap', 'components 托管路径应强制单行截断 @760')
+          assert.ok(components.headerHeight <= 28, `components 表头被折行 @760: ${components.headerHeight}px`)
+          assert.ok(components.ownerHeight > 0 && components.ownerHeight <= 24, `components 所属插件 ID 折行 @760: ${components.ownerHeight}px`)
+          assert.equal(components.ownerWhiteSpace, 'nowrap', 'components 所属插件 ID 应禁止折字 @760')
+        }
+
+        if (route === 'logs') {
+          const logs = await page.evaluate(() => {
+            const live = document.querySelector('[data-testid="logs-live-status"]')
+            const messages = [...document.querySelectorAll('[data-testid="log-message"]')]
+            const terminalBody = live?.closest('[data-surface="dark"]')?.querySelector('.type-code')
+            if (!live || messages.length === 0) return { found: false }
+            const liveRect = live.getBoundingClientRect()
+            const badMessages = messages.filter((el) => {
+              const style = getComputedStyle(el)
+              return el.scrollWidth > el.clientWidth + 2 || style.whiteSpace === 'nowrap' || style.textOverflow === 'ellipsis'
+            })
+            return {
+              found: true,
+              liveHeight: liveRect.height,
+              liveWhiteSpace: getComputedStyle(live).whiteSpace,
+              badMessageCount: badMessages.length,
+              messageCount: messages.length,
+              bodyOverflow: terminalBody ? terminalBody.scrollWidth > terminalBody.clientWidth + 2 : false,
+            }
+          })
+          assert.equal(logs.found, true, 'logs 实时徽标或日志正文缺失 @760')
+          assert.ok(logs.liveHeight <= 28, `logs 实时徽标折行 @760: ${logs.liveHeight}px`)
+          assert.equal(logs.liveWhiteSpace, 'nowrap', 'logs 实时徽标应强制单行 @760')
+          assert.equal(logs.bodyOverflow, false, 'logs 终端正文容器存在横向溢出 @760')
+          assert.equal(logs.badMessageCount, 0, `logs 日志正文存在硬裁切/横向截断 @760（${logs.badMessageCount}/${logs.messageCount}）`)
+        }
+      }
 
       if (route === 'proxy') {
         const addButton = page.getByRole('button', { name: '添加订阅' }).first()

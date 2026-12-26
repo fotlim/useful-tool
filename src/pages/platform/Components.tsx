@@ -311,9 +311,9 @@ function requestComponentsSnapshot(key: string): Promise<ComponentsSnapshot> {
   return promise
 }
 
-/* Phase 1.5：组件表列宽 —— 1440 与 125% 缩放下都能完整落在内容区内。 */
+/* Phase 2D-0.1：托管路径移出表格列后，表格只保留组件 / 版本 / 状态 / 大小 / 操作五列。 */
 const ROW_GRID =
-  'grid grid-cols-[minmax(0,1.5fr)_84px_92px_minmax(0,1.15fr)_60px_188px] items-center gap-x-2'
+  'grid grid-cols-[minmax(0,1.5fr)_84px_92px_60px_188px] items-start gap-x-2'
 
 /** 把 componentRoot 显示为路径前缀：默认值 bin → ./bin，其余原样显示。 */
 function formatComponentRoot(root: string): string {
@@ -407,7 +407,9 @@ const ComponentRow = memo(function ComponentRow({
               ) : (
                 <>
                   <span className="shrink-0 text-muted-soft">所属插件</span>
-                  <span className="ut-codepath break-all text-muted">{owner.pluginId}</span>
+                  <span data-testid={`component-owner-id-${c.id}`} className="ut-codepath whitespace-nowrap text-muted">
+                    {owner.pluginId}
+                  </span>
                   <Badge tone={ownerEnabled ? 'success' : 'warning'}>{ownerEnabled ? '已启用' : '未启用'}</Badge>
                   {!ownerEnabled && (
                     <span data-testid={`component-disabled-note-${c.id}`}>
@@ -466,14 +468,6 @@ const ComponentRow = memo(function ComponentRow({
           )}
         </div>
 
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className={cn('ut-codepath break-all', hasOverride ? 'text-ink' : 'text-body')}>{displayPath}</span>
-            {hasOverride && <Badge tone="teal">本机路径</Badge>}
-          </div>
-          {hasOverride && <div className="mt-0.5 text-[11px] text-muted">使用本机程序</div>}
-        </div>
-
         <span className="ut-tnum whitespace-nowrap text-right font-mono text-[12px] text-body">{c.sizeMB} MB</span>
 
         <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -527,7 +521,18 @@ const ComponentRow = memo(function ComponentRow({
         </div>
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-hairline-soft pt-2">
+      <div className="mt-2 flex h-7 min-w-0 items-center gap-2 border-t border-hairline-soft pt-2">
+        <span className="shrink-0 text-[11.5px] text-muted">托管路径</span>
+        <span
+          data-testid={`component-managed-path-${c.id}`}
+          title={displayPath}
+          className={cn('ut-codepath min-w-0 flex-1 truncate whitespace-nowrap', hasOverride ? 'text-ink' : 'text-body')}
+        >
+          {displayPath}
+        </span>
+        {hasOverride && <Badge tone="teal">本机路径</Badge>}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
         <span className="shrink-0 text-[11.5px] text-muted">本机程序</span>
         <Input
           aria-label={`${c.name} 本机程序路径`}
@@ -1238,11 +1243,13 @@ export function Components() {
           </div>
         </div>
 
-        <div className={cn(ROW_GRID, 'border-b border-hairline-soft bg-surface-soft px-5 py-2 type-caption-upper text-muted')}>
+        <div
+          data-testid="component-table-header"
+          className={cn(ROW_GRID, 'whitespace-nowrap border-b border-hairline-soft bg-surface-soft px-5 py-1 type-caption-upper text-muted')}
+        >
           <span>组件</span>
           <span>版本</span>
           <span>状态</span>
-          <span>路径</span>
           <span className="text-right">大小</span>
           <span className="text-right">操作</span>
         </div>
@@ -1300,62 +1307,58 @@ export function Components() {
           const requested = optionalRequests.includes(ext.id)
           return (
             <Card key={ext.id} className="overflow-hidden" data-testid={`component-extension-${ext.id}`}>
-              <div className="flex flex-wrap items-start gap-4 px-5 py-4">
-                <div className="flex min-w-0 flex-1 items-start gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-5 py-3">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <IconTile tone="card">
                     <PanelTop className="h-[18px] w-[18px]" strokeWidth={1.7} />
                   </IconTile>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="type-title-sm text-ink">{ext.name}</h3>
-                      <Badge tone="outline">可选扩展</Badge>
-                      <Badge tone="outline">GPL-3.0</Badge>
-                      <Badge tone="outline">Phase 1.8 预留</Badge>
-                    </div>
-                    <p className="mt-1 text-[12.5px] leading-[1.55] text-muted">{ext.description}</p>
-                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted">
-                      <span>
-                        版本 <span className="ut-tnum font-mono text-ink">{ext.version}</span>
-                      </span>
-                      <span>
-                        大小 <span className="ut-tnum font-mono text-ink">{ext.sizeMB} MB</span>
-                      </span>
-                      <span>
-                        文件 <span className="font-mono text-ink">{ext.fileName}</span>
-                      </span>
-                      <span>
-                        许可证 <span className="font-mono text-ink">{ext.license}</span>
-                      </span>
-                      <span>独立进程隔离</span>
-                    </div>
-                  </div>
+                  <h3 className="min-w-0 truncate whitespace-nowrap type-title-sm text-ink">{ext.name}</h3>
                 </div>
+                <div className="flex flex-wrap items-center justify-end gap-2 text-[12px] text-muted">
+                  <span className="whitespace-nowrap">
+                    对应插件 <span className="ut-codepath whitespace-nowrap text-ink">{ext.requiresPlugin}</span>
+                  </span>
+                  <span data-testid="component-extension-translucenttb-gate">
+                    <Badge tone={pluginEnabled ? 'success' : 'outline'}>
+                      {pluginEnabled ? '已启用' : '未启用 · 仅登记'}
+                    </Badge>
+                  </span>
+                  <span data-testid="component-extension-translucenttb-status" className="whitespace-nowrap text-[11.5px] text-muted">
+                    {requested ? '已登记 · 待插件启用' : '未下载 · 仅登记'}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="component-extension-translucenttb-download"
+                    onClick={() => requestOptionalExtension(ext.id, ext.name, ext.requiresPlugin)}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    按需下载
+                  </Button>
+                </div>
+              </div>
 
-                <div className="flex shrink-0 flex-col items-end gap-2">
-                  <div className="flex flex-wrap items-center justify-end gap-2 text-[12px] text-muted">
-                    <span>
-                      对应插件 <span className="ut-codepath text-ink">{ext.requiresPlugin}</span>
-                    </span>
-                    <span data-testid="component-extension-translucenttb-gate">
-                      <Badge tone={pluginEnabled ? 'success' : 'outline'}>
-                        {pluginEnabled ? '已启用' : '未启用 · 仅登记'}
-                      </Badge>
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-end gap-1.5">
-                    <span data-testid="component-extension-translucenttb-status" className="text-[11.5px] text-muted">
-                      {requested ? '已登记 · 待插件启用' : '未下载 · 仅登记'}
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      data-testid="component-extension-translucenttb-download"
-                      onClick={() => requestOptionalExtension(ext.id, ext.name, ext.requiresPlugin)}
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      按需下载
-                    </Button>
-                  </div>
+              <div className="px-5 py-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone="outline">可选扩展</Badge>
+                  <Badge tone="outline">GPL-3.0</Badge>
+                  <Badge tone="outline">Phase 1.8 预留</Badge>
+                </div>
+                <p className="mt-2 text-[12.5px] leading-[1.55] text-muted">{ext.description}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted">
+                  <span>
+                    版本 <span className="ut-tnum font-mono text-ink">{ext.version}</span>
+                  </span>
+                  <span>
+                    大小 <span className="ut-tnum font-mono text-ink">{ext.sizeMB} MB</span>
+                  </span>
+                  <span>
+                    文件 <span className="font-mono text-ink">{ext.fileName}</span>
+                  </span>
+                  <span>
+                    许可证 <span className="font-mono text-ink">{ext.license}</span>
+                  </span>
+                  <span>独立进程隔离</span>
                 </div>
               </div>
 
@@ -1398,8 +1401,8 @@ export function Components() {
       </section>
 
       {/* ---- downloads + health check ---- */}
-      <section className="mt-5 grid grid-cols-12 gap-4">
-        <div className="col-span-8">
+      <section className="mt-5 grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-12">
+        <div className="col-span-1 min-w-0 [@container_main_(min-width:760px)]:col-span-8">
           <SectionHeading
             title="下载任务"
             description="按需下载 · 实时显示进度、速度与剩余时间"
@@ -1480,7 +1483,7 @@ export function Components() {
           </Card>
         </div>
 
-        <div className="col-span-4">
+        <div className="col-span-1 min-w-0 [@container_main_(min-width:760px)]:col-span-4">
           <SectionHeading title="健康检测" description="本地自检 · 不联网" />
           <Card className="p-5">
             <div className="flex items-center gap-2">
@@ -1498,9 +1501,9 @@ export function Components() {
                 ['签名校验', '通过'],
                 ['可执行权限', '正常'],
               ].map(([k, v]) => (
-                <div key={k} className="flex items-center justify-between py-2 text-[12.5px]">
-                  <span className="text-muted">{k}</span>
-                  <span className="ut-tnum font-mono text-[12px] text-ink">{v}</span>
+                <div key={k} className="flex items-center justify-between gap-3 py-2 text-[12.5px]">
+                  <span className="whitespace-nowrap text-muted">{k}</span>
+                  <span className="ut-tnum shrink-0 whitespace-nowrap font-mono text-[12px] text-ink">{v}</span>
                 </div>
               ))}
             </div>

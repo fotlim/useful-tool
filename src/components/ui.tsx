@@ -254,6 +254,7 @@ export function PageHeader({
   title,
   description,
   status,
+  statusBelow = false,
   actions,
   className,
 }: {
@@ -262,6 +263,8 @@ export function PageHeader({
   description?: ReactNode
   /** 只读引擎状态胶囊：与标题同行展示，不混入右侧按钮栏。 */
   status?: ReactNode
+  /** 状态胶囊独立放到标题下方的整行，避免长状态把右侧操作挤到下一行。 */
+  statusBelow?: boolean
   actions?: ReactNode
   className?: string
 }) {
@@ -275,11 +278,16 @@ export function PageHeader({
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-2.5">
             <h1 data-testid="page-header-title" className="type-display-md whitespace-nowrap text-ink">{title}</h1>
-            {status && <div className="whitespace-nowrap">{status}</div>}
+            {status && !statusBelow && <div className="whitespace-nowrap">{status}</div>}
           </div>
         </div>
         {actions && <div data-testid="page-header-actions" className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
       </div>
+      {status && statusBelow && (
+        <div data-testid="page-header-status" className="mt-2 whitespace-nowrap">
+          {status}
+        </div>
+      )}
       {description && (
         <p data-testid="page-header-description" className="mt-2 w-full max-w-[960px] text-[15px] leading-[1.55] text-body">
           {description}
@@ -542,17 +550,17 @@ export function TerminalWindow({
 }) {
   return (
     <div className={cn('overflow-hidden rounded-lg bg-surface-dark text-on-dark', className)} data-surface="dark">
-      <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-2.5">
-        <div className="flex items-center gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-white/10 px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <span className="flex gap-1.5" aria-hidden>
             <span className="h-2.5 w-2.5 rounded-full bg-error/80" />
             <span className="h-2.5 w-2.5 rounded-full bg-warning/80" />
             <span className="h-2.5 w-2.5 rounded-full bg-success/80" />
           </span>
-          <span className="font-mono text-[12px] text-on-dark-soft">{title}</span>
+          <span className="whitespace-nowrap font-mono text-[12px] text-on-dark-soft">{title}</span>
         </div>
-        <div className="flex items-center gap-3 text-[12px] text-on-dark-soft">
-          {status}
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-[12px] text-on-dark-soft">
+          {status && <div className="shrink-0 whitespace-nowrap">{status}</div>}
           {actions}
         </div>
       </div>

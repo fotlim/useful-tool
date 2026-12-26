@@ -558,8 +558,8 @@ export function MemoryCleaner() {
         }
       />
 
-      <section className="grid grid-cols-12 gap-4" aria-label="内存占用与清理规则">
-        <Card tone="dark" className="relative col-span-8 overflow-hidden p-6">
+      <section className="grid grid-cols-1 gap-4 [@container_main_(min-width:820px)]:grid-cols-12" aria-label="内存占用与清理规则">
+        <Card tone="dark" className="relative col-span-1 min-w-0 overflow-hidden p-5 [@container_main_(min-width:820px)]:col-span-8">
           <div
             aria-hidden
             className="pointer-events-none absolute -right-24 -top-28 h-80 w-80 rounded-full bg-primary/10 blur-3xl"
@@ -611,13 +611,13 @@ export function MemoryCleaner() {
                 {phase === 'released'
                   ? `本轮已回收 ${displayFreedLabel} · 占用已降至 ${displayAfterPercent}%`
                   : isTauri()
-                    ? `实时遥测已接入 · 点击「一键释放内存」按所选 ${selectedCount} 个区域回收`
+                    ? `实时遥测已接入 · 已选 ${selectedCount} 个区域待回收`
                     : `可回收 ${reclaimLabel} · 约当前占用的 ${reclaimGb > 0 ? Math.round((reclaimGb / BASE_USED_GB) * 100) : 0}%`}
               </div>
             </div>
           </div>
 
-          <div className="relative mt-5 rounded-md border border-white/10 bg-surface-dark-elevated px-4 py-3" aria-live="polite">
+          <div className="relative mt-4 rounded-md border border-white/10 bg-surface-dark-elevated px-4 py-3" aria-live="polite">
             {phase === 'releasing' ? (
               <div>
                 <div className="flex items-center justify-between gap-3 text-[12.5px]">
@@ -664,7 +664,7 @@ export function MemoryCleaner() {
             )}
           </div>
 
-          <div className="relative mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 text-[11.5px] text-on-dark-soft">
+          <div className="relative mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-[11.5px] text-on-dark-soft">
             <span className="inline-flex items-center gap-1.5">
               <Cpu className="h-3.5 w-3.5" />
               进程 {processLabel}
@@ -675,32 +675,32 @@ export function MemoryCleaner() {
           </div>
         </Card>
 
-        <Card className="col-span-4 flex flex-col p-6">
-          <div className="flex items-center gap-2.5">
+        <Card className="col-span-1 min-w-0 flex flex-col p-5 [@container_main_(min-width:820px)]:col-span-4" data-testid="memory-rules-card">
+          <div className="flex min-w-0 items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-md bg-surface-card">
               <Timer className="h-4 w-4 text-muted" />
             </span>
-            <div>
+            <div className="min-w-0">
               <div className="type-caption-upper text-muted">AUTOMATION</div>
-              <h2 className="type-title-md text-ink">清理规则</h2>
+              <h2 className="whitespace-nowrap type-title-md text-ink">清理规则</h2>
             </div>
           </div>
 
-          <div className="mt-5 flex items-center justify-between gap-3">
-            <div>
-              <div className="type-title-sm text-ink">自动清理</div>
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="whitespace-nowrap type-title-sm text-ink">自动清理</div>
               <p className="mt-0.5 text-[12px] text-muted">内存占用超过阈值时自动释放</p>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
               <span className="text-[12px] text-muted">{autoClean ? '已开启' : '已关闭'}</span>
               <Switch id="memory-auto-clean" checked={autoClean} onChange={handleAutoToggle} label="自动清理" />
             </div>
           </div>
 
           <div className={cn('mt-4 rounded-md bg-surface-soft p-4 transition-opacity', !autoClean && 'opacity-50')}>
-            <div className="flex items-baseline justify-between">
-              <span className="type-caption text-ink">内存阈值自动触发</span>
-              <span className="ut-tnum type-title-sm text-ink">{threshold}%</span>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <span className="whitespace-nowrap type-caption text-ink">内存阈值自动触发</span>
+              <span className="whitespace-nowrap text-[11px] text-muted-soft">达到 {threshold}% 时自动释放</span>
             </div>
             <div data-testid="memory-threshold">
               <Slider
@@ -713,26 +713,25 @@ export function MemoryCleaner() {
                 label="内存阈值"
               />
             </div>
-            <div className="mt-1 flex justify-between text-[11px] text-muted-soft">
+            <div data-testid="memory-threshold-scale" className="mt-1 flex items-center justify-between text-[11px] text-muted-soft">
               <span>60%</span>
-              <span>达到 {threshold}% 时自动释放</span>
               <span>95%</span>
             </div>
           </div>
 
           <div className="mt-5 border-t border-hairline-soft pt-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="type-title-sm text-ink">定时清理</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="whitespace-nowrap type-title-sm text-ink">定时清理</span>
               <span className="text-[11.5px] text-muted-soft">{SCHEDULE_HINT[schedule]}</span>
             </div>
-            <div data-testid="memory-schedule">
-              <Tabs items={SCHEDULE_TABS} value={schedule} onChange={handleSchedule} size="sm" className="mt-2" />
+            <div data-testid="memory-schedule" className="mt-2 flex flex-wrap items-center gap-2">
+              <Tabs items={SCHEDULE_TABS} value={schedule} onChange={handleSchedule} size="sm" />
             </div>
           </div>
 
           <div className="mt-5 border-t border-hairline-soft pt-4">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 type-title-sm text-ink">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 whitespace-nowrap type-title-sm text-ink">
                 <Keyboard className="h-4 w-4 text-muted" />
                 全局快捷键
               </span>
@@ -740,8 +739,8 @@ export function MemoryCleaner() {
                 已注册
               </Badge>
             </div>
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5" aria-label="全局快捷键 Ctrl+Shift+M">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5" aria-label="全局快捷键 Ctrl+Shift+M">
                 <Kbd>Ctrl</Kbd>
                 <span className="text-[11px] text-muted-soft">+</span>
                 <Kbd>Shift</Kbd>
@@ -751,6 +750,8 @@ export function MemoryCleaner() {
               <Button
                 variant="ghost"
                 size="sm"
+                className="shrink-0"
+                data-testid="memory-shortcut-edit"
                 onClick={() => toast('快捷键录制：原型演示，桌面端可重新绑定', 'info')}
               >
                 修改
