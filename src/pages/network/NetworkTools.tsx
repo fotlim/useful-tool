@@ -276,11 +276,11 @@ function RepairPanel() {
 
   return (
     <>
-      <div className="grid grid-cols-12 gap-4">
-        <Card className="col-span-7 p-5">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h2 className="type-title-md text-ink">系统修复项</h2>
+      <div className="grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-12">
+        <Card className="col-span-1 min-w-0 overflow-hidden p-5 [@container_main_(min-width:760px)]:col-span-7">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="whitespace-nowrap type-title-md text-ink">系统修复项</h2>
               <p className="mt-0.5 text-[12.5px] text-muted">勾选要执行的修复项，将按顺序逐项执行；每项都可单独回滚。</p>
             </div>
             <button type="button" onClick={toggleAll} disabled={stage === 'running'} className="type-caption shrink-0 text-primary disabled:opacity-40">
@@ -325,7 +325,7 @@ function RepairPanel() {
             <span className="text-[12.5px] text-muted">
               已选 <span className="ut-tnum text-ink">{selected.length}</span> / {REPAIR_ITEMS.length} 项 · 预计约 {Math.max(1, Math.round(selected.length * 0.65))} 秒
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button variant="secondary" size="sm" onClick={() => setChecked([])} disabled={stage === 'running' || selected.length === 0}>
                 清空
               </Button>
@@ -337,9 +337,9 @@ function RepairPanel() {
           </div>
         </Card>
 
-        <Card className="col-span-5 flex flex-col p-5">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="type-title-md text-ink">执行进度</h2>
+        <Card className="col-span-1 flex min-w-0 flex-col overflow-hidden p-5 [@container_main_(min-width:760px)]:col-span-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="whitespace-nowrap type-title-md text-ink">执行进度</h2>
             <Badge tone={stage === 'done' ? 'success' : stage === 'running' ? 'teal' : 'neutral'} dot={stage !== 'idle'}>
               {stage === 'idle' ? '待开始' : stage === 'running' ? '执行中' : '已完成'}
             </Badge>
@@ -465,10 +465,10 @@ function RepairPanel() {
             <div className="text-on-dark-soft">等待执行…</div>
           ) : (
             logs.map((l, i) => (
-              <div key={`${l.time}-${i}`} className="grid grid-cols-[64px_48px_1fr] gap-2">
-                <span className="text-on-dark-soft">{l.time}</span>
+              <div key={`${l.time}-${i}`} className="grid grid-cols-[64px_48px_minmax(0,1fr)] gap-2">
+                <span className="whitespace-nowrap text-on-dark-soft">{l.time}</span>
                 <span className={l.level === 'OK' ? 'text-accent-teal' : l.level === 'WARN' ? 'text-accent-amber' : l.level === 'ERROR' ? 'text-error' : 'text-on-dark-soft'}>{l.level}</span>
-                <span className="text-on-dark">{l.message}</span>
+                <span className="min-w-0 break-words text-on-dark">{l.message}</span>
               </div>
             ))
           )}
@@ -635,14 +635,14 @@ function PortsPanel() {
 
   return (
     <>
-      <Card className="overflow-hidden">
+      <Card className="min-w-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-4">
           <div>
-            <h2 className="type-title-md text-ink">端口占用</h2>
+            <h2 className="whitespace-nowrap type-title-md text-ink">端口占用</h2>
             <p className="mt-0.5 text-[12.5px] text-muted">查看本机正在监听的端口，找到占用进程后可一键释放。</p>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="relative w-[260px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-[260px] max-w-full">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
               <Input
                 value={query}
@@ -666,91 +666,95 @@ function PortsPanel() {
           </div>
         </div>
 
-        <div className="grid grid-cols-4 divide-x divide-hairline-soft border-b border-hairline-soft bg-surface-soft">
-          <div className="px-5 py-3">
-            <div className="type-caption-upper text-muted">监听端口</div>
-            <div className="ut-tnum mt-0.5 text-[22px] leading-[1.2] text-ink">{ports.length}</div>
-            <div className="text-[11px] text-muted-soft">TCP {tcpCount} · UDP {udpCount}</div>
+        <div className="grid grid-cols-2 divide-x divide-y divide-hairline-soft border-b border-hairline-soft bg-surface-soft [@container_main_(min-width:760px)]:grid-cols-4 [@container_main_(min-width:760px)]:divide-y-0">
+          <div className="min-w-0 px-5 py-3">
+            <div className="whitespace-nowrap type-caption-upper text-muted">监听端口</div>
+            <div className="ut-tnum mt-0.5 whitespace-nowrap text-[22px] leading-[1.2] text-ink">{ports.length}</div>
+            <div className="whitespace-nowrap text-[11px] text-muted-soft">TCP {tcpCount} · UDP {udpCount}</div>
           </div>
-          <div className="px-5 py-3">
-            <div className="type-caption-upper text-muted">本应用占用</div>
-            <div className="ut-tnum mt-0.5 text-[22px] leading-[1.2] text-ink">{sidecarCount}</div>
-            <div className="text-[11px] text-muted-soft">useful-tool-sidecar.exe</div>
+          <div className="min-w-0 px-5 py-3">
+            <div className="whitespace-nowrap type-caption-upper text-muted">本应用占用</div>
+            <div className="ut-tnum mt-0.5 whitespace-nowrap text-[22px] leading-[1.2] text-ink">{sidecarCount}</div>
+            <div className="whitespace-nowrap text-[11px] text-muted-soft">useful-tool-sidecar.exe</div>
           </div>
-          <div className="px-5 py-3">
-            <div className="type-caption-upper text-muted">系统保留</div>
-            <div className="ut-tnum mt-0.5 text-[22px] leading-[1.2] text-ink">{systemCount}</div>
-            <div className="text-[11px] text-muted-soft">受保护 · 不可释放</div>
+          <div className="min-w-0 px-5 py-3">
+            <div className="whitespace-nowrap type-caption-upper text-muted">系统保留</div>
+            <div className="ut-tnum mt-0.5 whitespace-nowrap text-[22px] leading-[1.2] text-ink">{systemCount}</div>
+            <div className="whitespace-nowrap text-[11px] text-muted-soft">受保护 · 不可释放</div>
           </div>
-          <div className="px-5 py-3">
-            <div className="type-caption-upper text-muted">可释放</div>
-            <div className="ut-tnum mt-0.5 text-[22px] leading-[1.2] text-ink">{releasableCount}</div>
-            <div className="text-[11px] text-muted-soft">释放前需二次确认</div>
+          <div className="min-w-0 px-5 py-3">
+            <div className="whitespace-nowrap type-caption-upper text-muted">可释放</div>
+            <div className="ut-tnum mt-0.5 whitespace-nowrap text-[22px] leading-[1.2] text-ink">{releasableCount}</div>
+            <div className="whitespace-nowrap text-[11px] text-muted-soft">释放前需二次确认</div>
           </div>
         </div>
 
-        <div className="grid grid-cols-[64px_56px_minmax(0,1fr)_64px_150px_120px_76px] gap-3 border-b border-hairline-soft px-5 py-2 type-caption-upper text-muted">
-          <span>端口</span>
-          <span>协议</span>
-          <span>进程</span>
-          <span>PID</span>
-          <span>监听地址</span>
-          <span>服务</span>
-          <span className="text-right">操作</span>
-        </div>
+        <div className="w-full overflow-x-auto">
+          <div className="min-w-[860px]">
+            <div className="grid grid-cols-[64px_56px_minmax(0,1fr)_64px_150px_120px_76px] gap-3 border-b border-hairline-soft px-5 py-2 type-caption-upper text-muted">
+              <span className="whitespace-nowrap">端口</span>
+              <span className="whitespace-nowrap">协议</span>
+              <span className="whitespace-nowrap">进程</span>
+              <span className="whitespace-nowrap">PID</span>
+              <span className="whitespace-nowrap">监听地址</span>
+              <span className="whitespace-nowrap">服务</span>
+              <span className="whitespace-nowrap text-right">操作</span>
+            </div>
 
-        {loading ? (
-          <div className="flex items-center justify-center gap-2 px-5 py-12 text-[13px] text-muted">
-            <LoaderCircle className="h-4 w-4 animate-spin text-primary" />
-            正在读取端口占用…
-          </div>
-        ) : loadError ? (
-          <div className="px-5 py-12 text-center text-[13px] text-muted">端口表读取失败：{loadError}</div>
-        ) : visible.length === 0 ? (
-          <div className="px-5 py-12 text-center text-[13px] text-muted">
-            {q ? `没有找到匹配「${query}」的端口` : '未发现监听端口'}
-          </div>
-        ) : (
-          <div>
-            {visible.map((p) => (
-              <div
-                key={p.id}
-                className={cn(
-                  'relative grid grid-cols-[64px_56px_minmax(0,1fr)_64px_150px_120px_76px] items-center gap-3 border-b border-hairline-soft px-5 py-2.5 text-[13px] last:border-b-0',
-                  p.sidecar || p.ownApp ? 'bg-surface-cream-strong' : 'hover:bg-surface-soft',
-                )}
-              >
-                {(p.sidecar || p.ownApp) && <span className="absolute left-0 top-0 h-full w-[3px] bg-primary" aria-hidden />}
-                <span className="ut-tnum font-mono text-[13px] text-ink">{p.port}</span>
-                <span>
-                  <Badge tone="outline" className="px-2 py-0.5">
-                    {p.protocol}
-                  </Badge>
-                </span>
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="truncate font-mono text-[12.5px] text-ink" title={p.processPath}>
-                    {p.process}
-                  </span>
-                  {p.sidecar && <Badge tone="coral">本应用 Sidecar</Badge>}
-                  {p.ownApp && !p.sidecar && <Badge tone="coral">本应用</Badge>}
-                  {p.system && <Badge tone="neutral">系统</Badge>}
-                </span>
-                <span className="ut-tnum font-mono text-[12px] text-muted">{p.pid}</span>
-                <span className="font-mono text-[12px] text-muted">{p.address}</span>
-                <span className="truncate text-[12px] text-muted">{p.service}</span>
-                <span className="text-right">
-                  {p.system ? (
-                    <span className="text-[11px] text-muted-soft">系统保护</span>
-                  ) : (
-                    <Button variant="danger" size="sm" className="h-7 px-2.5" onClick={() => setPending(p)}>
-                      释放
-                    </Button>
-                  )}
-                </span>
+            {loading ? (
+              <div className="flex items-center justify-center gap-2 px-5 py-12 text-[13px] text-muted">
+                <LoaderCircle className="h-4 w-4 animate-spin text-primary" />
+                正在读取端口占用…
               </div>
-            ))}
+            ) : loadError ? (
+              <div className="px-5 py-12 text-center text-[13px] text-muted">端口表读取失败：{loadError}</div>
+            ) : visible.length === 0 ? (
+              <div className="px-5 py-12 text-center text-[13px] text-muted">
+                {q ? `没有找到匹配「${query}」的端口` : '未发现监听端口'}
+              </div>
+            ) : (
+              <div>
+                {visible.map((p) => (
+                  <div
+                    key={p.id}
+                    className={cn(
+                      'relative grid grid-cols-[64px_56px_minmax(0,1fr)_64px_150px_120px_76px] items-center gap-3 border-b border-hairline-soft px-5 py-2.5 text-[13px] last:border-b-0',
+                      p.sidecar || p.ownApp ? 'bg-surface-cream-strong' : 'hover:bg-surface-soft',
+                    )}
+                  >
+                    {(p.sidecar || p.ownApp) && <span className="absolute left-0 top-0 h-full w-[3px] bg-primary" aria-hidden />}
+                    <span className="ut-tnum whitespace-nowrap font-mono text-[13px] text-ink">{p.port}</span>
+                    <span>
+                      <Badge tone="outline" className="px-2 py-0.5">
+                        {p.protocol}
+                      </Badge>
+                    </span>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-mono text-[12.5px] text-ink" title={p.processPath}>
+                        {p.process}
+                      </span>
+                      {p.sidecar && <Badge tone="coral">本应用 Sidecar</Badge>}
+                      {p.ownApp && !p.sidecar && <Badge tone="coral">本应用</Badge>}
+                      {p.system && <Badge tone="neutral">系统</Badge>}
+                    </span>
+                    <span className="ut-tnum whitespace-nowrap font-mono text-[12px] text-muted">{p.pid}</span>
+                    <span className="whitespace-nowrap font-mono text-[12px] text-muted">{p.address}</span>
+                    <span className="truncate text-[12px] text-muted">{p.service}</span>
+                    <span className="text-right">
+                      {p.system ? (
+                        <span className="whitespace-nowrap text-[11px] text-muted-soft">系统保护</span>
+                      ) : (
+                        <Button variant="danger" size="sm" className="h-7 px-2.5" onClick={() => setPending(p)}>
+                          释放
+                        </Button>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-        )}
+        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft px-5 py-3 text-[12px] text-muted">
           <span>显示 {visible.length} / {ports.length} 条 · 更新于 {loading ? '…' : tauri ? updatedAt : '14:32:06'}</span>
@@ -1091,10 +1095,10 @@ function HostsPanel() {
 
   return (
     <>
-      <div className="grid grid-cols-12 gap-4">
-        <div className="col-span-4 space-y-4">
-          <Card className="p-2">
-            <div className="px-2 py-1.5 type-caption-upper text-muted">Hosts 方案</div>
+      <div className="grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-12">
+        <div className="col-span-1 min-w-0 space-y-4 [@container_main_(min-width:760px)]:col-span-4">
+          <Card className="min-w-0 overflow-hidden p-2">
+            <div className="whitespace-nowrap px-2 py-1.5 type-caption-upper text-muted">Hosts 方案</div>
             <div className="space-y-1">
               {schemes.map((s) => {
                 const isActive = s.id === activeScheme
@@ -1114,8 +1118,8 @@ function HostsPanel() {
                       <Icon className="h-4 w-4" strokeWidth={1.8} />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5">
-                        <span className="text-[13px] text-ink">{s.name}</span>
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <span className="whitespace-nowrap text-[13px] text-ink">{s.name}</span>
                         {isApplied && <Badge tone="teal">生效中</Badge>}
                       </span>
                       <span className="block truncate text-[11px] text-muted">{s.desc}</span>
@@ -1138,10 +1142,10 @@ function HostsPanel() {
             </Button>
           </Card>
 
-          <Card className="p-4">
+          <Card className="min-w-0 overflow-hidden p-4">
             <div className="flex items-center gap-2">
               <Info className="h-4 w-4 text-muted" strokeWidth={1.8} />
-              <span className="type-title-sm text-ink">方案说明</span>
+              <span className="whitespace-nowrap type-title-sm text-ink">方案说明</span>
             </div>
             <p className="mt-2 text-[12px] leading-[1.6] text-muted">
               Hosts 优先级高于 DNS。应用方案时会先把原文件备份为 hosts.bak，再写入新内容并刷新 DNS 缓存。
@@ -1170,11 +1174,11 @@ function HostsPanel() {
           </Card>
         </div>
 
-        <Card className="col-span-8 p-5">
+        <Card className="col-span-1 min-w-0 overflow-hidden p-5 [@container_main_(min-width:760px)]:col-span-8">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="type-title-md text-ink">{active.name}</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="whitespace-nowrap type-title-md text-ink">{active.name}</h2>
                 <Badge tone="outline">Hosts 方案</Badge>
                 {activeScheme === appliedScheme ? (
                   <Badge tone="teal" dot>
@@ -1200,14 +1204,14 @@ function HostsPanel() {
             </div>
           )}
 
-          <div className="mt-4 grid grid-cols-2 gap-3">
+          <div className="mt-4 grid grid-cols-1 gap-3 [@container_main_(min-width:760px)]:grid-cols-2">
             {groups.map((group) => {
               const groupEntries = active.entries.filter((e) => e.group === group)
               return (
                 <div key={group} className="overflow-hidden rounded-md border border-hairline-soft">
                   <div className="flex items-center justify-between bg-surface-soft px-3 py-1.5">
-                    <span className="type-caption text-ink">{group}</span>
-                    <span className="text-[11px] text-muted-soft">
+                    <span className="whitespace-nowrap type-caption text-ink">{group}</span>
+                    <span className="whitespace-nowrap text-[11px] text-muted-soft">
                       {groupEntries.filter((e) => e.enabled).length} / {groupEntries.length} 启用
                     </span>
                   </div>
@@ -1257,7 +1261,7 @@ function HostsPanel() {
                 写入 <span className="font-mono text-ink">{HOSTS_PATH}</span> 需要管理员权限，应用前自动备份。
               </span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {tauri && (
                 <Button variant="secondary" onClick={() => void restoreHosts()} disabled={applyingHosts}>
                   还原系统 hosts

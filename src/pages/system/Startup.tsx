@@ -354,15 +354,15 @@ function SummaryCard({
   return (
     <div
       className={cn(
-        'rounded-lg border p-5',
+        'min-w-0 overflow-hidden rounded-lg border p-5',
         dark ? 'border-transparent bg-surface-dark text-on-dark' : 'border-hairline bg-surface-card',
       )}
     >
       <div className="flex items-center justify-between">
-        <span className={cn('type-caption-upper', dark ? 'text-on-dark-soft' : 'text-muted')}>{label}</span>
-        <Icon className={cn('h-[18px] w-[18px]', dark ? 'text-on-dark-soft' : 'text-muted')} strokeWidth={1.7} />
+        <span className={cn('whitespace-nowrap type-caption-upper', dark ? 'text-on-dark-soft' : 'text-muted')}>{label}</span>
+        <Icon className={cn('h-[18px] w-[18px] shrink-0', dark ? 'text-on-dark-soft' : 'text-muted')} strokeWidth={1.7} />
       </div>
-      <div className={cn('ut-tnum mt-2 type-display-md', dark ? 'text-on-dark' : 'text-ink')}>{value} 项</div>
+      <div className={cn('ut-tnum mt-2 whitespace-nowrap type-display-md', dark ? 'text-on-dark' : 'text-ink')}>{value} 项</div>
       <div className={cn('mt-1 text-[12px]', dark ? 'text-on-dark-soft' : 'text-muted')}>{hint}</div>
     </div>
   )
@@ -596,7 +596,7 @@ export function Startup() {
         }
       />
 
-      <section className="grid grid-cols-4 gap-4" aria-label="启动项统计">
+      <section className="grid grid-cols-2 gap-4 [@container_main_(min-width:760px)]:grid-cols-4" aria-label="启动项统计">
         <SummaryCard label="全部启动项" value={items.length} hint={`来自 ${sourceCount} 个启动位置`} icon={Rocket} dark />
         <SummaryCard label="已启用" value={enabledCount} hint="登录时自动运行" icon={Power} />
         <SummaryCard label="已禁用" value={disabledCount} hint="不会随系统启动" icon={PowerOff} />
@@ -604,7 +604,7 @@ export function Startup() {
       </section>
 
       {tauri && (
-        <Card className="mt-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <Card className="mt-4 flex min-w-0 flex-wrap items-center justify-between gap-3 overflow-hidden px-4 py-3">
           <div className="flex items-start gap-3">
             <Rocket className="mt-0.5 h-4 w-4 shrink-0 text-accent-amber" />
             <div>
@@ -614,7 +614,7 @@ export function Startup() {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <span className="text-[12px] text-muted">{ownAutostart ? '已开启' : '已关闭'}</span>
             <span data-testid="startup-own-autostart">
               <Switch
@@ -628,9 +628,9 @@ export function Startup() {
         </Card>
       )}
 
-      <Card tone="soft" className="mt-4 flex items-start gap-3 px-4 py-3">
+      <Card tone="soft" className="mt-4 flex min-w-0 items-start gap-3 overflow-hidden px-4 py-3">
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-accent-amber" />
-        <p className="text-[13px] leading-[1.55] text-body">
+        <p className="min-w-0 text-[13px] leading-[1.55] text-body">
           {tauri ? (
             <>
               <span className="font-medium text-ink">HKLM 与公共启动文件夹写入需提权 Helper</span>
@@ -649,18 +649,18 @@ export function Startup() {
         </Badge>
       </Card>
 
-      <Card className="mt-4 overflow-hidden">
+      <Card className="mt-4 min-w-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-4">
           <div>
-            <h2 className="type-title-md text-ink">启动项列表</h2>
+            <h2 className="whitespace-nowrap type-title-md text-ink">启动项列表</h2>
             <p className="mt-0.5 text-[12.5px] text-muted">
               共 {items.length} 项 · 显示 {visible.length} 项 · 点击路径展开查看
             </p>
           </div>
-          <div className="relative">
+          <div className="relative w-[280px] max-w-full">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-soft" />
             <Input
-              className="h-9 w-[280px] pl-9 text-[13px]"
+              className="h-9 w-full min-w-0 pl-9 text-[13px]"
               placeholder="搜索名称、发布者或路径…"
               aria-label="搜索启动项"
               value={query}
@@ -681,8 +681,8 @@ export function Startup() {
           </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full table-fixed border-collapse text-left" aria-label="启动项列表">
+        <div className="w-full overflow-x-auto">
+          <table className="w-full min-w-[860px] table-fixed border-collapse text-left" aria-label="启动项列表">
             <colgroup>
               <col style={{ width: '27%' }} />
               <col style={{ width: '10%' }} />
@@ -693,12 +693,12 @@ export function Startup() {
             </colgroup>
             <thead>
               <tr className="border-b border-hairline-soft">
-                <th className="py-2.5 pl-5 pr-2 type-caption-upper text-muted">名称</th>
-                <th className="px-2 py-2.5 type-caption-upper text-muted">来源</th>
-                <th className="px-2 py-2.5 type-caption-upper text-muted">发布者</th>
-                <th className="px-2 py-2.5 type-caption-upper text-muted">状态</th>
-                <th className="px-2 py-2.5 type-caption-upper text-muted">风险</th>
-                <th className="py-2.5 pl-2 pr-5 type-caption-upper text-muted">操作</th>
+                <th className="whitespace-nowrap py-2.5 pl-5 pr-2 type-caption-upper text-muted">名称</th>
+                <th className="whitespace-nowrap px-2 py-2.5 type-caption-upper text-muted">来源</th>
+                <th className="whitespace-nowrap px-2 py-2.5 type-caption-upper text-muted">发布者</th>
+                <th className="whitespace-nowrap px-2 py-2.5 type-caption-upper text-muted">状态</th>
+                <th className="whitespace-nowrap px-2 py-2.5 type-caption-upper text-muted">风险</th>
+                <th className="whitespace-nowrap py-2.5 pl-2 pr-5 type-caption-upper text-muted">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -859,15 +859,15 @@ export function Startup() {
         </div>
       </Card>
 
-      <section className="mt-4 grid grid-cols-3 gap-4" aria-label="启动位置分布">
+      <section className="mt-4 grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-3" aria-label="启动位置分布">
         {SOURCE_ORDER.map((source) => {
           const list = items.filter((i) => i.source === source)
           const enabled = list.filter((i) => i.enabled).length
           const meta = SOURCE_META[source]
           return (
-            <Card key={source} className="p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-[13px] text-ink">{source}</span>
+            <Card key={source} className="min-w-0 overflow-hidden p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="whitespace-nowrap font-mono text-[13px] text-ink">{source}</span>
                 <Badge tone={meta.helper ? 'warning' : 'success'} dot>
                   {meta.helper ? '需提权 Helper' : '直接写入'}
                 </Badge>

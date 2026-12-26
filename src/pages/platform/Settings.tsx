@@ -126,7 +126,7 @@ function Panel({
   return (
     <section className={className}>
       <SectionHeading title={title} description={description} action={action} />
-      <Card className={bodyClassName ?? 'p-5'}>{children}</Card>
+      <Card className={bodyClassName ?? 'min-w-0 overflow-hidden p-5'}>{children}</Card>
     </section>
   )
 }
@@ -145,7 +145,7 @@ function ToggleRow({
   badge?: ReactNode
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-3.5 first:pt-0 last:pb-0">
+    <div className="flex flex-wrap items-center justify-between gap-4 py-3.5 first:pt-0 last:pb-0">
       <div className="min-w-0">
         <div className="flex items-center gap-2 text-[14px] font-medium text-ink">
           {title}
@@ -209,14 +209,14 @@ export function Settings() {
         }
       />
 
-      <Card className="mb-5 flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-        <div className="flex items-center gap-2.5">
+      <Card className="mb-5 flex min-w-0 flex-wrap items-center justify-between gap-3 overflow-hidden px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2.5">
           <ShieldCheck className="h-4 w-4 shrink-0 text-accent-teal" strokeWidth={1.8} />
           <p className="text-[13px] text-body">
             所有设置保存在本机 <span className="font-mono text-[12px] text-ink">config.json</span>，修改立即生效，无需手动保存。
           </p>
         </div>
-        <Badge tone="success" dot>
+        <Badge tone="success" dot className="shrink-0">
           已自动保存
         </Badge>
       </Card>
@@ -224,12 +224,12 @@ export function Settings() {
       <div className="grid grid-cols-12 gap-x-4 gap-y-5">
         {/* ---- appearance / theme ---- */}
         <Panel
-          className="col-span-12"
+          className="col-span-12 min-w-0"
           title="外观主题"
           description="选择界面配色，点击立即切换整个应用的主题。"
           action={<Palette className="h-4 w-4 text-muted" strokeWidth={1.7} />}
         >
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 [@container_main_(min-width:560px)]:grid-cols-2 [@container_main_(min-width:960px)]:grid-cols-3">
             {THEME_OPTIONS.map((option) => {
               const active = theme === option.id
               const Icon = option.icon
@@ -305,13 +305,14 @@ export function Settings() {
               </label>
               <p className="mt-0.5 text-[12px] text-muted">显示在工作台标题；留空恢复默认「{DEFAULT_GREETING}」。</p>
             </div>
-            <div className="flex w-full max-w-[360px] items-center gap-2">
+            <div className="flex w-full min-w-0 max-w-[360px] flex-wrap items-center gap-2">
               <Input
                 id="dashboard-greeting"
                 data-testid="dashboard-greeting-input"
                 value={greeting}
                 onChange={(e) => setGreeting(e.target.value)}
                 placeholder={DEFAULT_GREETING}
+                className="min-w-[180px] flex-1"
               />
               <Button variant="secondary" size="sm" onClick={() => { setGreeting(DEFAULT_GREETING); toast('已恢复默认问候语', 'success') }}>
                 恢复默认
@@ -322,7 +323,7 @@ export function Settings() {
 
         {/* ---- global component repository ---- */}
         <Panel
-          className="col-span-12"
+          className="col-span-12 min-w-0"
           title="全局组件仓库目录"
           description="所有托管组件的二进制都下载到这里，默认 bin/（相对程序目录），也可以填写绝对路径。"
           action={<FolderOpen className="h-4 w-4 text-muted" strokeWidth={1.7} />}
@@ -340,12 +341,12 @@ export function Settings() {
 
         {/* ---- plugin trust policy ---- */}
         <Panel
-          className="col-span-12"
+          className="col-span-12 min-w-0"
           title="插件与安全"
           description="插件信任策略决定本地插件能否使用原生能力，也是分享插件包时的安全边界。"
           action={<ShieldCheck className="h-4 w-4 text-muted" strokeWidth={1.7} />}
         >
-          <div className="grid grid-cols-2 gap-3" role="radiogroup" aria-label="插件信任模式">
+          <div className="grid grid-cols-1 gap-3 [@container_main_(min-width:560px)]:grid-cols-2" role="radiogroup" aria-label="插件信任模式">
             {PLUGIN_TRUST_OPTIONS.map((option) => {
               const active = config.pluginTrustMode === option.id
               return (
@@ -381,7 +382,7 @@ export function Settings() {
 
         {/* ---- startup & tray switches ---- */}
         <Panel
-          className="col-span-12"
+          className="col-span-12 min-w-0"
           title="启动与托盘"
           description="控制程序在后台的启动方式与托盘行为。"
         >
@@ -411,7 +412,7 @@ export function Settings() {
         <TrayMenuConfigurator />
 
         {/* ---- portable mode ---- */}
-        <Panel className="col-span-5" title="便携模式" description="把数据留在程序目录，不写注册表。">
+        <Panel className="col-span-12 min-w-0 [@container_main_(min-width:760px)]:col-span-5" title="便携模式" description="把数据留在程序目录，不写注册表。">
           <div>
             <ToggleRow
               title="便携模式"
@@ -424,12 +425,12 @@ export function Settings() {
             <label htmlFor="data-dir" className="type-caption text-ink">
               数据目录
             </label>
-            <div className="mt-1.5 flex gap-2">
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
               <Input
                 id="data-dir"
                 value={dataDir}
                 onChange={(e) => setDataDir(e.target.value)}
-                className="font-mono text-[12.5px]"
+                className="min-w-[180px] flex-1 font-mono text-[12.5px]"
                 data-testid="data-dir-input"
               />
               <Button
@@ -449,47 +450,51 @@ export function Settings() {
 
         {/* ---- shortcuts ---- */}
         <Panel
-          className="col-span-7"
+          className="col-span-12 min-w-0 [@container_main_(min-width:760px)]:col-span-7"
           title="全局快捷键"
           description="在任意窗口中都可以触发，点击「重新录制」可改键。"
           action={<Keyboard className="h-4 w-4 text-muted" strokeWidth={1.7} />}
-          bodyClassName="overflow-hidden p-0"
+          bodyClassName="min-w-0 overflow-hidden p-0"
         >
-          <div className="grid grid-cols-[1fr_210px_104px] gap-3 border-b border-hairline-soft bg-surface-soft px-5 py-2 type-caption-upper text-muted">
-            <span>功能</span>
-            <span>快捷键</span>
-            <span className="text-right">操作</span>
-          </div>
-          {SHORTCUTS.map((s) => (
-            <div
-              key={s.id}
-              className="grid grid-cols-[1fr_210px_104px] items-center gap-3 border-b border-hairline-soft px-5 py-2.5 last:border-b-0 hover:bg-surface-soft"
-            >
-              <div>
-                <div className="text-[13.5px] font-medium text-ink">{s.action}</div>
-                <div className="text-[11px] text-muted-soft">{s.hint}</div>
+          <div className="w-full min-w-0 overflow-x-auto">
+            <div className="min-w-[480px]">
+              <div className="grid grid-cols-[1fr_210px_104px] gap-3 border-b border-hairline-soft bg-surface-soft px-5 py-2 type-caption-upper text-muted">
+                <span className="whitespace-nowrap">功能</span>
+                <span className="whitespace-nowrap">快捷键</span>
+                <span className="whitespace-nowrap text-right">操作</span>
               </div>
-              <div className="flex items-center gap-1" aria-label={s.keys.join('+')}>
-                <span className="sr-only">{s.keys.join('+')}</span>
-                {s.keys.map((key, i) => (
-                  <span key={key} className="flex items-center gap-1">
-                    {i > 0 && <span className="text-[11px] text-muted-soft">+</span>}
-                    <Kbd>{key}</Kbd>
-                  </span>
-                ))}
-              </div>
-              <div className="flex justify-end">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  data-testid={`shortcut-record-${s.id}`}
-                  onClick={() => toast(`「${s.action}」快捷键录制已开始 —— 请按下新的组合键（原型演示）`, 'info')}
+              {SHORTCUTS.map((s) => (
+                <div
+                  key={s.id}
+                  className="grid grid-cols-[1fr_210px_104px] items-center gap-3 border-b border-hairline-soft px-5 py-2.5 last:border-b-0 hover:bg-surface-soft"
                 >
-                  重新录制
-                </Button>
-              </div>
+                  <div>
+                    <div className="text-[13.5px] font-medium text-ink">{s.action}</div>
+                    <div className="text-[11px] text-muted-soft">{s.hint}</div>
+                  </div>
+                  <div className="flex items-center gap-1" aria-label={s.keys.join('+')}>
+                    <span className="sr-only">{s.keys.join('+')}</span>
+                    {s.keys.map((key, i) => (
+                      <span key={key} className="flex items-center gap-1">
+                        {i > 0 && <span className="text-[11px] text-muted-soft">+</span>}
+                        <Kbd>{key}</Kbd>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex justify-end">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      data-testid={`shortcut-record-${s.id}`}
+                      onClick={() => toast(`「${s.action}」快捷键录制已开始 —— 请按下新的组合键（原型演示）`, 'info')}
+                    >
+                      重新录制
+                    </Button>
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
+          </div>
           <div className="flex items-center gap-1.5 border-t border-hairline-soft px-5 py-2.5 text-[11px] text-muted-soft">
             <Keyboard className="h-3.5 w-3.5" />
             快捷键为全局生效；与系统或其他应用冲突时会提示重新分配。
@@ -498,11 +503,11 @@ export function Settings() {
 
         {/* ---- config management ---- */}
         <Panel
-          className="col-span-7"
+          className="col-span-12 min-w-0 [@container_main_(min-width:760px)]:col-span-7"
           title="配置管理"
           description="导出、导入全部设置，换机迁移不用重来。"
         >
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 [@container_main_(min-width:560px)]:grid-cols-2">
             <div className="rounded-lg border border-hairline-soft p-4">
               <div className="flex items-center gap-2">
                 <span className="flex h-8 w-8 items-center justify-center rounded-md bg-surface-card text-ink">
@@ -550,13 +555,13 @@ export function Settings() {
         </Panel>
 
         {/* ---- about ---- */}
-        <Panel className="col-span-5" title="关于" description="版本与构建信息。">
+        <Panel className="col-span-12 min-w-0 [@container_main_(min-width:760px)]:col-span-5" title="关于" description="版本与构建信息。">
           <div className="flex items-start gap-3">
             <IconTile tone="coral">
               <SpikeMark className="h-5 w-5" />
             </IconTile>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="type-title-md text-ink">Useful Tool</span>
               <Badge tone="coral">Phase 1.8</Badge>
               </div>

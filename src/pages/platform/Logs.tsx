@@ -460,8 +460,8 @@ export function Logs() {
       />
 
       {/* ---- level summary ---- */}
-      <section className="mb-4 grid grid-cols-4 gap-3" aria-label="日志级别统计">
-        <Card className="flex items-center justify-between px-4 py-3">
+      <section className="mb-4 grid grid-cols-2 gap-3 [@container_main_(min-width:760px)]:grid-cols-4" aria-label="日志级别统计">
+        <Card className="flex min-w-0 items-center justify-between overflow-hidden px-4 py-3">
           <div>
             <div className="type-caption-upper text-muted">日志总数</div>
             <div className="ut-tnum type-display-sm text-ink">{logs.length}</div>
@@ -469,7 +469,7 @@ export function Logs() {
           <span className="font-mono text-[11px] text-muted-soft">条</span>
         </Card>
         {(['INFO', 'WARN', 'ERROR'] as LogLevel[]).map((lv) => (
-          <Card key={lv} className="flex items-center justify-between px-4 py-3">
+          <Card key={lv} className="flex min-w-0 items-center justify-between overflow-hidden px-4 py-3">
             <div>
               <div className="type-caption-upper flex items-center gap-1.5 text-muted">
                 <span className={cn('h-1.5 w-1.5 rounded-full', LEVEL_DOT[lv])} />
@@ -485,9 +485,9 @@ export function Logs() {
       </section>
 
       {/* ---- filter bar ---- */}
-      <Card className="mb-4 p-4">
+      <Card className="mb-4 min-w-0 overflow-hidden p-4">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="relative min-w-[260px] flex-1">
+          <div className="relative min-w-[220px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
             <Input
               value={query}
@@ -616,7 +616,7 @@ export function Logs() {
           </span>
         }
         actions={
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
             <span className="flex items-center gap-1.5 text-[12px] text-on-dark-soft">
               自动滚动
               <Switch checked={autoScroll} onChange={setAutoScroll} label="自动滚动" />

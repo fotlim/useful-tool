@@ -107,8 +107,8 @@ export function PluginHash() {
         description="拖入文件，一次算出 MD5 / SHA1 / SHA256。全部在本机完成，文件不会上传。"
       />
 
-      <div className="grid grid-cols-12 gap-4">
-        <div className="col-span-8 space-y-4">
+      <div className="grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-12">
+        <div className="col-span-1 min-w-0 space-y-4 [@container_main_(min-width:760px)]:col-span-8">
           {phase === 'idle' && (
             <button
               type="button"
@@ -126,7 +126,7 @@ export function PluginHash() {
                 startHash()
               }}
               className={cn(
-                'flex min-h-[252px] w-full flex-col items-center justify-center gap-2 rounded-lg border-[1.5px] border-dashed px-6 py-12 text-center transition-colors',
+                'flex min-h-[252px] w-full min-w-0 flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border-[1.5px] border-dashed px-6 py-12 text-center transition-colors',
                 dragOver ? 'border-primary bg-primary/5' : 'border-hairline bg-canvas hover:border-primary/60 hover:bg-surface-soft',
               )}
             >
@@ -145,7 +145,7 @@ export function PluginHash() {
           )}
 
           {phase === 'hashing' && (
-            <Card className="p-6">
+            <Card className="min-w-0 overflow-hidden p-6">
               <div className="flex items-center gap-3">
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-surface-card text-primary">
                   <Loader2 className="h-5 w-5 animate-spin" />
@@ -166,7 +166,7 @@ export function PluginHash() {
           )}
 
           {phase === 'done' && (
-            <Card className="overflow-hidden">
+            <Card className="min-w-0 overflow-hidden">
               <div className="flex flex-wrap items-center gap-3 border-b border-hairline-soft bg-surface-soft px-5 py-3.5">
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-hairline bg-canvas text-primary">
                   <FileText className="h-[18px] w-[18px]" strokeWidth={1.8} />
@@ -185,9 +185,9 @@ export function PluginHash() {
               </div>
 
               <div className="p-5">
-                <div className="flex items-end justify-between gap-3">
+                <div className="flex flex-wrap items-end justify-between gap-3">
                   <div>
-                    <h2 className="type-title-md text-ink">校验结果</h2>
+                    <h2 className="whitespace-nowrap type-title-md text-ink">校验结果</h2>
                     <p className="mt-0.5 text-[12px] text-muted">已选 {activeAlgos.length} 个算法 · 耗时 0.42 秒</p>
                   </div>
                   <span className="type-caption-upper text-muted-soft">DIGEST</span>
@@ -197,7 +197,7 @@ export function PluginHash() {
                   {activeAlgos.map((algo) => (
                     <div
                       key={algo}
-                      className="flex items-center gap-3 rounded-md border border-hairline bg-canvas px-3.5 py-3"
+                      className="flex min-w-0 items-center gap-3 rounded-md border border-hairline bg-canvas px-3.5 py-3"
                     >
                       <span className="w-[64px] shrink-0">
                         <span className="block type-caption text-ink">{algo}</span>
@@ -231,10 +231,10 @@ export function PluginHash() {
             </Card>
           )}
 
-          <Card className="p-5">
+          <Card className="min-w-0 overflow-hidden p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="type-title-sm text-ink">对比哈希</h2>
+                <h2 className="whitespace-nowrap type-title-sm text-ink">对比哈希</h2>
                 <p className="mt-0.5 text-[12px] text-muted">把对方提供的校验值粘贴进来，自动与计算结果比对。</p>
               </div>
               {!hasCompare && <span className="type-caption font-normal text-muted-soft">未比对</span>}
@@ -249,13 +249,13 @@ export function PluginHash() {
                 </Badge>
               )}
             </div>
-            <div className="mt-3 flex gap-2">
+            <div className="mt-3 flex flex-wrap gap-2">
               <Input
                 data-testid="hash-compare-input"
                 value={compare}
                 onChange={(e) => setCompare(e.target.value)}
                 placeholder="粘贴要对比的哈希值…"
-                className="font-mono text-[12px]"
+                className="min-w-0 flex-1 font-mono text-[12px]"
                 aria-label="对比哈希输入"
               />
               <Button variant="secondary" className="shrink-0" onClick={() => setCompare(HASHES.SHA256)}>
@@ -268,9 +268,9 @@ export function PluginHash() {
           </Card>
         </div>
 
-        <aside className="col-span-4 space-y-4">
-          <Card className="p-5">
-            <h2 className="type-title-sm text-ink">算法</h2>
+        <aside className="col-span-1 min-w-0 space-y-4 [@container_main_(min-width:760px)]:col-span-4">
+          <Card className="min-w-0 overflow-hidden p-5">
+            <h2 className="whitespace-nowrap type-title-sm text-ink">算法</h2>
             <p className="mt-0.5 text-[12px] text-muted">选择要计算的哈希算法</p>
             <div className="mt-3 space-y-2">
               {ALGO_ORDER.map((algo) => (
@@ -298,10 +298,10 @@ export function PluginHash() {
             </p>
           </Card>
 
-          <Card tone="dark" className="p-5">
+          <Card tone="dark" className="min-w-0 overflow-hidden p-5">
             <div className="flex items-center gap-2 text-on-dark">
               <ShieldCheck className="h-4 w-4 text-accent-teal" />
-              <h2 className="type-title-sm">只在你的电脑上计算</h2>
+              <h2 className="whitespace-nowrap type-title-sm">只在你的电脑上计算</h2>
             </div>
             <p className="mt-2 text-[12.5px] leading-[1.6] text-on-dark-soft">
               文件不会离开本机，也不会传到任何服务器。插件只读取你选中的这一个文件。
@@ -312,7 +312,7 @@ export function PluginHash() {
             </div>
           </Card>
 
-          <Card className="p-5">
+          <Card className="min-w-0 overflow-hidden p-5">
             <div className="type-caption-upper text-muted">小知识</div>
             <p className="mt-1.5 text-[12.5px] leading-[1.6] text-body">
               同一个文件用同一种算法，得到的哈希永远相同——这也是下载站用哈希来校验安装包的原因。
@@ -322,27 +322,31 @@ export function PluginHash() {
       </div>
 
       <SectionHeading className="mt-8" title="最近校验" description="最近 3 条记录 · 仅保存在本机" />
-      <Card className="overflow-hidden">
-        <div className="grid grid-cols-[1fr_100px_90px_110px] gap-3 border-b border-hairline-soft bg-surface-soft px-5 py-2 type-caption-upper text-muted">
-          <span>文件名</span>
-          <span>大小</span>
-          <span>算法</span>
-          <span className="text-right">时间</span>
-        </div>
-        {RECENT_RECORDS.map((r) => (
-          <div
-            key={r.name}
-            className="grid grid-cols-[1fr_100px_90px_110px] items-center gap-3 border-b border-hairline-soft px-5 py-2.5 text-[13px] last:border-b-0"
-          >
-            <span className="flex min-w-0 items-center gap-2 text-ink">
-              <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
-              <span className="truncate">{r.name}</span>
-            </span>
-            <span className="ut-tnum text-[12px] text-muted">{r.size}</span>
-            <span className="font-mono text-[12px] text-muted">{r.algo}</span>
-            <span className="text-right text-[12px] text-muted-soft">{r.time}</span>
+      <Card className="min-w-0 overflow-hidden">
+        <div className="w-full overflow-x-auto">
+          <div className="min-w-[560px]">
+            <div className="grid grid-cols-[1fr_100px_90px_110px] gap-3 border-b border-hairline-soft bg-surface-soft px-5 py-2 type-caption-upper text-muted">
+              <span className="whitespace-nowrap">文件名</span>
+              <span className="whitespace-nowrap">大小</span>
+              <span className="whitespace-nowrap">算法</span>
+              <span className="whitespace-nowrap text-right">时间</span>
+            </div>
+            {RECENT_RECORDS.map((r) => (
+              <div
+                key={r.name}
+                className="grid grid-cols-[1fr_100px_90px_110px] items-center gap-3 border-b border-hairline-soft px-5 py-2.5 text-[13px] last:border-b-0"
+              >
+                <span className="flex min-w-0 items-center gap-2 text-ink">
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
+                  <span className="truncate">{r.name}</span>
+                </span>
+                <span className="ut-tnum whitespace-nowrap text-[12px] text-muted">{r.size}</span>
+                <span className="whitespace-nowrap font-mono text-[12px] text-muted">{r.algo}</span>
+                <span className="whitespace-nowrap text-right text-[12px] text-muted-soft">{r.time}</span>
+              </div>
+            ))}
           </div>
-        ))}
+        </div>
       </Card>
 
       <p className="mt-4 text-[12px] text-muted-soft">官方示范插件 · 宿主 Token 注入 · Phase 0 原型（所有数据为本地演示）</p>

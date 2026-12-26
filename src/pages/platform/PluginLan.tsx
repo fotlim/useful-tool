@@ -211,14 +211,14 @@ export function PluginLan() {
         description="同一 Wi-Fi 下的设备之间直接收发文件。同网段发现，点对点直传，不经过云端。"
       />
 
-      <div className="grid grid-cols-12 gap-4">
-        <div className="col-span-4 space-y-4">
-          <Card tone="dark" className="relative overflow-hidden p-5">
+      <div className="grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-12">
+        <div className="col-span-1 min-w-0 space-y-4 [@container_main_(min-width:760px)]:col-span-4">
+          <Card tone="dark" className="relative min-w-0 overflow-hidden p-5">
             <div aria-hidden className="pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full border border-white/10" />
             <div className="relative">
               <div className="flex items-center justify-between">
-                <span className="type-caption-upper text-on-dark-soft">本机设备</span>
-                <span className="flex items-center gap-1.5 text-[12px] text-accent-teal">
+                <span className="type-caption-upper whitespace-nowrap text-on-dark-soft">本机设备</span>
+                <span className="flex items-center gap-1.5 whitespace-nowrap text-[12px] text-accent-teal">
                   <span className="h-1.5 w-1.5 rounded-full bg-accent-teal ut-pulse" />
                   在线 · 可被发现
                 </span>
@@ -248,7 +248,7 @@ export function PluginLan() {
             </div>
           </Card>
 
-          <Card className="p-5">
+          <Card className="min-w-0 overflow-hidden p-5">
             <div className="flex items-center gap-2">
               <FolderOpen className="h-4 w-4 text-primary" strokeWidth={1.8} />
               <h2 className="type-title-sm text-ink">接收目录</h2>
@@ -257,23 +257,23 @@ export function PluginLan() {
               <Folder className="h-4 w-4 shrink-0 text-muted" />
               <span className="truncate font-mono text-[12px] text-ink">{receiveDir}</span>
             </div>
-            <div className="mt-3 flex items-center gap-2">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               <Button size="sm" variant="secondary" onClick={() => toast('已在资源管理器中打开接收目录（原型演示）', 'info')}>
                 打开目录
               </Button>
               <Button size="sm" variant="ghost" onClick={openDirModal}>
                 更改
               </Button>
-              <span className="ml-auto text-[11.5px] text-muted-soft">仅保存你确认接收的文件</span>
+              <span className="ml-auto text-[11.5px] whitespace-nowrap text-muted-soft">仅保存你确认接收的文件</span>
             </div>
           </Card>
         </div>
 
-        <div className="col-span-8 space-y-4">
-          <Card className="p-5">
+        <div className="col-span-1 min-w-0 space-y-4 [@container_main_(min-width:760px)]:col-span-8">
+          <Card className="min-w-0 overflow-hidden p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="type-title-md text-ink">附近设备</h2>
+                <h2 className="type-title-md whitespace-nowrap text-ink">附近设备</h2>
                 <p className="mt-0.5 text-[12px] text-muted">
                   同一局域网 · 已发现 {DEVICES.length} 台 · 在线 {onlineCount} 台 · 可发送 {availableCount} 台 · 当前发送到{' '}
                   {selected.name}
@@ -338,10 +338,10 @@ export function PluginLan() {
             </div>
           </Card>
 
-          <Card className="p-5">
+          <Card className="min-w-0 overflow-hidden p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="type-title-md text-ink">发送文件</h2>
+                <h2 className="type-title-md whitespace-nowrap text-ink">发送文件</h2>
                 <p className="mt-0.5 text-[12px] text-muted">
                   发送到 <span className="font-medium text-ink">{selected.name}</span>
                   <span className="ml-1.5 font-mono text-[11.5px] text-muted-soft">{selected.ip}</span>
@@ -417,7 +417,7 @@ export function PluginLan() {
                   ))}
                 </div>
 
-                <div className="mt-3 flex items-center justify-between gap-3">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                   <span className="text-[12px] text-muted-soft">
                     {queue.filter((it) => it.status === 'sent').length} / {queue.length} 个已发送 · 队列仅保存在本机
                   </span>
@@ -437,11 +437,11 @@ export function PluginLan() {
         </div>
       </div>
 
-      <div className="mt-4 grid grid-cols-12 gap-4">
-        <Card className="col-span-7 overflow-hidden">
+      <div className="mt-4 grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-12">
+        <Card className="col-span-1 min-w-0 overflow-hidden [@container_main_(min-width:760px)]:col-span-7">
           <div className="flex items-center justify-between px-5 pb-2 pt-4">
-            <h2 className="type-title-md text-ink">互传记录</h2>
-            <span className="text-[12px] text-muted">最近 3 条 · 仅本机</span>
+            <h2 className="type-title-md whitespace-nowrap text-ink">互传记录</h2>
+            <span className="text-[12px] whitespace-nowrap text-muted">最近 3 条 · 仅本机</span>
           </div>
           <div className="divide-y divide-hairline-soft border-t border-hairline-soft">
             {TRANSFER_RECORDS.map((r) => (
@@ -467,8 +467,8 @@ export function PluginLan() {
           </div>
         </Card>
 
-        <Card className="col-span-5 p-5">
-          <h2 className="type-title-md text-ink">规则说明</h2>
+        <Card className="col-span-1 min-w-0 overflow-hidden p-5 [@container_main_(min-width:760px)]:col-span-5">
+          <h2 className="type-title-md whitespace-nowrap text-ink">规则说明</h2>
           <p className="mt-0.5 text-[12px] text-muted">这个插件怎么找到设备、怎么传文件</p>
           <div className="mt-3 space-y-3">
             {RULES.map((rule) => {

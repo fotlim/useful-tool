@@ -1500,9 +1500,12 @@ await test('多网盘添加挂载：分驱动教程实时联动，760 窄窗切�
 })
 
 console.log('\n[13] 多视口硬防崩（1440/1024/760）')
-const LAYOUT_ROUTES = ['dashboard', 'proxy', 'campus-auth', 'downloader', 'video', 'ncm', 'clipboard', 'cloud', 'bookmarks', 'components']
+const LAYOUT_ROUTES = [
+  'dashboard', 'proxy', 'campus-auth', 'downloader', 'video', 'ncm', 'clipboard', 'cloud', 'bookmarks', 'components',
+  'network-tools', 'converter', 'startup', 'plugin-hash', 'plugin-lan', 'plugin-qr', 'plugins', 'logs', 'settings',
+]
 for (const [width, height] of [[1440, 900], [1024, 720], [760, 720]]) {
-  await test(`多视口硬防崩 @${width}×${height}：10 核心页无溢出 / 页头不重叠 / 侧栏不遮导航`, async () => {
+  await test(`多视口硬防崩 @${width}×${height}：全站 19 页无溢出 / 页头不重叠 / 侧栏不遮导航`, async () => {
     await page.setViewportSize({ width, height })
     for (const route of LAYOUT_ROUTES) {
       await go(route)

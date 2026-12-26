@@ -180,7 +180,7 @@ export function PluginQr() {
         description="文本 / 链接一键生成二维码，也能从图片识别二维码内容。"
       />
 
-      <Card className="p-6">
+      <Card className="min-w-0 overflow-hidden p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Tabs
             items={[
@@ -190,12 +190,12 @@ export function PluginQr() {
             value={tab}
             onChange={(id) => setTab(id as QrTab)}
           />
-          <span className="type-caption-upper text-muted-soft">QR KIT · 官方示范插件</span>
+          <span className="type-caption-upper whitespace-nowrap text-muted-soft">QR KIT · 官方示范插件</span>
         </div>
 
         {tab === 'generate' && (
-          <div className="mt-1 grid grid-cols-12 gap-5 border-t border-hairline-soft pt-5">
-            <div className="col-span-7">
+          <div className="mt-1 grid grid-cols-1 gap-5 border-t border-hairline-soft pt-5 [@container_main_(min-width:760px)]:grid-cols-12">
+            <div className="col-span-1 min-w-0 [@container_main_(min-width:760px)]:col-span-7">
               <Field label="文本或链接" htmlFor="qr-text">
                 <Textarea
                   id="qr-text"
@@ -213,7 +213,7 @@ export function PluginQr() {
                 </button>
               </div>
 
-              <div className="mt-4 grid grid-cols-2 gap-3">
+              <div className="mt-4 grid grid-cols-1 gap-3 [@container_main_(min-width:480px)]:grid-cols-2">
                 <Field label="大小">
                   <Select data-testid="qr-size" value={size} onChange={(e) => setSize(e.target.value)}>
                     <option value="256">256 × 256 px（默认）</option>
@@ -242,9 +242,9 @@ export function PluginQr() {
               </div>
             </div>
 
-            <div className="col-span-5">
-              <div className="flex flex-col items-center rounded-lg border border-hairline bg-surface-soft p-4">
-                <div className="rounded-md border border-hairline bg-canvas p-3">
+            <div className="col-span-1 min-w-0 [@container_main_(min-width:760px)]:col-span-5">
+              <div className="flex min-w-0 flex-col items-center rounded-lg border border-hairline bg-surface-soft p-4">
+                <div className="max-w-full rounded-md border border-hairline bg-canvas p-3">
                   <QrMatrix seed={generatedPathSeed} size={Number(size)} />
                 </div>
                 <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
@@ -275,8 +275,8 @@ export function PluginQr() {
         )}
 
         {tab === 'scan' && (
-          <div className="mt-1 grid grid-cols-12 gap-5 border-t border-hairline-soft pt-5">
-            <div className="col-span-7">
+          <div className="mt-1 grid grid-cols-1 gap-5 border-t border-hairline-soft pt-5 [@container_main_(min-width:760px)]:grid-cols-12">
+            <div className="col-span-1 min-w-0 [@container_main_(min-width:760px)]:col-span-7">
               {scanPhase === 'idle' && (
                 <button
                   type="button"
@@ -303,7 +303,7 @@ export function PluginQr() {
 
               {scanPhase === 'done' && (
                 <>
-                  <div className="flex items-center gap-3 rounded-md border border-hairline bg-surface-soft px-4 py-3">
+                  <div className="flex flex-wrap items-center gap-3 rounded-md border border-hairline bg-surface-soft px-4 py-3">
                     <ImageUp className="h-4 w-4 shrink-0 text-primary" />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13px] text-ink">{SCAN_FILE}</div>
@@ -319,8 +319,8 @@ export function PluginQr() {
                   </div>
 
                   <div className="mt-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <h2 className="type-title-md text-ink">识别文本结果</h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="type-title-md whitespace-nowrap text-ink">识别文本结果</h2>
                       <Button size="sm" variant="secondary" data-testid="qr-scan-copy" onClick={copyRecognized}>
                         <Copy className="h-3.5 w-3.5" />
                         复制
@@ -340,7 +340,7 @@ export function PluginQr() {
               )}
             </div>
 
-            <div className="col-span-5">
+            <div className="col-span-1 min-w-0 [@container_main_(min-width:760px)]:col-span-5">
               <div className="rounded-lg border border-hairline-soft bg-surface-soft p-4">
                 <div className="flex items-center gap-2">
                   <ScanLine className="h-4 w-4 text-primary" />
@@ -361,13 +361,13 @@ export function PluginQr() {
         )}
       </Card>
 
-      <div className="mt-4 grid grid-cols-3 gap-4">
+      <div className="mt-4 grid grid-cols-1 gap-4 [@container_main_(min-width:760px)]:grid-cols-3">
         {[
           ['链接分享', '把网址变成二维码，扫一扫直达页面。'],
           ['Wi-Fi 分享', '把网络名称与密码写成一段文本，分享给朋友。'],
           ['名片信息', '把联系方式、地址等信息一次生成。'],
         ].map(([title, desc]) => (
-          <Card key={title} className="p-4">
+          <Card key={title} className="min-w-0 overflow-hidden p-4">
             <div className="flex items-center gap-2">
               <span className="flex h-7 w-7 items-center justify-center rounded-md bg-surface-card text-primary">
                 <QrCode className="h-3.5 w-3.5" />

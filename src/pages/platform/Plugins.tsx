@@ -785,8 +785,8 @@ function ManifestDrawer({ plugin, onClose }: { plugin: PluginRecord | null; onCl
 function DevSpecTab() {
   return (
     <div className="space-y-7" data-testid="plugin-dev-panel">
-      <Card tone="soft" className="flex flex-wrap items-start justify-between gap-4 p-5">
-        <div className="max-w-[760px]">
+      <Card tone="soft" className="flex min-w-0 flex-wrap items-start justify-between gap-4 overflow-hidden p-5">
+        <div className="min-w-0 max-w-[760px]">
           <div data-testid="plugin-dev-spec-version" className="inline-flex items-center gap-1.5 type-caption-upper text-muted">
             <ShieldCheck className="h-3.5 w-3.5" />
             PLUGIN SPEC · v1.4
@@ -815,24 +815,26 @@ function DevSpecTab() {
 
       <section>
         <SectionHeading title="manifest.json 字段" description="放在插件目录根部的声明文件；未知权限 / hostApi 一律拒绝。" />
-        <Card className="overflow-hidden">
-          <div className="grid grid-cols-[190px_96px_84px_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
-            <span>字段</span>
-            <span>类型</span>
-            <span>必填</span>
-            <span>说明</span>
-          </div>
-          {MANIFEST_FIELDS.map((f) => (
-            <div
-              key={f.field}
-              className="grid grid-cols-[190px_96px_84px_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-[7px] text-[12.5px]"
-            >
-              <span className="font-mono text-[12px] text-ink">{f.field}</span>
-              <span className="font-mono text-[11.5px] text-muted">{f.type}</span>
-              <span className={cn('type-caption', f.required === '可选' ? 'text-muted-soft' : 'text-ink')}>{f.required}</span>
-              <span className="leading-[1.55] text-body">{f.note}</span>
+        <Card className="w-full min-w-0 overflow-x-auto">
+          <div className="min-w-[700px]">
+            <div className="grid grid-cols-[190px_96px_84px_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
+              <span className="whitespace-nowrap">字段</span>
+              <span className="whitespace-nowrap">类型</span>
+              <span className="whitespace-nowrap">必填</span>
+              <span className="whitespace-nowrap">说明</span>
             </div>
-          ))}
+            {MANIFEST_FIELDS.map((f) => (
+              <div
+                key={f.field}
+                className="grid grid-cols-[190px_96px_84px_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-[7px] text-[12.5px]"
+              >
+                <span className="whitespace-nowrap font-mono text-[12px] text-ink">{f.field}</span>
+                <span className="whitespace-nowrap font-mono text-[11.5px] text-muted">{f.type}</span>
+                <span className={cn('type-caption', f.required === '可选' ? 'text-muted-soft' : 'text-ink')}>{f.required}</span>
+                <span className="leading-[1.55] text-body">{f.note}</span>
+              </div>
+            ))}
+          </div>
         </Card>
       </section>
 
@@ -841,24 +843,26 @@ function DevSpecTab() {
           title="dashboardWidgets 工作台卡片契约"
           description="v1.3 · dashboardWidgets[] 每项字段：id / title / description / entry / surface / supportedSizes / defaultSize / defaultVisible / order / refreshMode / refreshIntervalMs / actions。"
         />
-        <Card className="overflow-hidden">
-          <div className="grid grid-cols-[146px_220px_84px_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
-            <span>字段</span>
-            <span>类型</span>
-            <span>必填</span>
-            <span>说明</span>
-          </div>
-          {WIDGET_SPEC_FIELDS.map((f) => (
-            <div
-              key={f.field}
-              className="grid grid-cols-[146px_220px_84px_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-[7px] text-[12.5px]"
-            >
-              <span className="font-mono text-[12px] text-ink">{f.field}</span>
-              <span className="break-words font-mono text-[11.5px] text-muted">{f.type}</span>
-              <span className={cn('type-caption', f.required === '可选' ? 'text-muted-soft' : 'text-ink')}>{f.required}</span>
-              <span className="leading-[1.55] text-body">{f.note}</span>
+        <Card className="w-full min-w-0 overflow-x-auto">
+          <div className="min-w-[720px]">
+            <div className="grid grid-cols-[146px_220px_84px_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
+              <span className="whitespace-nowrap">字段</span>
+              <span className="whitespace-nowrap">类型</span>
+              <span className="whitespace-nowrap">必填</span>
+              <span className="whitespace-nowrap">说明</span>
             </div>
-          ))}
+            {WIDGET_SPEC_FIELDS.map((f) => (
+              <div
+                key={f.field}
+                className="grid grid-cols-[146px_220px_84px_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-[7px] text-[12.5px]"
+              >
+                <span className="whitespace-nowrap font-mono text-[12px] text-ink">{f.field}</span>
+                <span className="break-words font-mono text-[11.5px] text-muted">{f.type}</span>
+                <span className={cn('type-caption whitespace-nowrap', f.required === '可选' ? 'text-muted-soft' : 'text-ink')}>{f.required}</span>
+                <span className="leading-[1.55] text-body">{f.note}</span>
+              </div>
+            ))}
+          </div>
         </Card>
         <ul className="mt-2.5 space-y-1.5 text-[12.5px] leading-[1.6] text-body">
           {WIDGET_SPEC_RULES.map((rule) => (
@@ -875,44 +879,48 @@ function DevSpecTab() {
           title="PluginWidgetContract · 数据与动作接口"
           description="每张工作台卡片实现 PluginWidgetContract：getSnapshot / onAction / onResize / onVisibilityChange；低占用挂起（low-occupancy suspend）时暂停轮询。"
         />
-        <Card className="overflow-hidden">
-          <div className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
-            <span>方法</span>
-            <span>签名</span>
-            <span>说明</span>
-          </div>
-          {WIDGET_CONTRACT_ROWS.map((r) => (
-            <div
-              key={r.api}
-              className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-2.5"
-            >
-              <span className="font-mono text-[12px] text-ink">{r.api}</span>
-              <span className="break-all font-mono text-[11.5px] text-muted">{r.signature}</span>
-              <span className="text-[12.5px] leading-[1.5] text-body">{r.note}</span>
+        <Card className="w-full min-w-0 overflow-x-auto">
+          <div className="min-w-[640px]">
+            <div className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
+              <span className="whitespace-nowrap">方法</span>
+              <span className="whitespace-nowrap">签名</span>
+              <span className="whitespace-nowrap">说明</span>
             </div>
-          ))}
+            {WIDGET_CONTRACT_ROWS.map((r) => (
+              <div
+                key={r.api}
+                className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-2.5"
+              >
+                <span className="whitespace-nowrap font-mono text-[12px] text-ink">{r.api}</span>
+                <span className="break-all font-mono text-[11.5px] text-muted">{r.signature}</span>
+                <span className="text-[12.5px] leading-[1.5] text-body">{r.note}</span>
+              </div>
+            ))}
+          </div>
         </Card>
 
         <h3 className="type-title-sm mt-4 text-ink">window.usefulTool.widget · 宿主注入 SDK</h3>
         <p className="mt-1 text-[12.5px] leading-[1.6] text-muted">
           宿主向卡片注入 window.usefulTool.widget，提供 emitState / invokeAction / navigateToPlugin / getSize / onSizeChange 五个方法；卡片通过 emitState 上报快照，通过 invokeAction 回传白名单内的 actionId。
         </p>
-        <Card className="mt-2 overflow-hidden">
-          <div className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
-            <span>方法</span>
-            <span>签名</span>
-            <span>说明</span>
-          </div>
-          {WIDGET_HOST_SDK_ROWS.map((r) => (
-            <div
-              key={r.api}
-              className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-2.5"
-            >
-              <span className="font-mono text-[12px] text-ink">{r.api}</span>
-              <span className="break-all font-mono text-[11.5px] text-muted">{r.signature}</span>
-              <span className="text-[12.5px] leading-[1.5] text-body">{r.note}</span>
+        <Card className="mt-2 w-full min-w-0 overflow-x-auto">
+          <div className="min-w-[640px]">
+            <div className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
+              <span className="whitespace-nowrap">方法</span>
+              <span className="whitespace-nowrap">签名</span>
+              <span className="whitespace-nowrap">说明</span>
             </div>
-          ))}
+            {WIDGET_HOST_SDK_ROWS.map((r) => (
+              <div
+                key={r.api}
+                className="grid grid-cols-[150px_minmax(0,1.1fr)_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-2.5"
+              >
+                <span className="whitespace-nowrap font-mono text-[12px] text-ink">{r.api}</span>
+                <span className="break-all font-mono text-[11.5px] text-muted">{r.signature}</span>
+                <span className="text-[12.5px] leading-[1.5] text-body">{r.note}</span>
+              </div>
+            ))}
+          </div>
         </Card>
       </section>
 
@@ -921,24 +929,26 @@ function DevSpecTab() {
           title="trayItems · 动态托盘菜单契约（v1.4）"
           description="v1.4 新增 trayItems[] 动态托盘菜单声明：可选，单插件最多 2 项；字段与约束见下表。"
         />
-        <Card className="overflow-hidden">
-          <div className="grid grid-cols-[146px_220px_84px_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
-            <span>字段</span>
-            <span>类型</span>
-            <span>必填</span>
-            <span>说明</span>
-          </div>
-          {TRAY_SPEC_FIELDS.map((f) => (
-            <div
-              key={f.field}
-              className="grid grid-cols-[146px_220px_84px_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-[7px] text-[12.5px]"
-            >
-              <span className="font-mono text-[12px] text-ink">{f.field}</span>
-              <span className="break-words font-mono text-[11.5px] text-muted">{f.type}</span>
-              <span className={cn('type-caption', f.required === '可选' ? 'text-muted-soft' : 'text-ink')}>{f.required}</span>
-              <span className="leading-[1.55] text-body">{f.note}</span>
+        <Card className="w-full min-w-0 overflow-x-auto">
+          <div className="min-w-[760px]">
+            <div className="grid grid-cols-[146px_220px_120px_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
+              <span className="whitespace-nowrap">字段</span>
+              <span className="whitespace-nowrap">类型</span>
+              <span className="whitespace-nowrap">必填</span>
+              <span className="whitespace-nowrap">说明</span>
             </div>
-          ))}
+            {TRAY_SPEC_FIELDS.map((f) => (
+              <div
+                key={f.field}
+                className="grid grid-cols-[146px_220px_120px_minmax(0,1fr)] items-start gap-3 border-t border-hairline-soft px-4 py-[7px] text-[12.5px]"
+              >
+                <span className="whitespace-nowrap font-mono text-[12px] text-ink">{f.field}</span>
+                <span className="break-words font-mono text-[11.5px] text-muted">{f.type}</span>
+                <span className={cn('type-caption', f.required === '可选' ? 'text-muted-soft' : 'text-ink')}>{f.required}</span>
+                <span className="leading-[1.55] text-body">{f.note}</span>
+              </div>
+            ))}
+          </div>
         </Card>
         <ul className="mt-2.5 space-y-1.5 text-[12.5px] leading-[1.6] text-body">
           {TRAY_SPEC_RULES.map((rule) => (
@@ -948,8 +958,8 @@ function DevSpecTab() {
             </li>
           ))}
         </ul>
-        <div className="mt-3 grid grid-cols-2 gap-3">
-          <Card tone="soft" className="p-4">
+        <div className="mt-3 grid grid-cols-1 gap-3 [@container_main_(min-width:760px)]:grid-cols-2">
+          <Card tone="soft" className="min-w-0 overflow-hidden p-4">
             <h3 className="type-title-sm text-ink">4 个预装插件 · 5 项默认 trayItems</h3>
             <ul className="mt-2 space-y-1.5 text-[12.5px] leading-[1.6] text-body">
               {TRAY_BUILTIN_DEFAULTS.map((entry) => (
@@ -962,7 +972,7 @@ function DevSpecTab() {
               ))}
             </ul>
           </Card>
-          <Card tone="soft" className="p-4">
+          <Card tone="soft" className="min-w-0 overflow-hidden p-4">
             <h3 className="type-title-sm text-ink">三段式托盘菜单</h3>
             <ul className="mt-2 space-y-1.5 text-[12.5px] leading-[1.6] text-body">
               <li>顶部核心区：固定 4 条核心操作，不占插件名额。</li>
@@ -978,8 +988,8 @@ function DevSpecTab() {
           title="v1.4 新增白名单 · 进阶二线预留"
           description="v1.4 新增 1 项权限 system.wallpaper 与 2 项 nativeBindings mail:imap-smtp、sidecar:translucenttb；7 个进阶二线插件仅白名单预留，无业务实现。"
         />
-        <div className="grid grid-cols-3 gap-3">
-          <Card tone="soft" className="p-4">
+        <div className="grid grid-cols-1 gap-3 [@container_main_(min-width:560px)]:grid-cols-2 [@container_main_(min-width:900px)]:grid-cols-3">
+          <Card tone="soft" className="min-w-0 overflow-hidden p-4">
             <div className="flex items-start gap-2.5">
               <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
               <div className="min-w-0">
@@ -993,14 +1003,14 @@ function DevSpecTab() {
               </div>
             </div>
           </Card>
-          <Card tone="soft" className="p-4">
+          <Card tone="soft" className="min-w-0 overflow-hidden p-4">
             <h3 className="type-title-sm text-ink">mail:imap-smtp · 原生绑定</h3>
             <p className="mt-1 text-[13px] leading-[1.6] text-body">
               受控 IMAP/SMTP：仅 allowedHosts 白名单内的邮件服务器；本地 SQLite 同步，配套 vault.fs / tray.notify / clipboard.guard。
             </p>
             <p className="mt-1.5 text-[12.5px] leading-[1.6] text-muted">仅白名单预留，无业务实现。</p>
           </Card>
-          <Card tone="soft" className="p-4">
+          <Card tone="soft" className="min-w-0 overflow-hidden p-4">
             <h3 className="type-title-sm text-ink">sidecar:translucenttb · 原生绑定</h3>
             <p className="mt-1 text-[13px] leading-[1.6] text-body">
               GPL-3.0 独立进程隔离，普通权限；settings.json 热重载；禁用其自带托盘图标，交给 Useful Tool 托盘菜单统一托管。
@@ -1008,12 +1018,12 @@ function DevSpecTab() {
             <p className="mt-1.5 text-[12.5px] leading-[1.6] text-muted">仅白名单预留，无业务实现。</p>
           </Card>
         </div>
-        <Card className="mt-3 p-4">
+        <Card className="mt-3 min-w-0 overflow-hidden p-4">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="type-title-sm text-ink">进阶二线 · 7 个预留插件</h3>
             <span className="type-caption text-muted-soft">仅白名单预留，尚无业务实现</span>
           </div>
-          <div className="mt-2 grid grid-cols-2 gap-2">
+          <div className="mt-2 grid grid-cols-1 gap-2 [@container_main_(min-width:760px)]:grid-cols-2">
             {V14_ADVANCED_PLUGINS.map((p) => (
               <div key={p.name} className="rounded-md border border-hairline bg-surface-soft px-3 py-2">
                 <div className="text-[13px] text-ink">{p.name}</div>
@@ -1036,9 +1046,9 @@ function DevSpecTab() {
           title="v1.2 关键字与信任策略"
           description="sidebar.group 五槽位挂载、capabilityScope 能力层级、keywords 检索与 PluginPolicy 双策略模型。"
         />
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 [@container_main_(min-width:760px)]:grid-cols-2">
           {V12_POLICY_CARDS.map((card) => (
-            <Card key={card.title} tone="soft" className="p-4">
+            <Card key={card.title} tone="soft" className="min-w-0 overflow-hidden p-4">
               <h3 className="type-title-sm text-ink">{card.title}</h3>
               <p className="mt-1 text-[13px] leading-[1.6] text-body">{card.description}</p>
               {card.extra && <p className="mt-1.5 text-[12.5px] leading-[1.6] text-muted">{card.extra}</p>}
@@ -1052,9 +1062,9 @@ function DevSpecTab() {
           title="v1.2 六项权限"
           description="全部 opt-in：安装时逐项向用户确认，仅插件启用期间生效；停用 / 卸载立即回收。"
         />
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 [@container_main_(min-width:760px)]:grid-cols-2">
           {V12_EXTRA_PERMISSIONS.map((p) => (
-            <Card key={p.id} tone="soft" className="p-4">
+            <Card key={p.id} tone="soft" className="min-w-0 overflow-hidden p-4">
               <div className="flex items-start gap-2.5">
                 <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
                 <div className="min-w-0">
@@ -1072,7 +1082,7 @@ function DevSpecTab() {
 
       <section>
         <SectionHeading title="allowedHosts 与 http.proxy" description="fail-closed 配套校验：只允许 http.proxy 声明。" />
-        <Card tone="strong" className="p-4">
+        <Card tone="strong" className="min-w-0 overflow-hidden p-4">
           <div className="flex items-start gap-3">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" strokeWidth={1.8} />
             <div className="min-w-0 flex-1 text-[13px] leading-[1.65] text-body">
@@ -1081,7 +1091,7 @@ function DevSpecTab() {
                 <span className="font-mono text-[12px] text-ink">http.proxy</span> 必须同时声明非空{' '}
                 <span className="font-mono text-[12px] text-ink">allowedHosts</span>；未声明 http.proxy 时不得出现 allowedHosts。
               </p>
-              <ul className="mt-2.5 grid grid-cols-2 gap-x-6 gap-y-1.5 text-[12.5px]">
+              <ul className="mt-2.5 grid grid-cols-1 gap-x-6 gap-y-1.5 text-[12.5px] [@container_main_(min-width:760px)]:grid-cols-2">
                 <li>
                   声明 http.proxy 但 allowedHosts 为空 →{' '}
                   <span className="font-mono text-[11.5px] text-ink">allowedHosts is required for http.proxy</span>
@@ -1105,22 +1115,24 @@ function DevSpecTab() {
           title="Host IPC SDK"
           description="宿主向 data-plugin-view 容器注入统一 CSS 变量（--c-* / --ut-*）与只读全局对象 window.usefulTool。"
         />
-        <Card className="overflow-hidden">
-          <div className="grid grid-cols-[136px_minmax(0,1.1fr)_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
-            <span>API</span>
-            <span>签名</span>
-            <span>说明</span>
-          </div>
-          {HOST_SDK_ROWS.map((s) => (
-            <div
-              key={s.api}
-              className="grid grid-cols-[136px_minmax(0,1.1fr)_minmax(0,1fr)] items-center gap-3 border-t border-hairline-soft px-4 py-2.5"
-            >
-              <span className="font-mono text-[12px] text-ink">{s.api}</span>
-              <span className="min-w-0 truncate font-mono text-[11.5px] text-muted">{s.signature}</span>
-              <span className="text-[12.5px] leading-[1.5] text-body">{s.note}</span>
+        <Card className="w-full min-w-0 overflow-x-auto">
+          <div className="min-w-[620px]">
+            <div className="grid grid-cols-[136px_minmax(0,1.1fr)_minmax(0,1fr)] gap-3 bg-surface-soft px-4 py-2 type-caption-upper text-muted">
+              <span className="whitespace-nowrap">API</span>
+              <span className="whitespace-nowrap">签名</span>
+              <span className="whitespace-nowrap">说明</span>
             </div>
-          ))}
+            {HOST_SDK_ROWS.map((s) => (
+              <div
+                key={s.api}
+                className="grid grid-cols-[136px_minmax(0,1.1fr)_minmax(0,1fr)] items-center gap-3 border-t border-hairline-soft px-4 py-2.5"
+              >
+                <span className="whitespace-nowrap font-mono text-[12px] text-ink">{s.api}</span>
+                <span className="min-w-0 truncate font-mono text-[11.5px] text-muted">{s.signature}</span>
+                <span className="text-[12.5px] leading-[1.5] text-body">{s.note}</span>
+              </div>
+            ))}
+          </div>
         </Card>
         <p className="mt-2 text-[12.5px] leading-[1.6] text-muted">
           六项新增权限的 Host API 命名空间同样挂在 window.usefulTool 下：overlay.* / shortcut.* / monitor.* / clipboard.guard.* / vault.* / http.request。调用前宿主必须先验证对应 permission 且插件处于 enabled 状态。
@@ -1129,9 +1141,9 @@ function DevSpecTab() {
 
       <section>
         <SectionHeading title="安全红线" description="v1.4 · 每条调用都校验，没有例外通道。" />
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 gap-2.5 [@container_main_(min-width:760px)]:grid-cols-2">
           {SECURITY_REDLINES.map((r, i) => (
-            <Card key={r.title} tone="canvas" className="flex gap-2.5 p-3.5">
+            <Card key={r.title} tone="canvas" className="flex min-w-0 gap-2.5 overflow-hidden p-3.5">
               <span className="ut-tnum type-code shrink-0 text-muted-soft">{String(i + 1).padStart(2, '0')}</span>
               <div className="min-w-0">
                 <h3 className="text-[13.5px] font-medium text-ink">{r.title}</h3>
@@ -1186,10 +1198,14 @@ function PluginRow({
       data-plugin-id={plugin.id}
       data-pinned={pinned}
       data-blocked={blocked ? 'true' : 'false'}
-      className={cn('flex items-center gap-4 px-4 py-3.5 transition-colors', !enabled && 'bg-surface-soft', blocked && 'border-error/50')}
+      className={cn(
+        'flex min-w-0 flex-col gap-3 overflow-hidden px-4 py-3.5 transition-colors [@container_main_(min-width:760px)]:flex-row [@container_main_(min-width:760px)]:items-center [@container_main_(min-width:760px)]:gap-4',
+        !enabled && 'bg-surface-soft',
+        blocked && 'border-error/50',
+      )}
       style={blocked ? { backgroundColor: 'var(--c-error-soft)' } : undefined}
     >
-      <div className="relative shrink-0">
+      <div className="relative shrink-0 self-start [@container_main_(min-width:760px)]:self-center">
         <IconTile tone={usable ? 'strong' : 'card'} className="h-11 w-11 rounded-lg">
           <Icon className="h-5 w-5" strokeWidth={1.7} />
         </IconTile>
@@ -1202,8 +1218,8 @@ function PluginRow({
 
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h3 className="type-title-sm text-ink">{plugin.name}</h3>
-          <span className="rounded-[4px] border border-hairline px-1.5 py-0.5 font-mono text-[11.5px] leading-none text-muted">
+          <h3 className="type-title-sm whitespace-nowrap text-ink">{plugin.name}</h3>
+          <span className="whitespace-nowrap rounded-[4px] border border-hairline px-1.5 py-0.5 font-mono text-[11.5px] leading-none text-muted">
             v{plugin.version}
           </span>
           {strict && (
@@ -1217,7 +1233,7 @@ function PluginRow({
             data-testid={`plugin-mount-${plugin.short}`}
             title={`挂载位置：${groupLabel}`}
             aria-label={`挂载位置：${groupLabel}`}
-            className="inline-flex items-center rounded-pill border border-hairline bg-surface-soft px-2 py-[2px] text-[12px] leading-[1.4] text-muted"
+            className="inline-flex items-center whitespace-nowrap rounded-pill border border-hairline bg-surface-soft px-2 py-[2px] text-[12px] leading-[1.4] text-muted"
           >
             → {groupLabel}
           </span>
@@ -1231,7 +1247,7 @@ function PluginRow({
           <span
             data-testid={`plugin-widget-count-${plugin.short}`}
             title={`工作台卡片：${widgets.length} 张`}
-            className="inline-flex items-center rounded-pill border border-hairline bg-surface-soft px-2 py-[2px] text-[12px] leading-[1.4] text-muted"
+            className="inline-flex items-center whitespace-nowrap rounded-pill border border-hairline bg-surface-soft px-2 py-[2px] text-[12px] leading-[1.4] text-muted"
           >
             卡片 {widgets.length}
           </span>
@@ -1239,14 +1255,14 @@ function PluginRow({
             <span
               data-testid={`plugin-widget-sizes-${plugin.short}`}
               title={`工作台卡片支持尺寸：${widgetSizes.join(' / ')}`}
-              className="inline-flex items-center rounded-pill border border-hairline bg-canvas px-2 py-[2px] font-mono text-[11.5px] leading-[1.4] text-muted"
+              className="inline-flex items-center whitespace-nowrap rounded-pill border border-hairline bg-canvas px-2 py-[2px] font-mono text-[11.5px] leading-[1.4] text-muted"
             >
               {widgetSizes.join(' / ')}
             </span>
           ) : (
             <span
               data-testid={`plugin-widget-sizes-${plugin.short}`}
-              className="inline-flex items-center rounded-pill border border-hairline bg-canvas px-2 py-[2px] text-[12px] leading-[1.4] text-muted-soft"
+              className="inline-flex items-center whitespace-nowrap rounded-pill border border-hairline bg-canvas px-2 py-[2px] text-[12px] leading-[1.4] text-muted-soft"
             >
               无工作台卡片
             </span>
@@ -1254,12 +1270,12 @@ function PluginRow({
           <span
             data-testid={`plugin-tray-count-${plugin.short}`}
             title={`托盘菜单项：${trayItems.length} 项`}
-            className="inline-flex items-center rounded-pill border border-hairline bg-surface-soft px-2 py-[2px] text-[12px] leading-[1.4] text-muted"
+            className="inline-flex items-center whitespace-nowrap rounded-pill border border-hairline bg-surface-soft px-2 py-[2px] text-[12px] leading-[1.4] text-muted"
           >
             托盘 {trayItems.length}
           </span>
           {pinned && (
-            <span className="inline-flex items-center gap-1 text-[12px] text-muted">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap text-[12px] text-muted">
               <Pin className="h-3 w-3" />
               已固定侧栏
             </span>
@@ -1298,7 +1314,7 @@ function PluginRow({
           {plugin.permissions.map((pid) => (
             <span
               key={pid}
-              className="inline-flex items-center gap-1 rounded-pill border border-hairline bg-canvas px-2 py-[2px] text-[12px] leading-[1.4] text-body"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-pill border border-hairline bg-canvas px-2 py-[2px] text-[12px] leading-[1.4] text-body"
             >
               <KeyRound className="h-3 w-3 text-muted-soft" />
               {permissionLabel(pid)}
@@ -1308,7 +1324,7 @@ function PluginRow({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex w-full flex-wrap items-center gap-1.5 [@container_main_(min-width:760px)]:w-auto">
         <div className="mr-1 flex items-center gap-2">
           <span className={cn('text-[12px]', enabled ? 'text-ink' : 'text-muted-soft')}>{enabled ? '已启用' : '已禁用'}</span>
           <span data-testid={`plugin-toggle-${plugin.short}`} data-checked={enabled} className="inline-flex">
@@ -1602,9 +1618,9 @@ export function Plugins() {
 
       {tab === 'installed' ? (
         <>
-          <div className="mb-4 rounded-lg border border-hairline bg-surface-soft p-3.5">
+          <div className="mb-4 min-w-0 overflow-hidden rounded-lg border border-hairline bg-surface-soft p-3.5">
             <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative min-w-[260px] flex-1">
+              <div className="relative min-w-[220px] flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
                 <Input
                   data-testid="plugin-search"
@@ -1715,7 +1731,7 @@ export function Plugins() {
               ))}
             </div>
           ) : (
-            <Card data-testid="plugin-search-empty" className="flex flex-col items-center justify-center px-6 py-14 text-center">
+            <Card data-testid="plugin-search-empty" className="flex min-w-0 flex-col items-center justify-center overflow-hidden px-6 py-14 text-center">
               <SearchX className="h-6 w-6 text-muted-soft" strokeWidth={1.6} />
               <p className="type-title-sm mt-3 text-ink">没有找到匹配的插件</p>
               <p className="mt-1 text-[13px] text-muted">换个关键词，或清除筛选条件再试一次。</p>
@@ -1812,7 +1828,7 @@ export function Plugins() {
           </p>
         )}
 
-        <Card tone="soft" className="mt-4 p-4">
+        <Card tone="soft" className="mt-4 min-w-0 overflow-hidden p-4">
           <div className="type-caption-upper text-muted">安装前宿主会检查</div>
           <ul className="mt-2 space-y-1.5 text-[13px] text-body">
             {[

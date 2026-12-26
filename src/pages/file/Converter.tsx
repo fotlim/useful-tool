@@ -222,14 +222,17 @@ function EngineCard({
   const downloading = download.status === 'downloading'
   return (
     <Card
-      className={cn('p-4 transition-colors', !available && !downloading && 'cursor-pointer hover:bg-surface-soft')}
+      className={cn(
+        'min-w-0 overflow-hidden p-4 transition-colors',
+        !available && !downloading && 'cursor-pointer hover:bg-surface-soft',
+      )}
       onClick={!available && !downloading ? onDownload : undefined}
     >
-      <div className="flex items-start gap-3">
+      <div className="flex min-w-0 items-start gap-3">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-card text-ink">{icon}</span>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="type-title-sm text-ink">{meta.name}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="whitespace-nowrap type-title-sm text-ink">{meta.name}</span>
             {downloading ? (
               <Badge tone="warning" dot>
                 下载中
@@ -263,7 +266,7 @@ function EngineCard({
         </>
       )}
       {!available && !downloading && (
-        <div className="mt-3 flex items-center justify-between">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
           <span className="text-[12px] text-muted">点击卡片下载引擎</span>
           <Button
             variant="secondary"
@@ -659,10 +662,10 @@ export function Converter() {
       />
 
       {tauri && engine && missingEngines.length > 0 && (
-        <Card className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-          <div className="flex items-center gap-2">
+        <Card className="mb-4 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 overflow-hidden px-4 py-3">
+          <div className="flex shrink-0 items-center gap-2">
             <Download className="h-4 w-4 text-error" />
-            <span className="type-title-sm text-ink">缺少转换引擎</span>
+            <span className="whitespace-nowrap type-title-sm text-ink">缺少转换引擎</span>
           </div>
           <p className="min-w-0 flex-1 text-[12.5px] text-muted">
             未安装：{missingEngines.map((id) => ENGINE_META[id].name).join(' / ')}。下载安装后会自动刷新可用状态。
@@ -686,14 +689,14 @@ export function Converter() {
         </Card>
       )}
       {tauri && engineError && (
-        <Card className="mb-4 flex items-center gap-2 px-4 py-3 text-[12.5px] text-error">
+        <Card className="mb-4 flex min-w-0 items-center gap-2 overflow-hidden px-4 py-3 text-[12.5px] text-error">
           <CircleAlert className="h-4 w-4 shrink-0" />
           引擎状态读取失败：{engineError}
         </Card>
       )}
 
-      <section className="grid grid-cols-12 items-start gap-4">
-        <div className="col-span-8 space-y-4">
+      <section className="grid grid-cols-1 items-start gap-4 [@container_main_(min-width:760px)]:grid-cols-12">
+        <div className="col-span-1 min-w-0 space-y-4 [@container_main_(min-width:760px)]:col-span-8">
           <div
             role="button"
             tabIndex={0}
@@ -717,7 +720,7 @@ export function Converter() {
             }}
             style={dragActive ? { backgroundColor: 'var(--c-glow)' } : undefined}
             className={cn(
-              'flex min-h-[236px] cursor-pointer flex-col items-center justify-center rounded-lg border-[1.5px] border-dashed bg-canvas px-6 py-8 text-center transition-colors',
+              'flex min-h-[236px] w-full min-w-0 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-lg border-[1.5px] border-dashed bg-canvas px-6 py-8 text-center transition-colors',
               dragActive ? 'border-primary' : 'border-hairline hover:bg-surface-soft',
             )}
           >
@@ -742,13 +745,13 @@ export function Converter() {
             </p>
           </div>
 
-          <Card className="overflow-hidden">
-            <div className="flex items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
-              <div className="flex items-center gap-2">
-                <h2 className="type-title-md text-ink">转换队列</h2>
+          <Card className="min-w-0 overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
+              <div className="flex shrink-0 items-center gap-2">
+                <h2 className="whitespace-nowrap type-title-md text-ink">转换队列</h2>
                 <Badge>{queue.length} 个文件</Badge>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {tauri && queue.some((item) => item.status === 'pending' || item.status === 'converting') && (
                   <Button variant="ghost" size="sm" onClick={cancelAll} disabled={!busy && !queue.some((item) => item.status === 'pending')}>
                     <X className="h-3.5 w-3.5" />
@@ -825,19 +828,20 @@ export function Converter() {
                   </div>
                 </div>
 
-                <table className="w-full border-collapse text-left">
+                <div className="w-full overflow-x-auto [contain:paint]">
+                  <table className="w-full min-w-[720px] border-collapse text-left">
                   <thead>
                     <tr className="border-b border-hairline-soft">
-                      <th scope="col" className="type-caption-upper px-5 py-2.5 font-medium text-muted">
+                      <th scope="col" className="whitespace-nowrap type-caption-upper px-5 py-2.5 font-medium text-muted">
                         文件
                       </th>
-                      <th scope="col" className="type-caption-upper w-[230px] px-4 py-2.5 font-medium text-muted">
+                      <th scope="col" className="whitespace-nowrap type-caption-upper w-[230px] px-4 py-2.5 font-medium text-muted">
                         原格式 → 目标格式
                       </th>
-                      <th scope="col" className="type-caption-upper w-[92px] px-4 py-2.5 font-medium text-muted">
+                      <th scope="col" className="whitespace-nowrap type-caption-upper w-[92px] px-4 py-2.5 font-medium text-muted">
                         状态
                       </th>
-                      <th scope="col" className="type-caption-upper w-[150px] px-4 py-2.5 font-medium text-muted">
+                      <th scope="col" className="whitespace-nowrap type-caption-upper w-[150px] px-4 py-2.5 font-medium text-muted">
                         进度
                       </th>
                       <th scope="col" className="w-[52px] px-5 py-2.5">
@@ -958,12 +962,13 @@ export function Converter() {
                       )
                     })}
                   </tbody>
-                </table>
+                  </table>
+                </div>
 
                 {allDone && (
-                  <div className="flex items-center gap-2 border-t border-hairline-soft bg-surface-soft px-5 py-2.5 text-[12.5px] text-body">
+                  <div className="flex flex-wrap items-center gap-2 border-t border-hairline-soft bg-surface-soft px-5 py-2.5 text-[12.5px] text-body">
                     <CheckCircle2 className="h-4 w-4 text-accent-teal" />
-                    全部 {queue.length} 个文件转换完成 · 已输出到 <span className="font-mono text-[12px] text-ink">{outDir}</span>
+                    全部 {queue.length} 个文件转换完成 · 已输出到 <span className="min-w-0 break-all font-mono text-[12px] text-ink">{outDir}</span>
                     <Button variant="ghost" size="sm" className="ml-auto" onClick={() => openOutput()}>
                       <FolderOpen className="h-3.5 w-3.5" />
                       打开输出目录
@@ -975,7 +980,7 @@ export function Converter() {
           </Card>
         </div>
 
-        <div className="col-span-4 space-y-4">
+        <div className="col-span-1 min-w-0 space-y-4 [@container_main_(min-width:760px)]:col-span-4">
           <section>
             <SectionHeading title="转换引擎" description="本地运行；缺少的引擎按需下载。" />
             <div className="space-y-3">
@@ -1005,16 +1010,16 @@ export function Converter() {
                 <>
               {ffmpeg === 'missing' && (
                 <Card
-                  className="cursor-pointer p-4 transition-colors hover:bg-surface-soft"
+                  className="min-w-0 cursor-pointer overflow-hidden p-4 transition-colors hover:bg-surface-soft"
                   onClick={startFfmpegDownload}
                 >
-                  <div className="flex items-start gap-3">
+                  <div className="flex min-w-0 items-start gap-3">
                     <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-card text-ink">
                       <Film className="h-5 w-5" strokeWidth={1.7} />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="type-title-sm text-ink">FFmpeg</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="whitespace-nowrap type-title-sm text-ink">FFmpeg</span>
                         <Badge tone="warning" dot>
                           未安装
                         </Badge>
@@ -1025,7 +1030,7 @@ export function Converter() {
                       <p className="text-[11.5px] text-muted-soft">图片 / 音频 / 视频格式转换</p>
                     </div>
                   </div>
-                  <div className="mt-3 flex items-center justify-between">
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[12px] text-muted">点击卡片下载引擎</span>
                     <Button
                       variant="secondary"
@@ -1043,14 +1048,14 @@ export function Converter() {
               )}
 
               {ffmpeg === 'downloading' && (
-                <Card className="p-4">
-                  <div className="flex items-start gap-3">
+                <Card className="min-w-0 overflow-hidden p-4">
+                  <div className="flex min-w-0 items-start gap-3">
                     <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-card text-ink">
                       <Film className="h-5 w-5" strokeWidth={1.7} />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="type-title-sm text-ink">FFmpeg</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="whitespace-nowrap type-title-sm text-ink">FFmpeg</span>
                         <Badge tone="warning" dot>
                           下载中
                         </Badge>
@@ -1069,14 +1074,14 @@ export function Converter() {
               )}
 
               {ffmpeg === 'ready' && (
-                <Card className="p-4">
-                  <div className="flex items-start gap-3">
+                <Card className="min-w-0 overflow-hidden p-4">
+                  <div className="flex min-w-0 items-start gap-3">
                     <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-card text-ink">
                       <Film className="h-5 w-5" strokeWidth={1.7} />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="type-title-sm text-ink">FFmpeg</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="whitespace-nowrap type-title-sm text-ink">FFmpeg</span>
                         <Badge tone="success" dot>
                           已安装
                         </Badge>
@@ -1088,14 +1093,14 @@ export function Converter() {
                 </Card>
               )}
 
-              <Card className="p-4">
-                <div className="flex items-start gap-3">
+              <Card className="min-w-0 overflow-hidden p-4">
+                <div className="flex min-w-0 items-start gap-3">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-card text-ink">
                     <FileText className="h-5 w-5" strokeWidth={1.7} />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="type-title-sm text-ink">Pandoc</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="whitespace-nowrap type-title-sm text-ink">Pandoc</span>
                       <Badge tone="success" dot>
                         已安装
                       </Badge>
@@ -1110,18 +1115,18 @@ export function Converter() {
             </div>
           </section>
 
-          <Card className="p-4">
+          <Card className="min-w-0 overflow-hidden p-4">
             <div className="flex items-center gap-2">
               <Settings2 className="h-4 w-4 text-muted" />
-              <h2 className="type-title-sm text-ink">输出设置</h2>
+              <h2 className="whitespace-nowrap type-title-sm text-ink">输出设置</h2>
             </div>
             <Field className="mt-3" label="全局输出目录" htmlFor="convert-outdir" hint="所有转换结果都保存到这里，原文件保持不变。">
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Input
                   id="convert-outdir"
                   value={outDir}
                   onChange={(e) => setOutDir(e.target.value)}
-                  className="font-mono text-[12px]"
+                  className="min-w-0 flex-1 font-mono text-[12px]"
                 />
                 <Button
                   variant="secondary"
@@ -1168,9 +1173,9 @@ export function Converter() {
             </div>
           </Card>
 
-          <div className="flex items-start gap-2 rounded-lg border border-hairline-soft bg-surface-soft px-4 py-3 text-[12px] text-muted">
+          <div className="flex min-w-0 items-start gap-2 overflow-hidden rounded-lg border border-hairline-soft bg-surface-soft px-4 py-3 text-[12px] text-muted">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent-teal" />
-            <p>全部转换在本机完成，0 上传、0 登录。引擎文件保存在 ./bin，可随时在组件管理中卸载。</p>
+            <p className="min-w-0">全部转换在本机完成，0 上传、0 登录。引擎文件保存在 ./bin，可随时在组件管理中卸载。</p>
           </div>
         </div>
       </section>

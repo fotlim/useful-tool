@@ -33,6 +33,7 @@ import { bridge, isTauri, listen } from '../lib/bridge'
 import { NAV_GROUPS, PLUGIN_META, PLUGIN_ROUTE_KEYS, ROUTE_META, isRouteId, type RouteId } from '../lib/routes'
 import { isPluginBlocked } from '../lib/plugin-policy'
 import { EngineSettingsDrawer } from './EngineSettingsDrawer'
+import { ErrorBoundary } from './ErrorBoundary'
 import { Kbd, cn } from './ui'
 
 /* --------------------------------------------------------------------------
@@ -705,7 +706,7 @@ function ShellBody({ children }: { children: ReactNode }) {
           data-route-pending={deferredRoute !== route ? 'true' : 'false'}
         >
           <div key={route} className="ut-fade-up mx-auto w-full min-w-0 max-w-[1280px] px-8 pb-16 pt-7">
-            {children}
+            <ErrorBoundary resetKey={route}>{children}</ErrorBoundary>
           </div>
         </main>
       </div>
